@@ -37,6 +37,8 @@ Ui ui() {
   u.offAfterS = s_p.getUShort("off_s", u.offAfterS);
   u.noBattery = s_p.getBool("no_batt", u.noBattery);
   u.showOriginal = s_p.getBool("show_orig", u.showOriginal);
+  u.lang = s_p.getUChar("lang", u.lang);
+  if (u.lang > 2) u.lang = 0;
   s_ui = u;
   s_uiLoaded = true;
   return u;
@@ -51,6 +53,18 @@ void setUi(const Ui& u) {
   s_p.putUShort("off_s", u.offAfterS);
   s_p.putBool("no_batt", u.noBattery);
   s_p.putBool("show_orig", u.showOriginal);
+  s_p.putUChar("lang", u.lang);
+}
+
+bool region(char* cc, size_t cap) {
+  Lock l;
+  return getStr("region", cc, cap);
+}
+
+void setRegion(const char* cc) {
+  Lock l;
+  if (cc && cc[0]) s_p.putString("region", cc);
+  else if (s_p.isKey("region")) s_p.remove("region");
 }
 
 bool wifi(char* ssid, size_t ssidCap, char* pass, size_t passCap) {
@@ -93,6 +107,7 @@ void logout() {
   s_p.remove("cloud_token");
   s_p.remove("cloud_member");
   s_p.remove("cloud_email");
+  if (s_p.isKey("region")) s_p.remove("region");
 }
 
 bool machine(char* mac, size_t cap, uint8_t& addrType) {

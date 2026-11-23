@@ -8,6 +8,7 @@
 #include "board.h"
 #include "lvgl_port.h"
 #include "net/recipe_store.h"
+#include "i18n.h"
 #include "ui.h"
 #include "xb_codes.h"
 
@@ -114,8 +115,19 @@ void bootButton(uint32_t now) {
   }
 }
 
+// Auto language: re-resolve when a region signal may have appeared; rebuild a static screen.
+void relang(const char* trigger) {
+  if (!i18n::reevaluate(trigger)) return;
+  const Scr c = current();
+  if (c == Scr::Home || c == Scr::Recipes || c == Scr::Settings || c == Scr::Status || c == Scr::Detail)
+    replace(c);
+}
+
 // Global routing of app events (screen-independent rules).
 void route(const AppEvent& e) {
+  if (e.type == AppEvtType::WifiUp) relang("wifi up");
+  else if (e.type == AppEvtType::LoginOk) relang("login");
+  else if (e.type == AppEvtType::SyncDone) relang("sync");
   switch (e.type) {
     case AppEvtType::BrewStarted:
       if (current() != Scr::Brew) replace(Scr::Brew);  // dial-started brews too
@@ -129,7 +141,7 @@ void route(const AppEvent& e) {
     case AppEvtType::SyncFailed: toast(e.text); break;
     case AppEvtType::SyncDone: {
       char m[40];
-      snprintf(m, sizeof m, "Synced %d recipes", e.n);
+      snprintf(m, sizeof m, i18n::tr("Synced %d recipes"), e.n);
       toast(m);
       break;
     }
@@ -171,6 +183,7 @@ void tick(lv_timer_t*) {
 }
 
 void task(void*) {
+  i18n::begin();
   lv_timer_create(tick, 100, nullptr);
   for (;;) {
     const uint32_t next = lv_timer_handler();  // ms until LVGL's next timer is due
@@ -178,6 +191,11 @@ void task(void*) {
   }
 }
 }  // namespace
+
+void relanguage() {
+  const Scr c = current();
+  if (c != Scr::Boot) replace(c);
+}
 
 Scr current() { return s_depth ? s_stack[s_depth - 1] : Scr::Boot; }
 

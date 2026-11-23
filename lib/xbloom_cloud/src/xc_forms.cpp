@@ -164,6 +164,35 @@ CloudErr parseLogin(JsonVariantConst root, Session& out) {
   return CloudErr::None;
 }
 
+bool regionFromLogin(JsonVariantConst root, char* cc, size_t cap) {
+  if (!cc || cap < 2) return false;
+  cc[0] = 0;
+  static const char* const kKeys[] = {"countryCode", "country", "countryName", "areaCode", "phoneAreaCode",
+                                      "region", "regionCode", "nation", "nationality", "area", "timeZone",
+                                      "timezone", "locale"};
+  JsonVariantConst objs[2] = {root["member"], root};
+  for (JsonVariantConst o : objs) {
+    if (!o.is<JsonObjectConst>()) continue;
+    for (const char* k : kKeys) {
+      JsonVariantConst v = o[k];
+      char tmp[40] = {0};
+      if (v.is<const char*>()) {
+        const char* s = v.as<const char*>();
+        if (!s || !s[0]) continue;
+        std::strncpy(tmp, s, sizeof tmp - 1);
+      } else if (v.is<long>() && v.as<long>() > 0) {
+        std::snprintf(tmp, sizeof tmp, "%ld", v.as<long>());
+      } else {
+        continue;
+      }
+      std::strncpy(cc, tmp, cap - 1);
+      cc[cap - 1] = 0;
+      return true;
+    }
+  }
+  return false;
+}
+
 namespace {
 long long certKey(const CertTime& t) {
   return ((((static_cast<long long>(t.year) * 13 + t.mon) * 32 + t.day) * 24 + t.hour) * 60 + t.min) * 61 + t.sec;

@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "net/cloud_client.h"
+#include "i18n.h"
 #include "ui.h"
 #include "xb_codes.h"
 
@@ -97,10 +98,10 @@ void build(lv_obj_t* scr) {
   char meta[64] = "", ratio[12];
   if (g.haveRecipe) {
     fmtRatio(ratio, sizeof ratio, xb::totalPourMl(g.recipe), g.recipe.doseG);
-    snprintf(meta, sizeof meta, "%uG \xC2\xB7 %s \xC2\xB7 %luML%s%s", g.recipe.doseG, ratio,
+    snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 %luML%s%s"), g.recipe.doseG, ratio,
              (unsigned long)xb::totalPourMl(g.recipe),
-             g.sendNoGrind ? " \xC2\xB7 NO GRIND" : g.recipe.grinderOn ? "" : " \xC2\xB7 GRINDER OFF",
-             g.recipe.bypassMl ? " \xC2\xB7 NO BYPASS" : "");
+             g.sendNoGrind ? i18n::tr(" \xC2\xB7 NO GRIND") : g.recipe.grinderOn ? "" : i18n::tr(" \xC2\xB7 GRINDER OFF"),
+             g.recipe.bypassMl ? i18n::tr(" \xC2\xB7 NO BYPASS") : "");
   }
   s_meta = micro(scr, meta, theme::dim());
   lv_obj_align(s_meta, LV_ALIGN_CENTER, 0, 70);
@@ -305,11 +306,11 @@ void update() {
     snprintf(st, sizeof st, "PAUSED");
     sc = theme::warn();
   } else if (b.gap) {
-    snprintf(st, sizeof st, "%s \xC2\xB7 STAGE UNKNOWN", xb::brewPhaseName(b));
+    snprintf(st, sizeof st, i18n::tr("%s \xC2\xB7 STAGE UNKNOWN"), xb::brewPhaseName(b));
   } else if (b.phase == xb::BrewPhase::Pouring && ours && b.pourIndex >= 0 && b.pourIndex < r.pourCount) {
     const xb::Pour& p = r.pours[b.pourIndex];
     const char* pat = p.pattern == 0 ? "CENTER" : p.pattern == 1 ? "RING" : "SPIRAL";
-    snprintf(st, sizeof st, "POURING \xC2\xB7 %s \xC2\xB7 %u\xC2\xB0 TARGET", pat, p.tempC);
+    snprintf(st, sizeof st, i18n::tr("POURING \xC2\xB7 %s \xC2\xB7 %u\xC2\xB0 TARGET"), pat, p.tempC);
   } else {
     snprintf(st, sizeof st, "%s", xb::brewPhaseName(b));
   }
@@ -323,7 +324,7 @@ void update() {
     const uint32_t left = est > b.elapsedMs ? est - b.elapsedMs : 0;
     char t[16];
     fmtTime(t, sizeof t, left, true);
-    snprintf(v, sizeof v, "~%s LEFT (EST.)", t);
+    snprintf(v, sizeof v, i18n::tr("~%s LEFT (EST.)"), t);
     setText(s_est, v);
   } else {
     setText(s_est, "");

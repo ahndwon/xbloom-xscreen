@@ -1,0 +1,10 @@
+# Recipe names as synced from the owner's xBloom account (one per line, UTF-8). The first three
+# were read from the device's [sync] log on 2026-11-23; [sync] now logs all names, so add the
+# rest from the next sync log. Every codepoint must be drawable (test_native_i18n).
+Cold brew NG— 16g 200ml v1
+Hot Bloom + RT — 16g 200ml v1
+카츠야 - 네오 브루 15g
+에티오피아 예가체프 핸드드립
+케냐 AA – 아이스 “라이트” 로스트
+콜롬비아 디카페인 15g · 1:16
+똠양 블렌드 ‘테스트’ …

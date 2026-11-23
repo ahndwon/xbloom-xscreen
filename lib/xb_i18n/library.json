@@ -1,0 +1,9 @@
+{
+  "name": "xb_i18n",
+  "version": "0.1.0",
+  "description": "Pure C++17 UI language support: EN->KO string table, region-based language choice, UTF-8 glyph sanitizer",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": { "flags": "-std=gnu++17" }
+}

@@ -70,5 +70,9 @@ Envelope classify(int httpStatus, bool jsonOk, JsonVariantConst root);
 
 // Login response: token (string) + member.tableId (int). Missing either -> Shape.
 CloudErr parseLogin(JsonVariantConst root, Session& out);
+// Best effort: a country / area code in the login response ("member" object or top level), for
+// the UI's "Auto (region)" language. The response shape for this is undocumented, so several
+// plausible keys are tried; false when none is present. Never reads token/password fields.
+bool regionFromLogin(JsonVariantConst root, char* cc, size_t cap);
 
 }  // namespace xc

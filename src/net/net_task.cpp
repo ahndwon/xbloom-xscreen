@@ -189,7 +189,7 @@ void doSync() {
   // real UTF-8 (e.g. Hangul) or already-substituted '?'.
   Serial.printf("[sync] %u recipes (unreadable %d, dupes %d)%s\n", unsigned(syncedCount), o.unreadable, sa.dupes,
                 ok ? "" : " - not saved");
-  for (size_t i = 0; i < syncedCount && i < 3; ++i) {
+  for (size_t i = 0; i < syncedCount && i < 60; ++i) {
     const xb::Recipe& r = (*acc)[i];
     char hex[3 * 12 + 1] = "";
     for (size_t k = 0; k < 12 && r.name[k]; ++k) snprintf(hex + 3 * k, 4, "%02X ", (unsigned char)r.name[k]);

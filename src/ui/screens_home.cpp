@@ -8,6 +8,7 @@
 #include "board.h"
 #include "machine/machine_task.h"
 #include "net/recipe_store.h"
+#include "i18n.h"
 #include "ui.h"
 #include "xb_codes.h"
 #include "xc_forms.h"
@@ -341,6 +342,14 @@ void onOriginal(lv_event_t* e) {
 void onWebSetup(lv_event_t* e) {
   postNet(intptr_t(lv_event_get_user_data(e)) == 1 ? NetCmdType::WebSetup : NetCmdType::WebSetupOff);
 }
+void relangAsync(void*) { relanguage(); }
+void onLang(lv_event_t* e) {
+  const intptr_t i = intptr_t(lv_event_get_user_data(e));
+  i18n::setPref(i == 1 ? i18n::Pref::En : i == 2 ? i18n::Pref::Ko : i18n::Pref::Auto);
+  const bool changedLang = i18n::reevaluate("settings");
+  if (changedLang) lv_async_call(relangAsync, nullptr);  // never delete the screen inside its own event
+  else lv_async_call([](void*) { if (s_list) rebuild(); }, nullptr);
+}
 void toSetup(lv_event_t*) { go(Scr::Setup); }
 void toKeyboard(lv_event_t*) { go(Scr::Keyboard); }
 void sync(lv_event_t*) {
@@ -370,6 +379,15 @@ void rebuild() {
   const settings::Ui u = settings::ui();
   char v[96];
   micro(s_list, "SETTINGS", theme::text());
+  section("LANGUAGE");
+  {
+    // Option labels are shown as-is in both languages (each in its own language).
+    static const char* const langs[3] = {"AUTO", "ENGLISH", "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4"};
+    segmented(langs, 3, int(i18n::pref()), onLang);
+    snprintf(v, sizeof v, i18n::tr("Auto (region): %s"),
+             i18n::lang() == i18n::Lang::Ko ? "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4" : "English");
+    if (i18n::pref() == i18n::Pref::Auto) text(v, theme::dim());
+  }
   section("WI-FI");
   snprintf(v, sizeof v, "%s", g.n.wifi == WifiUi::Up ? "connected" : g.n.haveWifiCreds ? "saved (off when idle)" : "not set up");
   text(v, theme::text());

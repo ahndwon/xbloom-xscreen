@@ -5,6 +5,7 @@
 
 #include "app/settings.h"
 #include "net/recipe_store.h"
+#include "i18n.h"
 #include "ui.h"
 
 namespace ui {
@@ -65,8 +66,8 @@ void card(const xb::Recipe& r) {
   lv_obj_align(name, LV_ALIGN_TOP_LEFT, 22, 38);
   char meta[64], ratio[12];
   fmtRatio(ratio, sizeof ratio, xb::totalPourMl(r), r.doseG);
-  if (r.grinderOn) snprintf(meta, sizeof meta, "%uG \xC2\xB7 %s \xC2\xB7 GRIND %u", r.doseG, ratio, r.grind);
-  else snprintf(meta, sizeof meta, "%uG \xC2\xB7 %s \xC2\xB7 NO GRIND", r.doseG, ratio);
+  if (r.grinderOn) snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 GRIND %u"), r.doseG, ratio, r.grind);
+  else snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 NO GRIND"), r.doseG, ratio);
   lv_obj_t* m = micro(c, meta, ink);
   lv_obj_align(m, LV_ALIGN_TOP_LEFT, 22, 80);
   // badge: the one most important chip
@@ -158,7 +159,7 @@ void fill() {
   const size_t first = s_page * kMaxCards;
   char m[48];
   if (s_page > 0) {
-    snprintf(m, sizeof m, "PREVIOUS %u-%u", unsigned(first - kMaxCards + 1), unsigned(first));
+    snprintf(m, sizeof m, i18n::tr("PREVIOUS %u-%u"), unsigned(first - kMaxCards + 1), unsigned(first));
     outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pagePrev, nullptr);
   }
   xb::Recipe r;
@@ -167,7 +168,7 @@ void fill() {
   if (n == 0) label(s_cont, "No recipes yet", theme::sans20(), theme::dim());
   if (s_page + 1 < pages) {
     const size_t nf = first + kMaxCards;
-    snprintf(m, sizeof m, "NEXT %u-%u OF %u", unsigned(nf + 1), unsigned(nf + kMaxCards < n ? nf + kMaxCards : n),
+    snprintf(m, sizeof m, i18n::tr("NEXT %u-%u OF %u"), unsigned(nf + 1), unsigned(nf + kMaxCards < n ? nf + kMaxCards : n),
              unsigned(n));
     outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pageNext, nullptr);
   }
@@ -317,7 +318,7 @@ void build(lv_obj_t* scr) {
   if (r.rpmDefaulted) chip(chips, "RPM 120 (DEFAULT)", theme::text());
   if (!r.grinderOn) chip(chips, "GRINDER OFF", theme::text());
   if (r.bypassMl) {
-    snprintf(v, sizeof v, "BYPASS %u ML", r.bypassMl);
+    snprintf(v, sizeof v, i18n::tr("BYPASS %u ML"), r.bypassMl);
     chip(chips, v, theme::info());
   }
   if (r.model == 2) chip(chips, "ORIGINAL", theme::warn());

@@ -13,6 +13,7 @@ struct Ui {
   uint16_t offAfterS = 300;
   bool noBattery = true;      // Q1 default: USB-powered without a battery -> BATFET_DIS
   bool showOriginal = false;
+  uint8_t lang = 0;           // i18n::Pref: 0 Auto (region), 1 English, 2 Korean  (NVS "lang")
 };
 
 void begin(const char* ns = "xb");  // tests pass their own namespace
@@ -26,6 +27,11 @@ void forgetWifi();
 bool session(xc::Session& s, char* email, size_t emailCap);
 void setSession(const xc::Session& s, const char* email);
 void logout();               // token, member, email
+
+// Region code learned from the xBloom login response (e.g. "KR"); empty when the response had
+// none. Used only for the "Auto (region)" UI language. NVS "region"; cleared by logout().
+bool region(char* cc, size_t cap);
+void setRegion(const char* cc);
 
 bool machine(char* mac, size_t cap, uint8_t& addrType);
 void setMachine(const char* mac, uint8_t addrType);

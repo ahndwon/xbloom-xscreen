@@ -1,5 +1,7 @@
 #include "widgets.h"
 
+#include "i18n.h"
+
 #include "lvgl_port.h"
 
 #include <math.h>
@@ -24,9 +26,13 @@ lv_obj_t* box(lv_obj_t* p, int w, int h) {
   return b;
 }
 
+// Every label goes through the i18n table (EN literal -> current language) and the glyph
+// sanitizer (undrawable codepoints are replaced by ASCII look-alikes or dropped, never boxes).
+static char s_txt[384];
+
 lv_obj_t* label(lv_obj_t* p, const char* txt, const lv_font_t* f, lv_color_t c) {
   lv_obj_t* l = lv_label_create(p);
-  lv_label_set_text(l, txt);
+  lv_label_set_text(l, i18n::display(txt, f, s_txt, sizeof s_txt));
   lv_obj_set_style_text_font(l, f, 0);
   lv_obj_set_style_text_color(l, c, 0);
   return l;
@@ -84,9 +90,10 @@ static bool localColorIs(lv_obj_t* o, lv_style_prop_t prop, lv_color_t c) {
 
 void setText(lv_obj_t* l, const char* txt) {
   if (!l) return;
+  const char* t = i18n::display(txt ? txt : "", lv_obj_get_style_text_font(l, LV_PART_MAIN), s_txt, sizeof s_txt);
   const char* cur = lv_label_get_text(l);
-  if (cur && txt && strcmp(cur, txt) == 0) return;
-  lv_label_set_text(l, txt ? txt : "");
+  if (cur && strcmp(cur, t) == 0) return;
+  lv_label_set_text(l, t);
 }
 
 void setTextColor(lv_obj_t* o, lv_color_t c) {

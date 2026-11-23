@@ -42,6 +42,7 @@ void replace(Scr s);     // replace the current screen (no history)
 void back();
 void home();
 Scr current();
+void relanguage();       // rebuild the current screen after a language change
 
 void start();            // creates the UI task
 void bootStep(int step, const char* label);  // from setup() before the UI task runs

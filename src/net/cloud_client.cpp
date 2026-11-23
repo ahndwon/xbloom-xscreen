@@ -1,5 +1,7 @@
 #include "cloud_client.h"
 
+#include "app/settings.h"
+
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <time.h>
@@ -115,6 +117,12 @@ Result login(char* email, char* password, xc::Session& out) {
   filter["info"] = true;
   filter["token"] = true;
   filter["member"]["tableId"] = true;
+  // Region hints for the UI's Auto language (undocumented: tried, never required).
+  for (const char* k : {"countryCode", "country", "countryName", "areaCode", "phoneAreaCode", "region",
+                        "regionCode", "nation", "nationality", "area", "timeZone", "timezone", "locale"}) {
+    filter["member"][k] = true;
+    filter[k] = true;
+  }
   JsonDocument doc(SpiRamJsonAllocator::instance());
   BodyReader reader{c.tls};
   const DeserializationError de = deserializeJson(doc, reader, DeserializationOption::Filter(filter));
@@ -126,6 +134,16 @@ Result login(char* email, char* password, xc::Session& out) {
   const xc::Envelope e = xc::classify(code, ok, doc.as<JsonVariantConst>());
   fill(r, e);
   if (e.err == xc::CloudErr::None) r.err = xc::parseLogin(doc.as<JsonVariantConst>(), out);
+  if (r.err == xc::CloudErr::None) {
+    char cc[24];
+    if (xc::regionFromLogin(doc.as<JsonVariantConst>(), cc, sizeof cc)) {
+      Serial.printf("[i18n] login response region hint: %s\n", cc);
+      settings::setRegion(cc);
+    } else {
+      Serial.println("[i18n] login response has no region field");
+      settings::setRegion("");
+    }
+  }
   doc.clear();
   return r;
 }

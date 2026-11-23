@@ -16,7 +16,7 @@ cp "$F/Doto-OFL.txt" $O/Doto-OFL.txt
 # kr_20: Latin-1 + punctuation + compatibility jamo + all 11,172 Hangul syllables.
 # kr_28: same, but only the KS X 1001 2,350 syllables (tools/ksx1001_ranges.txt) to save flash.
 KR=${2:-$F/NotoSansKR.ttf}
-EXTRA="0xA0-0xFF,0x2010-0x2027,0x2030-0x203A,0x20A9,0x2190-0x2193,0x3000-0x3003,0x3008-0x3011,0x3131-0x318E"
+EXTRA="0xA0-0xFF,0x2010-0x2027,0x2030-0x203A,0x20A9,0x2103,0x2116,0x2122,0x2160-0x216B,0x2190-0x2193,0x2460-0x2473,0x25A0-0x25A1,0x25CB-0x25CF,0x2605-0x2606,0x2661-0x2665,0x3000-0x3003,0x3008-0x3011,0x3131-0x318E,0xFF01-0xFF5E"
 $C --font "$KR" -r "$EXTRA,0xAC00-0xD7A3" --size 20 --bpp 4 --format lvgl --no-compress --no-kerning --lv-include lvgl.h -o $O/xb_font_kr_20.c
 $C --font "$KR" -r "$EXTRA,$(cat tools/ksx1001_ranges.txt)" --size 28 --bpp 4 --format lvgl --no-compress --no-kerning --lv-include lvgl.h -o $O/xb_font_kr_28.c
 cp "$(dirname "$KR")/OFL.txt" $O/NotoSansKR-OFL.txt 2>/dev/null || true

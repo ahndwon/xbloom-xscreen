@@ -10,11 +10,14 @@ lv_font_t withFallback(const lv_font_t& f, const lv_font_t* fb) {
   c.fallback = fb;
   return c;
 }
+// kr_28 carries only the 2,350 KS X 1001 syllables: anything else (e.g. 똠, 쀼, rare names) falls
+// back to the 20 px font, which has all 11,172 — drawn smaller instead of as '?'.
+const lv_font_t kKr28 = withFallback(xb_font_kr_28, &xb_font_kr_20);
 const lv_font_t kSans20 = withFallback(lv_font_montserrat_20, &xb_font_kr_20);
-const lv_font_t kSans28 = withFallback(lv_font_montserrat_28, &xb_font_kr_28);
-const lv_font_t kDoto20 = withFallback(xb_font_doto_20, &xb_font_kr_20);
-const lv_font_t kDoto32 = withFallback(xb_font_doto_32, &xb_font_kr_28);
-const lv_font_t kDoto72 = withFallback(xb_font_doto_72, &xb_font_kr_28);
+const lv_font_t kSans28 = withFallback(lv_font_montserrat_28, &kKr28);
+const lv_font_t kDoto20 = withFallback(xb_font_doto_20, &kSans20);
+const lv_font_t kDoto32 = withFallback(xb_font_doto_32, &kKr28);
+const lv_font_t kDoto72 = withFallback(xb_font_doto_72, &kKr28);
 }  // namespace
 
 const lv_font_t* dotoLabel() { return &kDoto20; }
