@@ -78,6 +78,7 @@ struct Recipe {
   uint8_t rpm;                 // 60..120 when grinderOn, else 0
   bool rpmDefaulted;           // missing rpm with grinder on -> 120, shown as a chip
   bool bpRemapped;             // some pour had BP (99.4) -> 95, shown as a chip
+  uint16_t bpPourMask;         // which pours were remapped (bit i = pour i)
   uint16_t bypassMl;           // 0 = none (never sent in product builds)
   uint8_t bypassTempC;
   bool needsBypassAck;         // only with XB_ALLOW_BYPASS_ACK
@@ -131,6 +132,9 @@ struct ValidateOptions {
 // Fills `out` (always, so unsendable recipes can be listed with their reason) and returns
 // true if sendable. The first failing rule (PLAN.md §4.4 order) is stored in out.unsendable.
 bool buildRecipe(const RecipeInput& in, Recipe& out, const ValidateOptions& opt = ValidateOptions());
+
+// Rebuilds the wide input of a (sendable) recipe, e.g. to re-validate a cached copy.
+void inputFromRecipe(const Recipe& r, RecipeInput& in);
 
 // Copies a UTF-8 string, truncating to at most `maxBytes` on a code-point boundary.
 void copyUtf8Trunc(char* dst, size_t maxBytes, const char* src);

@@ -112,6 +112,7 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
     if (p.tempIsBP) {
       o.tempC = 95;
       r.bpRemapped = true;
+      r.bpPourMask = uint16_t(r.bpPourMask | (1u << i));
     } else if (fin(p.tempC)) {
       const long t = rnd(p.tempC);
       if (t < 40 || t > 95) fail(Unsendable::PourTemp);
@@ -205,6 +206,39 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
     fail(Unsendable::VesselUnqualified);
 
   return r.unsendable == Unsendable::None;
+}
+
+void inputFromRecipe(const Recipe& r, RecipeInput& in) {
+  in = RecipeInput();
+  in.id = r.id;
+  in.name = r.name;
+  in.shareId = r.shareId;
+  in.source = Source(r.source);
+  in.model = r.model;
+  in.cupType = r.cupType;
+  in.accent = r.accent;
+  in.dose = r.doseG;
+  in.grinder = r.grinderOn ? GrinderInput::On : GrinderInput::Off;
+  in.grind = r.grind;
+  in.rpmPresent = r.grinderOn && !r.rpmDefaulted;
+  in.rpm = r.rpm;
+  in.bypassFlag = r.bypassMl > 0;
+  in.bypassMl = r.bypassMl;
+  in.bypassTemp = r.bypassTempC;
+  in.ratioDisplay = r.ratioDisplayX10 / 10.0;
+  in.pourCount = r.pourCount;
+  for (size_t i = 0; i < r.pourCount && i < kMaxPours; ++i) {
+    const Pour& p = r.pours[i];
+    PourInput& o = in.pours[i];
+    o.ml = p.ml;
+    o.tempC = p.tempC;
+    o.tempIsBP = (r.bpPourMask >> i) & 1u;
+    o.flow = p.flow10 / 10.0;
+    o.pauseS = p.pauseS;
+    o.pattern = p.pattern;
+    o.vibBefore = p.vib & 1;
+    o.vibAfter = (p.vib & 2) != 0;
+  }
 }
 
 }  // namespace xb

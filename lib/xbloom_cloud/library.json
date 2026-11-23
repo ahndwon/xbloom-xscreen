@@ -1,0 +1,10 @@
+{
+  "name": "xbloom_cloud",
+  "version": "0.1.0",
+  "description": "Pure C++ xBloom cloud mapping: RSA chunking, base64, forms, recipeVo mapping, paging, cache codec",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "dependencies": [ { "name": "xbloom_proto" }, { "owner": "bblanchon", "name": "ArduinoJson", "version": "7.2.1" } ],
+  "build": { "flags": "-std=gnu++17" }
+}
