@@ -132,7 +132,9 @@ void task(void*) {
     // ---- link management
     if (!s_link.connected()) {
       if (s_link.takeDisconnected()) fsm.onLinkDown(now);
-      if (want && int32_t(now - nextAttempt) >= 0 && !radio::tlsActive()) {
+      // No BLE scan/connect while the setup portal is up: the scan starves the SoftAP (coex) and
+      // phones then report "not connected to the internet" for 192.168.4.1.
+      if (want && int32_t(now - nextAttempt) >= 0 && !radio::tlsActive() && !radio::portalUp()) {
         s_linkUi = LinkUi::Scanning;
         char mac[24] = {0}, got[24] = {0};
         uint8_t type = 0, gotType = 0;
