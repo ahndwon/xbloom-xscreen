@@ -18,15 +18,19 @@ inline lv_color_t surface() { return lv_color_hex(0x101010); }
 inline lv_color_t raised() { return lv_color_hex(0x161616); }
 inline lv_color_t line() { return lv_color_hex(0x262626); }
 inline lv_color_t control() { return lv_color_hex(0x2E2E2E); }
-inline lv_color_t card() { return lv_color_hex(0x2A2A2A); }      // recipe card surface (lifted off black)
-inline lv_color_t cardEdge() { return lv_color_hex(0x484848); }  // 1 px card outline
+// Calm monochrome surfaces: grey cards / pills on black with a subtle 1 px outline. The (soft,
+// desaturated) accent is only ever a thin outline or a small dot, never a fill.
+inline lv_color_t card() { return lv_color_hex(0x262626); }      // recipe card / category pill surface
+inline lv_color_t cardLit() { return lv_color_hex(0x303030); }   // the centred card
+inline lv_color_t cardEdge() { return lv_color_hex(0x3C3C3C); }  // 1 px outline
+inline lv_color_t accentSoft() { return lv_color_hex(0xA9BCCB); }  // muted steel blue-grey
 inline lv_color_t text() { return lv_color_hex(0xFFFFFF); }
 inline lv_color_t dim() { return lv_color_hex(0xA3A3A3); }
 inline lv_color_t muted() { return lv_color_hex(0x6E6E6E); }
-inline lv_color_t success() { return lv_color_hex(0x5DDC8A); }
-inline lv_color_t warn() { return lv_color_hex(0xF0C24A); }
-inline lv_color_t danger() { return lv_color_hex(0xFF6B5E); }
-inline lv_color_t info() { return lv_color_hex(0x7FB4FF); }
+inline lv_color_t success() { return lv_color_hex(0x9CCBAA); }  // soft sage (status only)
+inline lv_color_t warn() { return lv_color_hex(0xD8C58F); }
+inline lv_color_t danger() { return lv_color_hex(0xE09A90); }
+inline lv_color_t info() { return lv_color_hex(0xA3B9D4); }
 inline lv_color_t dangerFaint() { return lv_color_hex(0x8A625E); }
 inline lv_color_t onAccent() { return lv_color_hex(0x0C0C0C); }
 lv_color_t accent(uint8_t i);      // coffee accents (8)

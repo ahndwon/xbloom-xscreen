@@ -87,7 +87,7 @@ void categoriesBuild(lv_obj_t*);
 static std::vector<Scr> g_nav;
 static lv_obj_t* g_screen = nullptr;
 static void show(Scr s) {
-  lv_obj_t* scr = lv_obj_create(nullptr);
+  lv_obj_t* scr = screenBase();  // black, like the device
   if (s == Scr::Recipes) recipesBuild(scr);
   else if (s == Scr::Categories) categoriesBuild(scr);
   lv_scr_load(scr);
@@ -104,7 +104,7 @@ Scr current() { return g_nav.empty() ? Scr::Home : g_nav.back(); }
 void toast(const char*) {}
 bool loadRecipe(uint32_t) { return true; }
 void fmtRatio(char* out, size_t n, uint32_t ml, uint8_t dose) { snprintf(out, n, "1:%u", dose ? unsigned(ml / dose) : 0u); }
-lv_color_t recipeAccent(const xb::Recipe&) { return lv_color_hex(0xC08040); }
+lv_color_t recipeAccent(const xb::Recipe&) { return theme::accentSoft(); }
 const char* cupName(uint8_t c) { return c == 1 ? "XPOD" : c == 2 ? "OMNI" : c == 3 ? "OTHER" : c == 4 ? "TEA" : "?"; }
 const char* stateWord() { return "READY"; }
 void fmtTime(char* out, size_t n, uint32_t, bool) { snprintf(out, n, "-"); }

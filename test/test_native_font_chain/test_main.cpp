@@ -125,6 +125,7 @@ static void test_category_layout_fits_round_screen() {
       TEST_ASSERT_TRUE_MESSAGE(r <= kMaxRadius, msg);
     }
     if (i > 0) TEST_ASSERT_TRUE(y(i) - y(i - 1) >= kH + kGap);
+    if (i == kRows - 1) TEST_ASSERT_TRUE(y(i) - y(i - 1) == kH + kAllGap);  // ALL: separated a bit more
   }
   const lv_coord_t countW = lv_txt_get_width("999", 3, &kDoto20, 2, LV_TEXT_FLAG_NONE);
   TEST_ASSERT_TRUE_MESSAGE(countW <= kCountW - 6, std::to_string(countW).c_str());

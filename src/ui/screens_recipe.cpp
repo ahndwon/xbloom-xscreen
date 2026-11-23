@@ -62,10 +62,10 @@ void build(lv_obj_t* scr) {
   lv_obj_add_event_cb(scr, [](lv_event_t*) { s_root = nullptr; }, LV_EVENT_DELETE, nullptr);
   const bool ko = i18n::lang() == i18n::Lang::Ko;
   for (int i = 0; i < kRows; ++i) {
-    const bool all = category(i) == 0;
-    lv_obj_t* b = all ? outlinePill(scr, "", theme::dim(), kW, kH, pick, reinterpret_cast<void*>(intptr_t(0)))
-                      : pill(scr, "", theme::raised(), theme::text(), kW, kH, pick,
-                             reinterpret_cast<void*>(intptr_t(category(i))));
+    // every row, ALL included, is the same quiet grey pill with a 1 px outline
+    lv_obj_t* b = pill(scr, "", theme::card(), theme::text(), kW, kH, pick, reinterpret_cast<void*>(intptr_t(category(i))));
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, theme::cardEdge(), 0);
     lv_obj_set_size(b, kW, kH);  // exact (pill() enforces a 64 px minimum touch height)
     lv_obj_align(b, LV_ALIGN_CENTER, 0, y(i));
     lv_obj_set_style_pad_all(b, 0, 0);
@@ -92,16 +92,18 @@ void update() {
 // translate, no layer opacity). Position is a tiny low-contrast thumb at the right edge.
 namespace list {
 // Card geometry on the ROUND 480 panel: the centred card may be wider than the inscribed square
-// (its corners at +-~75 px from the centre stay well inside the circle); neighbours shrink by a
-// small inset. Text keeps one fixed width (kTextW) at every level, so a level change only
-// restyles the card box and never re-wraps a title.
+// (its corners at +-~75 px from the centre stay well inside the circle); neighbours shrink and
+// fade towards black with distance, so the circle edge is a soft fade, never a flat cut (the list
+// box spans the full panel height). Text keeps one fixed width (kTextW) at every level, so a level
+// change only restyles the card box and never re-wraps a title.
 constexpr int kMaxCards = 60;  // rendered per page; PREVIOUS / NEXT pages through the category
 constexpr int kCardW = 400;
-constexpr int kInset[3] = {0, 16, 32};
+constexpr int kLevelsN = 4;
+constexpr int kInset[kLevelsN] = {0, 20, 40, 56};
 constexpr int kPadX = 16, kPadY = 10;
-constexpr int kTextW = kCardW - kInset[2] - 2 * kPadX;  // 336
+constexpr int kTextW = kCardW - kInset[kLevelsN - 1] - 2 * kPadX;  // 312
 constexpr int kContW = kCardW + 16;
-constexpr int kListH = 352;  // y 64..416: room for the refresh button above, the circle below
+constexpr int kListH = XB_LCD_H;  // full height: the round edge fades cards, nothing is clipped flat
 constexpr int kTrackH = 56, kThumbH = 14;
 constexpr uintptr_t kCardTag = 0xCA4D;  // lv_obj user_data marking a recipe card
 lv_obj_t *s_cont, *s_thumb, *s_empty, *s_refresh;
@@ -129,7 +131,8 @@ void sync(lv_event_t*) {
 void card(const xb::Recipe& r) {
   const bool ok = xb::recipeSendable(r);
   const lv_color_t ac = recipeAccent(r);
-  const lv_color_t bg = ok ? ac : theme::card();
+  (void)ac;
+  const lv_color_t bg = theme::card();  // monochrome surface; the accent is only the centred outline
   lv_obj_t* c = lv_obj_create(s_cont);
   lv_obj_remove_style_all(c);
   lv_obj_set_user_data(c, reinterpret_cast<void*>(kCardTag));
@@ -147,7 +150,7 @@ void card(const xb::Recipe& r) {
   lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SNAPPABLE);
   lv_obj_add_event_cb(c, open, LV_EVENT_CLICKED, reinterpret_cast<void*>(uintptr_t(r.id)));
-  const lv_color_t ink = ok ? theme::onAccent() : theme::text();
+  const lv_color_t ink = ok ? theme::text() : theme::dim();
   const lv_font_t* small = theme::dotoLabel();
   const CardText sm = cardTextMetrics(small);
   const int rowH = sm.padTop + sm.lineH + sm.padBottom + 2;
@@ -158,7 +161,8 @@ void card(const xb::Recipe& r) {
   const char* badge = !ok ? xb::unsendableText(r.unsendable) : r.bypassMl ? "BYPASS NOT SENT" : nullptr;
   int badgeW = 0;
   if (badge) {
-    lv_obj_t* b = chip(top, badge, ok ? theme::text() : theme::warn());
+    lv_obj_t* b = chip(top, badge, ok ? theme::dim() : theme::warn());
+    setBgColor(b, theme::control());
     lv_obj_set_height(b, rowH);
     lv_obj_t* bl = lv_obj_get_child(b, 0);
     lv_label_set_long_mode(bl, LV_LABEL_LONG_DOT);
@@ -170,8 +174,7 @@ void card(const xb::Recipe& r) {
   }
   char tagTxt[32];
   snprintf(tagTxt, sizeof tagTxt, "%s \xC2\xB7 %u", i18n::tr(cupName(r.cupType)), unsigned(r.pourCount));
-  lv_obj_t* tag = fitLabel(top, tagTxt, small, ink, kTextW - badgeW, 1, 2);
-  lv_obj_set_style_text_opa(tag, LV_OPA_80, 0);
+  lv_obj_t* tag = fitLabel(top, tagTxt, small, theme::dim(), kTextW - badgeW, 1, 2);
   lv_obj_align(tag, LV_ALIGN_LEFT_MID, 0, 0);
   // row 2: the title, full text width, up to two lines
   lv_obj_t* name = fitLabel(c, r.name, theme::sans28(), ink, kTextW, 2, 0);
@@ -181,11 +184,10 @@ void card(const xb::Recipe& r) {
   fmtRatio(ratio, sizeof ratio, xb::totalPourMl(r), r.doseG);
   if (r.grinderOn) snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 GRIND %u"), r.doseG, ratio, r.grind);
   else snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 NO GRIND"), r.doseG, ratio);
-  lv_obj_t* m = fitLabel(c, meta, small, ink, kTextW, 1, 2);
-  lv_obj_set_style_text_opa(m, LV_OPA_80, 0);
+  fitLabel(c, meta, small, theme::dim(), kTextW, 1, 2);
   if (s_cards < kMaxCards) {
     s_cardIds[s_cards] = r.id;
-    s_cardBg[s_cards] = bg;
+    s_cardBg[s_cards] = ok ? recipeAccent(r) : theme::muted();  // centred-card outline colour
     s_cardLevel[s_cards] = 0xFF;  // forces the first onScroll to style it
     ++s_cards;
   }
@@ -207,17 +209,19 @@ void onScroll(lv_event_t*) {
     lv_obj_get_coords(ch, &a);
     const int h = lv_area_get_height(&a);
     const int d = abs((a.y1 + h / 2) - cy);
-    const uint8_t level = d < h / 2 ? 0 : d < h * 3 / 2 ? 1 : 2;
+    const uint8_t level = d < h / 2 ? 0 : d < h * 3 / 2 ? 1 : d < h * 5 / 2 ? 2 : 3;
     if (s_cardLevel[cardIdx] == level) continue;
     s_cardLevel[cardIdx] = level;
-    // Neighbours stay clearly lit (a lighter surface than the black background); the centred
-    // card is full colour, full width and outlined.
-    static const lv_opa_t kKeep[3] = {255, 215, 175};
+    // Centred: lighter grey, full width, thin soft-accent outline. Neighbours: narrower, surface
+    // and text fade towards black with distance (text_opa is inherited by the card's labels).
+    static const lv_opa_t kSurface[kLevelsN] = {255, 220, 150, 90};
+    static const lv_opa_t kText[kLevelsN] = {255, 190, 120, 70};
     lv_obj_set_width(ch, kCardW - kInset[level]);
-    setBgColor(ch, lv_color_mix(s_cardBg[cardIdx], theme::base(), kKeep[level]));
+    setBgColor(ch, level == 0 ? theme::cardLit() : lv_color_mix(theme::card(), theme::base(), kSurface[level]));
+    lv_obj_set_style_text_opa(ch, kText[level], 0);
     lv_obj_set_style_border_width(ch, level == 0 ? 2 : 1, 0);
-    lv_obj_set_style_border_color(ch, level == 0 ? theme::text() : theme::cardEdge(), 0);
-    lv_obj_set_style_border_opa(ch, level == 0 ? LV_OPA_70 : LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(ch, level == 0 ? s_cardBg[cardIdx] : theme::cardEdge(), 0);
+    lv_obj_set_style_border_opa(ch, level == 0 ? LV_OPA_COVER : kSurface[level], 0);
   }
   // tiny position thumb
   const lv_coord_t top = lv_obj_get_scroll_top(s_cont), bottom = lv_obj_get_scroll_bottom(s_cont);
@@ -251,7 +255,7 @@ lv_obj_t* fixed(lv_obj_t* o) {
 void refreshLook() {
   if (!s_refresh) return;
   s_syncShown = g.n.syncing;
-  dotIconSet(lv_obj_get_child(s_refresh, 0), Icon::Refresh, g.n.syncing ? theme::success() : theme::muted());
+  dotIconSet(lv_obj_get_child(s_refresh, 0), Icon::Refresh, g.n.syncing ? theme::accentSoft() : theme::muted());
 }
 
 void fill() {
@@ -265,7 +269,18 @@ void fill() {
   const bool orig = settings::ui().showOriginal;
   const int cat = g_recipeCat;
   const char* catName = cats::kNames[cat < 0 || cat > 4 ? 0 : cat];
-  fixed(box(s_cont, 10, 96));  // lets the first card reach the centre
+  fixed(box(s_cont, 10, 70));  // with the refresh button and header: the first card reaches the centre
+  // low-emphasis refresh: a small icon-only round button above the header (sync when logged in,
+  // setup otherwise); it scrolls with the list
+  s_refresh = fixed(lv_btn_create(s_cont));
+  lv_obj_remove_style_all(s_refresh);
+  lv_obj_set_size(s_refresh, 48, 48);
+  lv_obj_set_style_radius(s_refresh, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(s_refresh, theme::raised(), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(s_refresh, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_set_ext_click_area(s_refresh, 8);
+  lv_obj_add_event_cb(s_refresh, sync, LV_EVENT_CLICKED, nullptr);
+  lv_obj_center(dotIcon(s_refresh, Icon::Refresh, 3, theme::muted()));
   lv_obj_t* head = fixed(micro(s_cont, catName, theme::muted()));  // quiet category header
   lv_obj_set_style_pad_bottom(head, 4, 0);
   const size_t total = store::count(orig);
@@ -299,7 +314,7 @@ void fill() {
              unsigned(n));
     fixed(outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pageNext, nullptr));
   }
-  fixed(box(s_cont, 10, 120));
+  fixed(box(s_cont, 10, 170));  // lets the last card reach the centre
   s_version = store::version();
   if (s_cards) {
     Serial.printf("[ui] list cat=%s items=%u shown=%d first=%s\n", catName, unsigned(n), s_cards, firstName);
@@ -346,18 +361,6 @@ void build(lv_obj_t* scr) {
   lv_obj_set_scroll_snap_y(s_cont, LV_SCROLL_SNAP_CENTER);
   lv_obj_set_scrollbar_mode(s_cont, LV_SCROLLBAR_MODE_OFF);
   lv_obj_add_event_cb(s_cont, onScroll, LV_EVENT_SCROLL, nullptr);
-  // low-emphasis refresh: a small icon-only round button at the top of the circle, outside the
-  // scrolling box (sync when logged in, setup otherwise)
-  s_refresh = lv_btn_create(scr);
-  lv_obj_remove_style_all(s_refresh);
-  lv_obj_set_size(s_refresh, 48, 48);
-  lv_obj_set_style_radius(s_refresh, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_bg_color(s_refresh, theme::raised(), LV_STATE_PRESSED);
-  lv_obj_set_style_bg_opa(s_refresh, LV_OPA_COVER, LV_STATE_PRESSED);
-  lv_obj_set_ext_click_area(s_refresh, 8);
-  lv_obj_align(s_refresh, LV_ALIGN_TOP_MID, 0, 12);
-  lv_obj_add_event_cb(s_refresh, sync, LV_EVENT_CLICKED, nullptr);
-  lv_obj_center(dotIcon(s_refresh, Icon::Refresh, 3, theme::muted()));
   // right-edge indicator: 3 px track, vertically centred, low contrast
   lv_obj_t* track = box(scr, 3, kTrackH);
   setBgColor(track, theme::line());
@@ -508,13 +511,13 @@ void build(lv_obj_t* scr) {
   if (r.grinderOn) {
     // Second, one-shot option: same recipe with the grinder off (pre-ground coffee).
     // Two pills side by side (278 px), lifted a little so both stay inside the round panel.
-    s_send = pill(t0, "SEND", recipeAccent(r), theme::onAccent(), 160, 68, send, nullptr);
+    s_send = pill(t0, "SEND", theme::text(), theme::onAccent(), 160, 68, send, nullptr);
     lv_obj_align(s_send, LV_ALIGN_BOTTOM_MID, -59, -34);
     s_noGrind = outlinePill(t0, "NO GRIND", theme::text(), 110, 68, send, reinterpret_cast<void*>(1));
     lv_obj_align(s_noGrind, LV_ALIGN_BOTTOM_MID, 84, -34);
   } else {
     s_noGrind = nullptr;
-    s_send = pill(t0, "SEND TO MACHINE", recipeAccent(r), theme::onAccent(), 240, 68, send, nullptr);
+    s_send = pill(t0, "SEND TO MACHINE", theme::text(), theme::onAccent(), 240, 68, send, nullptr);
     lv_obj_align(s_send, LV_ALIGN_BOTTOM_MID, 0, -22);
   }
   lv_obj_t* hint = micro(t0, "SWIPE UP FOR POURS", theme::muted());
