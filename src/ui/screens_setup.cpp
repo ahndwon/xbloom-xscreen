@@ -6,6 +6,7 @@
 #include "app/actions.h"
 #include "app/credential_slot.h"
 #include "app/settings.h"
+#include "net/wifi_scan.h"
 #include "ui.h"
 
 namespace ui {
@@ -94,6 +95,11 @@ namespace kbd {
 enum Step { Ssid, WifiPass, Email, Password, Finished };
 Step s_step = Ssid;
 lv_obj_t *s_ta, *s_keys, *s_ctl, *s_title;
+// Network picker (Ssid step): scrollable list of scanned networks, 64 px rows, inside the safe square.
+lv_obj_t* s_pick = nullptr;
+bool s_manual = false;        // "Other network..." chosen: type the SSID
+wscan::List s_nets;           // copy shown in the picker (row user data = index)
+uint32_t s_netsVer = UINT32_MAX;
 int s_page = 0;
 char s_ssid[33] = "", s_email[96] = "";
 
@@ -126,9 +132,16 @@ void setMap() {
   lv_btnmatrix_set_map(s_keys, s_map);
 }
 
+void showPicker(bool on) {
+  if (s_pick) (on ? lv_obj_clear_flag : lv_obj_add_flag)(s_pick, LV_OBJ_FLAG_HIDDEN);
+  for (lv_obj_t* o : {s_ta, s_keys, s_ctl}) (on ? lv_obj_add_flag : lv_obj_clear_flag)(o, LV_OBJ_FLAG_HIDDEN);
+}
+
 void prompt() {
   static const char* const titles[] = {"WI-FI NETWORK NAME", "WI-FI PASSWORD", "XBLOOM EMAIL", "XBLOOM PASSWORD"};
-  lv_label_set_text(s_title, titles[s_step]);
+  const bool picking = s_step == Ssid && !s_manual;
+  lv_label_set_text(s_title, picking ? "CHOOSE WI-FI" : titles[s_step]);
+  showPicker(picking);
   lv_textarea_set_password_mode(s_ta, s_step == WifiPass || s_step == Password);
   wipeTa();
 }
@@ -200,6 +213,124 @@ void skipCb(lv_event_t*) {
   }
 }
 
+
+// ---------------------------------------------------------------- network picker
+constexpr int kPickW = 340, kPickH = 300, kRowH = 64;
+
+void pickNet(const wscan::Net& n) {
+  strlcpy(s_ssid, n.ssid, sizeof s_ssid);
+  if (n.secured) {
+    s_step = WifiPass;
+  } else {
+    settings::setWifi(s_ssid, "");
+    postNet(NetCmdType::WifiConnect);
+    toast("Connecting...");
+    s_step = Email;
+  }
+  prompt();
+}
+
+void netRowCb(lv_event_t* e) {
+  const uintptr_t i = reinterpret_cast<uintptr_t>(lv_event_get_user_data(e));
+  if (i < s_nets.n) pickNet(s_nets.v[i]);
+}
+void otherCb(lv_event_t*) {
+  s_manual = true;
+  prompt();
+}
+void rescanCb(lv_event_t*) { postNet(NetCmdType::WifiScan, "1"); }
+
+lv_obj_t* pickRow(const char* txt, const lv_font_t* f, lv_color_t c, lv_event_cb_t cb, void* ud) {
+  lv_obj_t* r = lv_obj_create(s_pick);
+  lv_obj_remove_style_all(r);
+  lv_obj_set_size(r, lv_pct(100), kRowH);
+  lv_obj_set_style_bg_color(r, theme::raised(), 0);
+  lv_obj_set_style_bg_color(r, theme::control(), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(r, 16, 0);
+  lv_obj_set_style_pad_hor(r, 18, 0);
+  lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(r, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+  if (cb) {
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(r, cb, LV_EVENT_CLICKED, ud);
+  }
+  lv_obj_t* l = label(r, txt, f, c);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+  lv_obj_set_width(l, kPickW - 36 - 52);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+  return r;
+}
+
+void addBars(lv_obj_t* row, int bars) {
+  for (int i = 0; i < 4; ++i) {
+    lv_obj_t* b = lv_obj_create(row);
+    lv_obj_remove_style_all(b);
+    const int h = 6 + i * 5;
+    lv_obj_set_size(b, 5, h);
+    lv_obj_set_style_radius(b, 1, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, i < bars ? theme::text() : theme::control(), 0);
+    lv_obj_align(b, LV_ALIGN_RIGHT_MID, -(3 - i) * 8, 10 - h / 2);
+  }
+}
+
+void addLock(lv_obj_t* row) {
+  // 12 x 16 padlock: hollow shackle over a solid body
+  lv_obj_t* sh = lv_obj_create(row);
+  lv_obj_remove_style_all(sh);
+  lv_obj_set_size(sh, 9, 10);
+  lv_obj_set_style_radius(sh, 4, 0);
+  lv_obj_set_style_border_width(sh, 2, 0);
+  lv_obj_set_style_border_color(sh, theme::dim(), 0);
+  lv_obj_align(sh, LV_ALIGN_RIGHT_MID, -42, -5);
+  lv_obj_t* bd = lv_obj_create(row);
+  lv_obj_remove_style_all(bd);
+  lv_obj_set_size(bd, 13, 10);
+  lv_obj_set_style_radius(bd, 2, 0);
+  lv_obj_set_style_bg_opa(bd, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(bd, theme::dim(), 0);
+  lv_obj_align(bd, LV_ALIGN_RIGHT_MID, -40, 3);
+}
+
+void fillPicker() {
+  uint32_t age = 0, ver = 0;
+  const wscan::State st = wscan::snapshot(s_nets, age, ver);
+  if (ver == s_netsVer) return;
+  s_netsVer = ver;
+  lv_obj_clean(s_pick);
+  const char* head = st == wscan::State::Scanning ? "SCANNING..." : st == wscan::State::Failed ? "SCAN FAILED"
+                     : s_nets.n ? "NEARBY NETWORKS" : st == wscan::State::Done ? "NO NETWORKS FOUND" : "SCANNING...";
+  lv_obj_t* h = micro(s_pick, head, st == wscan::State::Failed ? theme::danger() : theme::dim());
+  lv_obj_set_style_pad_ver(h, 6, 0);
+  for (uint8_t i = 0; i < s_nets.n; ++i) {
+    lv_obj_t* r = pickRow(s_nets.v[i].ssid, theme::sans20(), theme::text(), netRowCb,
+                          reinterpret_cast<void*>(uintptr_t(i)));
+    if (s_nets.v[i].secured) addLock(r);
+    addBars(r, wscan::bars(s_nets.v[i].rssi));
+  }
+  pickRow("Other network...", theme::sans20(), theme::dim(), otherCb, nullptr);
+  if (st != wscan::State::Scanning) pickRow("Rescan", theme::sans20(), theme::dim(), rescanCb, nullptr);
+}
+
+void buildPicker(lv_obj_t* scr) {
+  s_pick = lv_obj_create(scr);
+  lv_obj_remove_style_all(s_pick);
+  lv_obj_set_size(s_pick, kPickW, kPickH);
+  lv_obj_align(s_pick, LV_ALIGN_CENTER, 0, -10);  // y -160..+140: inside the round safe area
+  lv_obj_set_flex_flow(s_pick, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(s_pick, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(s_pick, 8, 0);
+  lv_obj_set_scroll_dir(s_pick, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(s_pick, LV_SCROLLBAR_MODE_OFF);
+  s_netsVer = UINT32_MAX;
+  fillPicker();
+}
+
+void update() {
+  if (s_pick && !lv_obj_has_flag(s_pick, LV_OBJ_FLAG_HIDDEN)) fillPicker();
+}
+
 void styleMatrix(lv_obj_t* m) {
   lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(m, 0, 0);
@@ -217,6 +348,8 @@ void styleMatrix(lv_obj_t* m) {
 void build(lv_obj_t* scr) {
   s_step = Ssid;
   s_page = 0;
+  s_manual = false;
+  postNet(NetCmdType::WifiScan, "0");
   s_title = micro(scr, "", theme::dim());
   lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -185);
   s_ta = lv_textarea_create(scr);
@@ -242,6 +375,7 @@ void build(lv_obj_t* scr) {
   static const char* ctlMap[] = {"s-z", "SPACE", "DEL", "OK", ""};
   lv_btnmatrix_set_map(s_ctl, ctlMap);
   lv_obj_add_event_cb(s_ctl, ctlCb, LV_EVENT_VALUE_CHANGED, nullptr);
+  buildPicker(scr);
   skipButton(scr, skipCb);
   prompt();
 }
@@ -250,6 +384,7 @@ void leave() {
   wipeTa();
   creds::zero(s_email, sizeof s_email);
   s_ta = nullptr;
+  s_pick = nullptr;
 }
 }  // namespace kbd
 
@@ -259,5 +394,6 @@ void setupEvent(const AppEvent& e) { setup::event(e); }
 void setupLeave() { setup::leave(); }
 void keyboardBuild(lv_obj_t* s) { kbd::build(s); }
 void keyboardLeave() { kbd::leave(); }
+void keyboardUpdate() { kbd::update(); }
 
 }  // namespace ui

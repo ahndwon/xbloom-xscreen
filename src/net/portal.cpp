@@ -14,6 +14,7 @@
 #include "psram_alloc.h"
 #include "recipe_store.h"
 #include "sta_setup_session.h"
+#include "wifi_scan.h"
 #include "xc_map.h"
 
 namespace portal {
@@ -140,6 +141,35 @@ void handleWifi() {
   reply(ok ? 200 : 400, ok, ok ? "Saved, connecting..." : "Invalid Wi-Fi data");
 }
 
+// GET /api/scan[?rescan=1] — nearby networks for the Wi-Fi picker (SoftAP only). The scan is
+// asynchronous: the first call starts it and returns {"scanning":true}; the page polls until done.
+// Results are cached for wscan::kCacheMs. Not a "deliberate action": does not renew the idle timer.
+void handleScan() {
+  if (!onApInterface()) { s_srv->send(404, "text/plain", "Not found"); return; }
+  const bool force = s_srv->hasArg("rescan") && s_srv->arg("rescan") == "1";
+  wscan::State st = wscan::request(force);
+  static wscan::List list;  // ~700 B: keep it off the Net task stack
+  uint32_t age = 0, ver = 0;
+  st = wscan::snapshot(list, age, ver);
+  JsonDocument d;
+  d["scanning"] = st == wscan::State::Scanning;
+  d["ok"] = st != wscan::State::Failed;
+  if (st == wscan::State::Failed) d["msg"] = "Scan failed - try Rescan";
+  d["age"] = st == wscan::State::Done ? int(age / 1000) : -1;
+  JsonArray a = d["nets"].to<JsonArray>();
+  for (uint8_t i = 0; i < list.n; ++i) {
+    JsonObject o = a.add<JsonObject>();
+    o["ssid"] = static_cast<const char*>(list.v[i].ssid);
+    o["rssi"] = list.v[i].rssi;
+    o["bars"] = wscan::bars(list.v[i].rssi);
+    o["secured"] = list.v[i].secured;
+  }
+  String out;
+  serializeJson(d, out);
+  noStore();
+  s_srv->send(200, "application/json", out);
+}
+
 void handleLogin() {
   if (!onApInterface()) { creds::zero(s_up, sizeof s_up); s_srv->send(404, "text/plain", "Not found"); return; }
   s_lastReq = millis();
@@ -223,6 +253,7 @@ bool start(Mode m) {
   if (m == Mode::SoftAp) {
     // Credential routes exist only for the SoftAP portal, and check the arrival interface.
     s_srv->on("/api/wifi", HTTP_POST, handleWifi, uploadCb);
+    s_srv->on("/api/scan", HTTP_GET, handleScan);
     s_srv->on("/api/login", HTTP_POST, handleLogin, uploadCb);
     s_dns = new DNSServer();
     s_dns->start(53, "*", WiFi.softAPIP());  // captive: answer everything
@@ -257,6 +288,7 @@ void stop() {
     s_dns = nullptr;
   }
   if (s_mode == Mode::StaWebSetup) MDNS.end();
+  if (s_mode == Mode::SoftAp) wscan::reset();
   uploadWipe();
   creds::zero(s_pin, sizeof s_pin);
   s_staSession.clear();

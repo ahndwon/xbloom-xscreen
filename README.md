@@ -144,9 +144,11 @@ Nothing secret is in the firmware; Wi-Fi and the xBloom login are entered at run
 **A. With a phone (recommended — SoftAP portal)**
 
 1. On first boot (no Wi-Fi, no account) the screen shows **SET UP WITH YOUR PHONE**: a Wi-Fi QR code plus
-   the network name `xbloom-screen-XXXX` and a **one-time WPA2 passphrase** (new on every session).
+   the network name `xbloom-screen-XXXX` and a WPA2 passphrase (generated once per device and kept, so phones that remember the network can rejoin).
 2. Scan the QR (or join manually), open **http://192.168.4.1** (most phones open it by themselves).
-3. Enter your home Wi-Fi → *Save Wi-Fi*. Then your xBloom email + password → *Log in*.
+3. Pick your home Wi-Fi from the list of networks the device sees (signal bars, 🔒 = secured; *Rescan*
+   refreshes, *Other network…* types a hidden SSID), enter its password → *Save Wi-Fi*. The on-screen
+   keyboard path shows the same scanned list first. Then your xBloom email + password → *Log in*.
    The device connects, logs in once, discards the password, syncs your recipes (both the Studio and
    Original partitions) and caches them on the device.
 4. The portal closes after a successful login, after 10 min without a setup action, after 30 min in

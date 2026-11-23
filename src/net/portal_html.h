@@ -14,6 +14,13 @@ input,textarea,select{width:100%;box-sizing:border-box;background:#161616;color:
 border-radius:12px;padding:12px;margin:6px 0;font-size:16px}
 button{background:#fff;color:#0c0c0c;border:0;border-radius:24px;padding:12px 22px;font-weight:700;margin-top:6px}
 .note{color:#a3a3a3;font-size:13px}.ok{color:#5ddc8a}.err{color:#ff6b5e}
+.nets{border:1px solid #2e2e2e;border-radius:12px;overflow:hidden;margin:6px 0}
+.net{display:flex;align-items:center;gap:10px;width:100%;margin:0;border-radius:0;background:#161616;color:#fff;
+font-weight:400;text-align:left;padding:14px 12px;border-bottom:1px solid #2e2e2e}
+.net:last-child{border-bottom:0}.net.sel{background:#fff;color:#0c0c0c}.net .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bars{display:inline-flex;align-items:flex-end;gap:2px;height:14px}.bars i{width:4px;background:#555;border-radius:1px}
+.bars i.on{background:currentColor}.lk{width:16px;text-align:center;font-size:13px}
+.ghost{background:transparent;color:#fff;border:1px solid #2e2e2e;padding:8px 16px;font-weight:400}
 </style></head><body>
 <h1>XBLOOM-SCREEN</h1>
 <p id="apNote" class="note" hidden>Unofficial &mdash; not affiliated with xBloom. This page is plain HTTP inside the setup
@@ -22,9 +29,11 @@ in and is never stored; only the session token is kept on the device (unencrypte
 encryption is enabled).</p>
 <p id="staNote" class="note" hidden>Web Setup uses plain HTTP. Use a trusted local network.</p>
 <div id="wifiBox" hidden><h2>1 &middot; WI-FI</h2>
-<input id="ssid" placeholder="Network name (SSID)" autocomplete="off">
+<div id="nets" class="nets"></div>
+<button class="ghost" onclick="scan(1)">Rescan</button> <span id="scanMsg" class="note"></span>
+<input id="ssid" placeholder="Network name (SSID)" autocomplete="off" hidden>
 <input id="wpass" type="password" placeholder="Wi-Fi password">
-<button onclick="sendBlob('/api/wifi',ssid.value+'\n'+wpass.value,'wifiMsg')">Save Wi-Fi</button>
+<button onclick="saveWifi()">Save Wi-Fi</button>
 <div id="wifiMsg" class="note"></div></div>
 <div id="loginBox" hidden><h2>2 &middot; XBLOOM ACCOUNT</h2>
 <input id="email" type="email" placeholder="Email" autocomplete="username">
@@ -44,7 +53,28 @@ encryption is enabled).</p>
 <div id="rjMsg" class="note"></div></div>
 <h2>STATUS</h2><div id="st" class="note">...</div>
 <script>
-var sess='';
+var sess='',pick=null,scanned=0,scanT=0;
+function bars(n){var b=document.createElement('span');b.className='bars';for(var i=0;i<4;i++){var x=document.createElement('i');
+x.style.height=(4+i*3.4)+'px';if(i<n)x.className='on';b.appendChild(x)}return b}
+function row(label,b,lock,cb,sel){var r=document.createElement('button');r.type='button';r.className='net'+(sel?' sel':'');
+var t=document.createElement('span');t.className='n';t.textContent=label;r.appendChild(t);
+var l=document.createElement('span');l.className='lk';l.textContent=lock?'\u{1F512}':'';r.appendChild(l);
+if(b!==null)r.appendChild(bars(b));r.onclick=cb;return r}
+var lastNets=[];
+function choose(p){pick=p;var other=p==='other';ssid.hidden=!other;
+wpass.hidden=!!(p&&!other&&!p.secured);if(wpass.hidden)wpass.value='';if(other)ssid.focus();else if(!wpass.hidden)wpass.focus();render()}
+function render(){var box=document.getElementById('nets');box.textContent='';
+lastNets.forEach(function(n){box.appendChild(row(n.ssid,n.bars,n.secured,function(){choose(n)},pick&&pick!=='other'&&pick.ssid===n.ssid))});
+box.appendChild(row('Other network\u2026',null,false,function(){choose('other')},pick==='other'))}
+function scan(f){clearTimeout(scanT);scanMsg.className='note';scanMsg.textContent='Scanning\u2026';
+fetch('/api/scan'+(f?'?rescan=1':'')).then(r=>r.json()).then(j=>{
+if(j.nets.length||!j.scanning){lastNets=j.nets;if(pick&&pick!=='other'&&!lastNets.some(n=>n.ssid===pick.ssid))pick=null;render()}
+if(j.scanning){scanT=setTimeout(function(){scan(0)},1000);return}
+if(!j.ok)show('scanMsg',0,j.msg);else scanMsg.textContent=j.nets.length?j.nets.length+' networks':'No networks found';
+if(!j.nets.length&&!pick)choose('other')}).catch(()=>{show('scanMsg',0,'Scan unavailable');scanT=setTimeout(function(){scan(0)},3000)})}
+function saveWifi(){var s=(!pick||pick==='other')?ssid.value:pick.ssid;
+if(!s){show('wifiMsg',0,'Pick a network');return}
+sendBlob('/api/wifi',s+'\n'+(wpass.hidden?'':wpass.value),'wifiMsg')}
 function unlock(){fetch('/api/session',{method:'POST',headers:{'X-PIN':pinIn.value}}).then(r=>r.json())
 .then(j=>{pinIn.value='';if(j.ok){sess=j.session;st()}show('pinMsg',j.ok,j.msg)}).catch(()=>show('pinMsg',0,'failed'))}
 function show(id,ok,t){var e=document.getElementById(id);e.className=ok?'ok':'err';e.textContent=t}
@@ -53,7 +83,7 @@ fetch(u,{method:'POST',body:f}).then(r=>r.json()).then(j=>show(id,j.ok,j.msg)).c
 function post(u,o,id,raw){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Session':sess},
 body:raw!==undefined&&raw!==null?raw:JSON.stringify(o)}).then(r=>r.json()).then(j=>show(id,j.ok,j.msg)).catch(()=>show(id,0,'failed'))}
 function st(){fetch('/api/state',{headers:sess?{'X-Session':sess}:{}}).then(r=>r.json()).then(j=>{
-apNote.hidden=wifiBox.hidden=loginBox.hidden=!j.ap;staNote.hidden=j.ap;
+apNote.hidden=wifiBox.hidden=loginBox.hidden=!j.ap;staNote.hidden=j.ap;if(j.ap&&!scanned){scanned=1;render();scan(0)}
 pinBox.hidden=j.ap||!j.locked;recipeBox.hidden=j.locked;
 document.getElementById('st').textContent=j.locked?'Enter the PIN shown on the device.':
 'Wi-Fi: '+j.wifi+' · account: '+(j.loggedIn?j.email:'not logged in')+' · recipes: '+j.recipes+(j.msg?' · '+j.msg:'')

@@ -30,12 +30,13 @@ void setupEvent(const AppEvent&);
 void setupLeave();
 void keyboardBuild(lv_obj_t*);
 void keyboardLeave();
+void keyboardUpdate();
 
 const ScreenOps& ops(Scr s) {
   static const ScreenOps kOps[] = {
       /* Boot     */ {bootBuild, nullptr, nullptr, nullptr, false},
       /* Setup    */ {setupBuild, setupUpdate, setupEvent, setupLeave, true},
-      /* Keyboard */ {keyboardBuild, nullptr, nullptr, keyboardLeave, true},
+      /* Keyboard */ {keyboardBuild, keyboardUpdate, nullptr, keyboardLeave, true},
       /* Home     */ {homeBuild, homeUpdate, nullptr, nullptr, false},
       /* Recipes  */ {recipesBuild, recipesUpdate, nullptr, nullptr, true},
       /* Detail   */ {detailBuild, detailUpdate, nullptr, nullptr, true},

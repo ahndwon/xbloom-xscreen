@@ -23,6 +23,7 @@ struct MachineCmd {
 enum class NetCmdType : uint8_t {
   WifiConnect, StartPortal, StopPortal, Login, SyncRecipes, ImportShare,
   Logout, ForgetWifi, ForgetAll, WebSetup, WebSetupOff,
+  WifiScan,  // on-device network picker; arg "1" = ignore the 15 s cache
 };
 struct NetCmd {
   NetCmdType type;

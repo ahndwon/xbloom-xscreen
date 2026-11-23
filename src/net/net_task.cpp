@@ -17,6 +17,7 @@
 #include "portal.h"
 #include "recipe_store.h"
 #include "wifi_mgr.h"
+#include "wifi_scan.h"
 
 namespace net {
 
@@ -391,6 +392,9 @@ void task(void*) {
           radio::release(radio::Owner::Net);
           break;
         }
+        case NetCmdType::WifiScan:
+          wscan::request(c.arg[0] == '1');
+          break;
         case NetCmdType::WebSetupOff:
           portal::stop();
           radio::setPortalUp(false);
@@ -399,6 +403,7 @@ void task(void*) {
       }
     }
     portal::loop();
+    wscan::poll();
     if (portal::mode() == portal::Mode::SoftAp &&
         (portal::idleMs() > kPortalIdleMs || portal::ageMs() > kPortalMaxMs || (s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0))) {
       s_portalCloseAt = 0;
