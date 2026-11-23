@@ -103,3 +103,42 @@ unchanged except that staging rules gained a stricter `needKnown` condition.
 | 24 | **Fixed** | The browser renders 60 cards per page with PREVIOUS/NEXT (rebuilt via `lv_async_call`), so every recipe is reachable. Not touch-tested. |
 | 25 | **Fixed** | `buildFrame` checks `n` against capacity minus overhead before any addition and rejects a null body with `n > 0`. Tests: exact boundary, one over, wrap values, null body, bad type. |
 | 26 | **Fixed** | Temperature, flow and pause are checked on the wide value before rounding (95.4, 3.54, −0.4, 255.4 are rejected). ml/dose keep PLAN §4.4's post-rounding rule. Model/cup are checked before integer use. Tests cover values just outside each endpoint. |
+
+## Fix log (codex gpt-6.2-sol)
+
+`pio run -e tdisplay_amoled_175` passed (1,584,829 B flash, 63,060 B static RAM).
+`PATH=/home/example/hostcc:$PATH pio test -e native` passed all **131 tests** using writable
+PlatformIO and Zig caches under `/tmp`. The forbidden-opcode scanner passed. The opcode set
+and scanner are unchanged. No xBloom server was contacted, and no account or machine was used.
+
+This pass changed or independently rechecked items 1–4, 6, 13, 17, and 19. The other rows
+carry forward the first fixer's findings and hardware qualifications.
+
+| # | Status | Reason |
+|---|---|---|
+| 1 | Fixed | A malformed record in the current connection invalidates pending evidence like queue overflow. The BLE transport rechecks the receive epoch immediately before Home, load preflight, and staging writes. Native tests cover a bad record after the cup ACK and pending RX at the transport boundary. |
+| 2 | Fixed | Both Home paths require idle after their own successful A4 and within the handshake window. A delayed tick, a same-millisecond timestamp, or an older queued idle cannot authorize Home. Load preflight also rejects info timestamped before its request. The delayed-tick and stale-info tests reproduced writes before the fix. |
+| 3 | Fixed | Prior-generation notifications cannot authorize writes, including parse failures on old records. The connection and RX signals are atomic, disconnect during attach stays visible, and a same-connection idle queued before A4 cannot authorize Home. The latter reproduced an outbound Home before the fix. |
+| 4 | Fixed | Independently verified the private transport boundary by compiling a direct `Transport::send` call and observing the access error. The unchanged scanner checks the sole GATT write site and transport implementation. |
+| 5 | Fixed | Hold controls disarm on slide-off, hide, or navigation. Physical touch qualification remains. |
+| 6 | Fixed | Both pre-blob 0x1F/ACK orders remain fail-closed. The transport declines a staging write if new RX became pending after the drain. An arming report timestamped in the blob write's millisecond cannot confirm arming. Native tests cover all three cases. |
+| 7 | Fixed | Cloud, local and sample IDs occupy disjoint ranges. SEND checks the fingerprint of the recipe shown in Detail. |
+| 8 | Fixed | Cache publication follows verified temporary-file replacement. Account sync now swaps the staged vector into memory without a second allocation after rename. Full-filesystem and power-cut checks still require the board. |
+| 9 | Fixed | Cache encoding streams records, and the account collection is bounded with allocation-failure handling. |
+| 10 | Fixed | Cache decoding validates full pour tuples and wide field values before accepting a row. |
+| 11 | Fixed | An explicit unknown vessel remains view-only and invalid agitation is rejected. |
+| 12 | Fixed | A sequence-numbered terminal view is frozen and published before the corresponding event. |
+| 13 | Fixed | DNS is asynchronous. TCP and TLS use nonblocking I/O with cancellation polls during connect, handshake and response reads. A physical start signals cancellation directly while draining BLE. Cancellation also covers row mapping and temporary-cache preparation. It can win until the atomic commit claim immediately before rename. Board timing with a stalled peer remains unmeasured. |
+| 14 | Fixed | Interrupted uploads wipe buffers and a failed Login enqueue rolls back the reserved credential slot. |
+| 15 | Fixed | Startup stops before dependent initialization on board, display, or queue failure. Hardware fault injection remains. |
+| 16 | Fixed | The panel driver tracks only accepted SPI operations and reports failures to LVGL. |
+| 17 | Partially fixed | Release TLS checks every server-sent certificate and the exact bundle entry whose key verified the chain before opening HTTP. All 118 subjects and keys match the preceding bundle byte for byte. Native tests cover issuer selection, missing or ambiguous date records, and validity boundaries. Expired, future-dated, wrong-host, and untrusted chains still need to be exercised against the board binary. |
+| 18 | Fixed | A present, wrongly typed cloud list fails the partition walk and keeps the prior cache. |
+| 19 | Fixed | STA setup has a three-minute hard window and a two-minute single-client token bound to the STA interface and the source IP. Wrong PINs impose a one-second retry interval and the fifth closes setup. Expired tokens cannot read private status or mutate recipes. Passive reads do not renew setup. The README documents interception, modification, replay, and lockout risk on plain HTTP. |
+| 20 | Fixed | Embedded tests exercise production wipe and credential handlers with isolated storage. They were built in the first pass and still need a board run. |
+| 21 | Fixed | Subscription requires the CCCD and an acknowledged descriptor write. Hardware GATT trace qualification remains. |
+| 22 | Partially fixed | The panel sequence was updated in the first pass. Cold boot, RGB, edge pixels, and wake still need a panel. |
+| 23 | Fixed | Settings updates Web Setup without resetting the scroll position and clears expired PINs. |
+| 24 | Fixed | Recipe cards are paged so later recipes remain reachable. |
+| 25 | Fixed | Frame construction checks capacity and body pointer before calculating size or copying. |
+| 26 | Fixed | Temperature, flow, and pause ranges are validated before rounding. |
