@@ -5,7 +5,7 @@
 #pragma once
 #include <pgmspace.h>
 
-static const char kPortalHtml[] PROGMEM = R"HTML(<!doctype html><html><head>
+static const char kPortalHtml[] PROGMEM = R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>xbloom-screen setup</title>
 <style>
 body{background:#000;color:#fff;font:16px system-ui,sans-serif;margin:0;padding:20px;max-width:520px}

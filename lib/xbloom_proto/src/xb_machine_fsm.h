@@ -185,6 +185,7 @@ class MachineFsm {
   bool doseWritten_ = false;
   LoadFrames frames_;
   int pourCount_ = 0;
+  bool grind_ = true;  // the loaded recipe uses the grinder (false for a No Grind send)
 
   CancelState cancel_ = CancelState::None;
   uint8_t cancelStep_ = 0;   // 1 cancel sent, 2 home sent, 3 alt sent, 4 alt home sent

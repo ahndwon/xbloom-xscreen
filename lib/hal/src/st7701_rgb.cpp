@@ -16,8 +16,11 @@
 #include "st7701_init.h"
 #include "trgb_expander.h"
 
+// 1: before the last chunk of each LVGL refresh, wait for the panel's next frame-done (up to one
+// ~30 ms frame at 10 MHz PCLK). It only orders the *last* chunk (earlier chunks are already in the
+// framebuffer), so it barely reduced tearing but capped scrolling at ~16-33 fps. Off by default.
 #ifndef XB_RGB_SYNC_LAST_FLUSH
-#define XB_RGB_SYNC_LAST_FLUSH 1
+#define XB_RGB_SYNC_LAST_FLUSH 0
 #endif
 
 namespace hal {

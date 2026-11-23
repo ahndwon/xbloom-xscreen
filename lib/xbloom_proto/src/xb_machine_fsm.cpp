@@ -275,7 +275,7 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
       if (s == ST_ARMED) {
         armedNow(now);
       } else if (s == ST_AWAIT_CONFIRM || s == ST_STARTING || s == ST_PREBREW || isBrewingState(s)) {
-        tracker_.armed(pourCount_, now);
+        tracker_.armed(pourCount_, now, grind_);
         load_ = LoadState::Brewing;
       } else if (idle) {
         load_ = LoadState::None;
@@ -313,7 +313,7 @@ void MachineFsm::onBrewEvent(const Notification& n, uint32_t now) {
   if (loadWriting() || load_ == LoadState::ArmWait) {
     handover();
   } else if (load_ == LoadState::Ambiguous) {
-    tracker_.armed(pourCount_, now);
+    tracker_.armed(pourCount_, now, grind_);
     load_ = LoadState::Brewing;
   } else if (load_ == LoadState::Armed) {
     load_ = LoadState::Brewing;
@@ -347,7 +347,7 @@ void MachineFsm::toAmbiguous() {
 void MachineFsm::armedNow(uint32_t now) {
   load_ = LoadState::Armed;
   awaitAck_ = 0;
-  tracker_.armed(pourCount_, now);
+  tracker_.armed(pourCount_, now, grind_);
   push(FsmEvt::LoadArmed);
   updateGate();
 }
@@ -393,6 +393,7 @@ bool MachineFsm::requestLoad(const Recipe& r, uint32_t now, LoadFail& why) {
   if (buildLoadFrames(r, frames_) != BlobErr::Ok) { why = LoadFail::Unsendable; return false; }
   if (frames_.maxLen() + 3 > mtu_) { why = LoadFail::TooLong; return false; }  // never fragmented
   pourCount_ = r.pourCount;
+  grind_ = r.grinderOn;
   lastFail_ = LoadFail::None;
   cancel_ = CancelState::None;  // a previous (finished) cancel outcome does not carry over
   doseWritten_ = false;

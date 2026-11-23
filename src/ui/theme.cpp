@@ -2,6 +2,28 @@
 
 namespace theme {
 
+// lv_font_t descriptors are tiny; copies let us attach a fallback to LVGL's built-in Montserrat
+// and to the generated Doto fonts without touching their (flash-resident) glyph tables.
+namespace {
+lv_font_t withFallback(const lv_font_t& f, const lv_font_t* fb) {
+  lv_font_t c = f;
+  c.fallback = fb;
+  return c;
+}
+const lv_font_t kSans20 = withFallback(lv_font_montserrat_20, &xb_font_kr_20);
+const lv_font_t kSans28 = withFallback(lv_font_montserrat_28, &xb_font_kr_28);
+const lv_font_t kDoto20 = withFallback(xb_font_doto_20, &xb_font_kr_20);
+const lv_font_t kDoto32 = withFallback(xb_font_doto_32, &xb_font_kr_28);
+const lv_font_t kDoto72 = withFallback(xb_font_doto_72, &xb_font_kr_28);
+}  // namespace
+
+const lv_font_t* dotoLabel() { return &kDoto20; }
+const lv_font_t* dotoValue() { return &kDoto32; }
+const lv_font_t* dotoHero() { return &kDoto72; }
+const lv_font_t* sans20() { return &kSans20; }
+const lv_font_t* sans28() { return &kSans28; }
+
+
 static const uint32_t kAccents[8] = {0x9FC3F0, 0xF0B98E, 0xF0A0AB, 0xB4D6A8, 0x97D8C4, 0xBDB2E8, 0xA6D6E8, 0xE7A9C9};
 static const uint32_t kTea[4] = {0xCFD6A3, 0xDCC194, 0xD9CF9A, 0xE0AEA6};
 

@@ -41,6 +41,14 @@ uint32_t totalPourMl(const Recipe& r) {
   return t;
 }
 
+Recipe withoutGrinder(const Recipe& r) {
+  Recipe c = r;
+  c.grinderOn = false;
+  c.rpm = 0;
+  c.rpmDefaulted = false;
+  return c;
+}
+
 void copyUtf8Trunc(char* dst, size_t maxBytes, const char* src) {
   if (!src) src = "";
   size_t n = std::strlen(src);

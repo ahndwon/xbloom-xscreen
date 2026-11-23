@@ -12,6 +12,8 @@ enum class BrewPhase : uint8_t {
   Done, Failed, Cancelled, EndedUnobserved,
 };
 const char* brewPhaseName(BrewPhase p);
+struct BrewView;
+const char* brewPhaseName(const BrewView& v);
 
 enum class BrewFail : uint8_t { None, NoWater, NoBeans, Gear, DoseWater };
 enum class Blocked : uint8_t { None, NoWater, NoBeans };
@@ -32,12 +34,13 @@ struct BrewView {
   Blocked blocked = Blocked::None;
   BrewFail fail = BrewFail::None;
   bool ourRecipe = false;
+  bool grind = true;          // false: our recipe was sent with the grinder off (no grinding step)
 };
 
 class BrewTracker {
  public:
   // A recipe we loaded is armed (pour count known). pourCount 0 = unknown.
-  void armed(int pourCount, uint32_t nowMs);
+  void armed(int pourCount, uint32_t nowMs, bool grind = true);
   void reset();
   void cancelRequested() { cancelRequested_ = true; }
   // Feed every decoded notification, in order.
@@ -75,6 +78,7 @@ class BrewTracker {
   bool brewerStopSeen_ = false;
   bool cancelRequested_ = false;
   bool ourRecipe_ = false;
+  bool grind_ = true;
   bool terminalPending_ = false;
   bool terminalReported_ = false;
   bool frozen_ = false;

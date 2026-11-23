@@ -173,8 +173,8 @@ void tick(lv_timer_t*) {
 void task(void*) {
   lv_timer_create(tick, 100, nullptr);
   for (;;) {
-    lv_timer_handler();
-    vTaskDelay(pdMS_TO_TICKS(5));
+    const uint32_t next = lv_timer_handler();  // ms until LVGL's next timer is due
+    vTaskDelay(pdMS_TO_TICKS(next < 2 ? 2 : next > 5 ? 5 : next));
   }
 }
 }  // namespace

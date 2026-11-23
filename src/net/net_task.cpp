@@ -1,4 +1,5 @@
 #include "net_task.h"
+#include "email_mask.h"
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -35,12 +36,7 @@ char s_apSsid[33] = "", s_apPass[17] = "";
 WifiUi s_wifi = WifiUi::Off;
 uint32_t s_portalCloseAt = 0;  // close the SoftAP portal shortly after a successful login
 
-void maskEmail(const char* e, char* out, size_t cap) {
-  const char* at = strchr(e, '@');
-  if (!e[0]) { out[0] = 0; return; }
-  if (!at || at == e) { strlcpy(out, "***", cap); return; }
-  snprintf(out, cap, "%c***%s", e[0], at);
-}
+void maskEmail(const char* e, char* out, size_t cap) { emailmask::mask(e, out, cap); }
 
 void setErr(xc::CloudErr e, const char* where, int http = 0, const char* info = nullptr) {
   s_lastErr = e;
@@ -189,6 +185,17 @@ void doSync() {
     setErr(xc::CloudErr::NoMemory, "Sync");
   }
   const size_t syncedCount = acc->size();
+  // Names are user content but not secrets; the first one's bytes show whether the server sent
+  // real UTF-8 (e.g. Hangul) or already-substituted '?'.
+  Serial.printf("[sync] %u recipes (unreadable %d, dupes %d)%s\n", unsigned(syncedCount), o.unreadable, sa.dupes,
+                ok ? "" : " - not saved");
+  for (size_t i = 0; i < syncedCount && i < 3; ++i) {
+    const xb::Recipe& r = (*acc)[i];
+    char hex[3 * 12 + 1] = "";
+    for (size_t k = 0; k < 12 && r.name[k]; ++k) snprintf(hex + 3 * k, 4, "%02X ", (unsigned char)r.name[k]);
+    Serial.printf("[sync]  #%u id=%u pours=%u grinder=%d name=\"%s\" [%s]\n", unsigned(i), unsigned(r.id),
+                  unsigned(r.pourCount), int(r.grinderOn), r.name, hex);
+  }
   if (ok && !store::replaceAccount(*acc, s_session.memberId, uint32_t(time(nullptr)),
                                    cloud::aborted, cloud::claimCommit)) {
     ok = false;  // storage failed: prior cache and collection kept
@@ -196,6 +203,8 @@ void doSync() {
     strlcpy(s_lastErrText, "Sync: could not save recipes (storage)", sizeof s_lastErrText);
   }
   if (ok) {
+    Serial.printf("[sync] saved, store v%u now lists %u recipes\n", unsigned(store::version()),
+                  unsigned(store::count(settings::ui().showOriginal)));
     setErr(xc::CloudErr::None, "");
     s_suspect = false;
     postAppEvent(AppEvtType::SyncDone, 0, int16_t(syncedCount));
@@ -252,7 +261,11 @@ void doLogin() {
   settings::setSession(s_session, s_email);
   s_suspect = false;
   setErr(xc::CloudErr::None, "");
-  Serial.println("[net] login ok");
+  {
+    char masked[64];
+    maskEmail(s_email, masked, sizeof masked);
+    Serial.printf("[net] login ok as %s (%u B)\n", masked, unsigned(strlen(s_email)));
+  }
   postAppEvent(AppEvtType::LoginOk);
   portal::setStatus("Logged in, syncing recipes...");
   doSync();
@@ -361,6 +374,11 @@ void task(void*) {
   wifi::begin();
   wifi::restoreTimeFromRtc();
   settings::session(s_session, s_email, sizeof s_email);
+  if (s_session.valid()) {
+    char masked[64];
+    maskEmail(s_email, masked, sizeof masked);
+    Serial.printf("[net] saved account %s (%u B)\n", masked[0] ? masked : "(no email saved)", unsigned(strlen(s_email)));
+  }
   uint32_t lastPub = 0;
   for (;;) {
     NetCmd c;

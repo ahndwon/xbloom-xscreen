@@ -147,6 +147,10 @@ uint32_t recipeFingerprint(const Recipe& r);
 // Rebuilds the wide input of a (sendable) recipe, e.g. to re-validate a cached copy.
 void inputFromRecipe(const Recipe& r, RecipeInput& in);
 
+// One-shot "No Grind" send: a copy of `r` with the grinder off (8004 pours, grind byte 0xFE,
+// rpm 0). The stored recipe is never modified; everything else (pours, dose, cup) is unchanged.
+Recipe withoutGrinder(const Recipe& r);
+
 // Copies a UTF-8 string, truncating to at most `maxBytes` on a code-point boundary.
 void copyUtf8Trunc(char* dst, size_t maxBytes, const char* src);
 

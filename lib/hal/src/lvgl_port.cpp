@@ -10,7 +10,7 @@ namespace hal {
 
 namespace {
 #if defined(XB_BOARD_TRGB21)
-constexpr int kBufRows = 24;
+constexpr int kBufRows = 32;  // 30 KB internal DMA RAM (was 24 rows): fewer flush round-trips
 #else
 constexpr int kBufRows = 116;
 #endif
@@ -41,9 +41,48 @@ DrawBuffers allocateDrawBuffers(uint32_t caps) {
 #endif
 }
 
+// Optional render statistics: "[lvgl] fps ..." every 2 s while frames are being drawn (silent when
+// the screen is static). Build with -D XB_LVGL_PERF_LOG=0 to remove.
+#ifndef XB_LVGL_PERF_LOG
+#define XB_LVGL_PERF_LOG 1
+#endif
+#if XB_LVGL_PERF_LOG
+struct Perf {
+  uint32_t windowStart = 0, lastFrame = 0, frames = 0, renderMs = 0, renderMax = 0, flushUs = 0, flushes = 0, px = 0;
+} s_perf;
+
+void monitorCb(lv_disp_drv_t*, uint32_t timeMs, uint32_t px) {
+  Perf& p = s_perf;
+  const uint32_t now = millis();
+  // Idle gaps do not count: a window starts with the first frame after >0.5 s of no drawing.
+  if (!p.windowStart || now - p.lastFrame > 500) { p = Perf(); p.windowStart = now; }
+  p.lastFrame = now;
+  ++p.frames;
+  p.renderMs += timeMs;
+  if (timeMs > p.renderMax) p.renderMax = timeMs;
+  p.px += px;
+  const uint32_t span = now - p.windowStart;
+  if (span >= 2000) {
+    Serial.printf("[lvgl] %.1f fps | refresh avg %lu ms max %lu ms | flush %lu us x%lu | %lu kpx/frame\n",
+                  p.frames * 1000.0f / float(span), (unsigned long)(p.renderMs / p.frames),
+                  (unsigned long)p.renderMax, (unsigned long)(p.flushes ? p.flushUs / p.flushes : 0),
+                  (unsigned long)p.flushes, (unsigned long)(p.px / p.frames / 1000));
+    p = Perf();
+    p.windowStart = p.lastFrame = now;
+  }
+}
+#endif
+
 void flushCb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
+#if XB_LVGL_PERF_LOG
+  const uint32_t t0 = micros();
+#endif
   display().pushPixels(a->x1, a->y1, a->x2, a->y2, reinterpret_cast<const uint16_t*>(px),
                        lv_disp_flush_is_last(drv));
+#if XB_LVGL_PERF_LOG
+  s_perf.flushUs += micros() - t0;
+  ++s_perf.flushes;
+#endif
   lv_disp_flush_ready(drv);
 }
 
@@ -91,6 +130,9 @@ bool lvglPortBegin() {
 #endif
   s_dispDrv.draw_buf = &s_drawBuf;
   s_dispDrv.full_refresh = 0;
+#if XB_LVGL_PERF_LOG
+  s_dispDrv.monitor_cb = monitorCb;
+#endif
   if (!lv_disp_drv_register(&s_dispDrv)) {
     heap_caps_free(buffers.first);
     if (buffers.second) heap_caps_free(buffers.second);

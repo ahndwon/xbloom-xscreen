@@ -1,5 +1,7 @@
 #include <unity.h>
 
+#include <cstring>
+
 #include "../fixtures/recipe_util.h"
 #include "../fixtures/test_util.h"
 #include "../fixtures/vectors.h"
@@ -57,6 +59,39 @@ static void test_load_frames_are_load_only() {
   r.grinderOn = false;
   buildLoadFrames(r, lf);
   TEST_ASSERT_EQUAL_HEX16(CMD_POURS_NO_GRIND, lf.frames[3].code());
+}
+
+// One-shot "No Grind" send: a copy goes out as 8004 with grind byte 0xFE and rpm 0; the stored
+// recipe (and so its fingerprint and later normal sends) is untouched.
+static void test_no_grind_send_is_a_copy() {
+  Recipe stored;
+  buildRecipe(baseInput(), stored);
+  TEST_ASSERT_TRUE(stored.grinderOn);
+  Recipe before;
+  std::memcpy(&before, &stored, sizeof before);
+  const uint32_t fp = recipeFingerprint(stored);
+  const Recipe ng = withoutGrinder(stored);
+  TEST_ASSERT_EQUAL_MEMORY(&before, &stored, sizeof before);
+  TEST_ASSERT_EQUAL_UINT32(fp, recipeFingerprint(stored));
+  TEST_ASSERT_FALSE(ng.grinderOn);
+  TEST_ASSERT_EQUAL(0, ng.rpm);
+  TEST_ASSERT_EQUAL(stored.pourCount, ng.pourCount);
+  TEST_ASSERT_EQUAL(stored.doseG, ng.doseG);
+  LoadFrames lf;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(ng, lf)));
+  TEST_ASSERT_EQUAL_HEX16(CMD_POURS_NO_GRIND, lf.frames[3].code());
+  for (size_t i = 0; i < LoadFrames::count; ++i) TEST_ASSERT_NOT_EQUAL(0x1F42, lf.frames[i].code());  // never 8002
+  uint8_t blob[256];
+  size_t n = 0;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(encodeBlob(ng, blob, sizeof blob, n)));
+  TEST_ASSERT_EQUAL_HEX8(kGrindOffWire, blob[n - 2]);  // grind byte, then ratio
+  TEST_ASSERT_EQUAL_HEX8(0, blob[7]);                  // first pour's rpm byte
+  // the stored recipe still sends with the grinder
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(stored, lf)));
+  TEST_ASSERT_EQUAL_HEX16(CMD_POURS_GRIND, lf.frames[3].code());
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(encodeBlob(stored, blob, sizeof blob, n)));
+  TEST_ASSERT_EQUAL_HEX8(stored.grind, blob[n - 2]);
+  TEST_ASSERT_EQUAL_HEX8(stored.rpm, blob[7]);
 }
 
 // Independent vectors, hand-computed from the documented layout.
@@ -122,6 +157,7 @@ int main() {
   RUN_TEST(test_derived_simple);
   RUN_TEST(test_derived_over_127);
   RUN_TEST(test_load_frames_are_load_only);
+  RUN_TEST(test_no_grind_send_is_a_copy);
   RUN_TEST(test_lead_chunks);
   RUN_TEST(test_center_vibration_bytes);
   RUN_TEST(test_rpm_first_pour_only_and_negpause);

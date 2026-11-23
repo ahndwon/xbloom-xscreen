@@ -229,8 +229,27 @@ static void test_paused_only_when_machine_reports() {
   TEST_ASSERT_FALSE(t.v().paused);
 }
 
+static void test_no_grind_send_shows_starting_not_grinding() {
+  T t;
+  t.tr.armed(2, t.now, false);
+  t.st(ST_ARMED);
+  t.st(ST_AWAIT_CONFIRM);
+  t.st(ST_STARTING);
+  t.n(NKind::BrewStart);
+  TEST_ASSERT_FALSE(t.v().grind);
+  TEST_ASSERT_EQUAL_STRING("STARTING", brewPhaseName(t.v()));
+  T g;
+  g.tr.armed(2, g.now);
+  g.st(ST_ARMED);
+  g.st(ST_STARTING);
+  g.n(NKind::BrewStart);
+  TEST_ASSERT_TRUE(g.v().grind);
+  TEST_ASSERT_EQUAL_STRING("GRINDING", brewPhaseName(g.v()));
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_no_grind_send_shows_starting_not_grinding);
   RUN_TEST(test_six_pour_brew_with_grinding_silence);
   RUN_TEST(test_easy_idle_alone_is_not_done);
   RUN_TEST(test_brewer_stop_then_idle_is_done);

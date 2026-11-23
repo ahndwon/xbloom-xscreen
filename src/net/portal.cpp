@@ -52,7 +52,7 @@ void reply(int code, bool ok, const char* msg) {
   noStore();
   char b[128];
   snprintf(b, sizeof b, "{\"ok\":%s,\"msg\":\"%s\"}", ok ? "true" : "false", msg);
-  s_srv->send(code, "application/json", b);
+  s_srv->send(code, "application/json; charset=utf-8", b);
 }
 
 bool authorized() {
@@ -84,7 +84,7 @@ void handleSession() {
   char b[96];
   snprintf(b, sizeof b, "{\"ok\":true,\"msg\":\"Unlocked\",\"session\":\"%s\"}", token);
   noStore();
-  s_srv->send(200, "application/json", b);
+  s_srv->send(200, "application/json; charset=utf-8", b);
   creds::zero(rnd, sizeof rnd);
   creds::zero(token, sizeof token);
   creds::zero(b, sizeof b);
@@ -180,7 +180,7 @@ void handleScan() {
   String out;
   serializeJson(d, out);
   noStore();
-  s_srv->send(200, "application/json", out);
+  s_srv->send(200, "application/json; charset=utf-8", out);
 }
 
 void handleLogin() {
@@ -257,7 +257,7 @@ void handleState() {
   String out;
   serializeJson(d, out);
   noStore();
-  s_srv->send(200, "application/json", out);
+  s_srv->send(200, "application/json; charset=utf-8", out);
 }
 }  // namespace
 
@@ -269,7 +269,7 @@ bool start(Mode m) {
   s_srv->on("/", HTTP_GET, [] {
     Serial.printf("[portal] GET / from %s\n", s_srv->client().remoteIP().toString().c_str());
     noStore();
-    s_srv->send_P(200, "text/html", kPortalHtml);
+    s_srv->send_P(200, "text/html; charset=utf-8", kPortalHtml);
   });
   s_srv->on("/api/state", HTTP_GET, handleState);
   s_srv->on("/api/import", HTTP_POST, handleImport);

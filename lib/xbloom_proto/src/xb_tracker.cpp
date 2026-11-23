@@ -4,6 +4,12 @@
 
 namespace xb {
 
+const char* brewPhaseName(const BrewView& v) {
+  // Pre-water stage of a no-grind send: the machine prepares, it does not grind.
+  if (v.phase == BrewPhase::Grinding && !v.grind) return "STARTING";
+  return brewPhaseName(v.phase);
+}
+
 const char* brewPhaseName(BrewPhase p) {
   switch (p) {
     case BrewPhase::Idle: return "IDLE";
@@ -28,10 +34,11 @@ static bool isTerminal(BrewPhase p) {
 
 void BrewTracker::reset() { *this = BrewTracker(); }
 
-void BrewTracker::armed(int pourCount, uint32_t nowMs) {
+void BrewTracker::armed(int pourCount, uint32_t nowMs, bool grind) {
   reset();
   phase_ = BrewPhase::Armed;
   pourCount_ = pourCount;
+  grind_ = grind;
   ourRecipe_ = true;
   lastFrameMs_ = nowMs;
 }
@@ -204,6 +211,7 @@ BrewView BrewTracker::view(uint32_t nowMs) const {
   v.blocked = blocked_;
   v.fail = fail_;
   v.ourRecipe = ourRecipe_;
+  v.grind = !ourRecipe_ || grind_;
   return v;
 }
 

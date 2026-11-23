@@ -98,11 +98,16 @@ void build(lv_obj_t* scr) {
   if (g.haveRecipe) {
     fmtRatio(ratio, sizeof ratio, xb::totalPourMl(g.recipe), g.recipe.doseG);
     snprintf(meta, sizeof meta, "%uG \xC2\xB7 %s \xC2\xB7 %luML%s%s", g.recipe.doseG, ratio,
-             (unsigned long)xb::totalPourMl(g.recipe), g.recipe.grinderOn ? "" : " \xC2\xB7 GRINDER OFF",
+             (unsigned long)xb::totalPourMl(g.recipe),
+             g.sendNoGrind ? " \xC2\xB7 NO GRIND" : g.recipe.grinderOn ? "" : " \xC2\xB7 GRINDER OFF",
              g.recipe.bypassMl ? " \xC2\xB7 NO BYPASS" : "");
   }
   s_meta = micro(scr, meta, theme::dim());
   lv_obj_align(s_meta, LV_ALIGN_CENTER, 0, 70);
+  if (g.haveRecipe && g.sendNoGrind) {
+    lv_obj_t* ng = chip(scr, "NO GRIND", theme::warn());
+    lv_obj_align(ng, LV_ALIGN_CENTER, 0, -118);
+  }
   s_cancelMsg = micro(scr, "", theme::warn());
   lv_obj_set_width(s_cancelMsg, theme::scale(300));
   lv_label_set_long_mode(s_cancelMsg, LV_LABEL_LONG_WRAP);
@@ -171,7 +176,8 @@ void update() {
       if (s_retry && !g.n.syncing && millis() - s_retryAt > 1500) {
         s_retry = false;
         s_override[0] = 0;
-        postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe));
+        postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe),
+                    g.sendNoGrind);
       }
       showBack = !m.canCancel;
       break;
@@ -198,7 +204,7 @@ void update() {
 // ======================================================================== Brew
 namespace brew {
 lv_obj_t *s_rim, *s_title, *s_lbl, *s_num, *s_unit, *s_time, *s_pours, *s_status, *s_est, *s_cancel, *s_cancelMsg,
-    *s_warn;
+    *s_warn, *s_noGrindChip;
 bool s_showCup = false;
 
 void toggle(lv_event_t*) { s_showCup = !s_showCup; }
@@ -237,6 +243,10 @@ void build(lv_obj_t* scr) {
   s_warn = chip(scr, "", theme::warn());
   lv_obj_align(s_warn, LV_ALIGN_CENTER, 0, -112);
   lv_obj_add_flag(s_warn, LV_OBJ_FLAG_HIDDEN);
+  // NO GRIND shares the warning chip's slot; WATER LOW wins while it is shown.
+  s_noGrindChip = chip(scr, "NO GRIND", theme::text());
+  lv_obj_align(s_noGrindChip, LV_ALIGN_CENTER, 0, -112);
+  if (!(ours && !g.m.brew.grind)) lv_obj_add_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
   s_cancelMsg = micro(scr, "", theme::warn());
   lv_obj_set_width(s_cancelMsg, theme::scale(300));
   lv_label_set_long_mode(s_cancelMsg, LV_LABEL_LONG_WRAP);
@@ -295,13 +305,13 @@ void update() {
     snprintf(st, sizeof st, "PAUSED");
     sc = theme::warn();
   } else if (b.gap) {
-    snprintf(st, sizeof st, "%s \xC2\xB7 STAGE UNKNOWN", xb::brewPhaseName(b.phase));
+    snprintf(st, sizeof st, "%s \xC2\xB7 STAGE UNKNOWN", xb::brewPhaseName(b));
   } else if (b.phase == xb::BrewPhase::Pouring && ours && b.pourIndex >= 0 && b.pourIndex < r.pourCount) {
     const xb::Pour& p = r.pours[b.pourIndex];
     const char* pat = p.pattern == 0 ? "CENTER" : p.pattern == 1 ? "RING" : "SPIRAL";
     snprintf(st, sizeof st, "POURING \xC2\xB7 %s \xC2\xB7 %u\xC2\xB0 TARGET", pat, p.tempC);
   } else {
-    snprintf(st, sizeof st, "%s", xb::brewPhaseName(b.phase));
+    snprintf(st, sizeof st, "%s", xb::brewPhaseName(b));
   }
   lv_label_set_text(s_status, st);
   lv_obj_set_style_text_color(s_status, sc, 0);
@@ -321,8 +331,11 @@ void update() {
   if (b.waterLowWarn) {
     lv_label_set_text(lv_obj_get_child(s_warn, 0), "WATER LOW");
     lv_obj_clear_flag(s_warn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
   } else {
     lv_obj_add_flag(s_warn, LV_OBJ_FLAG_HIDDEN);
+    if (ours && !b.grind) lv_obj_clear_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
   }
   lv_color_t cc;
   const char* ct = cancelText(g.m.cancel, cc);

@@ -15,6 +15,10 @@ constexpr int kMaxCards = 60;  // rendered per page; PREVIOUS / NEXT pages throu
 lv_obj_t *s_cont, *s_rim;
 uint32_t s_cardIds[kMaxCards];
 lv_color_t s_cardColor[kMaxCards];
+lv_color_t s_cardBg[kMaxCards];
+uint8_t s_cardFade[kMaxCards];
+int16_t s_cardShift[kMaxCards];
+int s_rimCard = -1;  // card the rim currently shows (the arc is redrawn only when it changes)
 int s_cards = 0;
 uint32_t s_version = 0;
 
@@ -40,7 +44,7 @@ void card(const xb::Recipe& r) {
   lv_obj_set_style_radius(c, 28, 0);
   lv_obj_set_style_bg_color(c, ok ? ac : theme::raised(), 0);
   lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-  lv_obj_set_style_clip_corner(c, true, 0);
+  // No clip_corner: it forces a masked layer for every redraw of the card while scrolling.
   lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SNAPPABLE);
   lv_obj_add_event_cb(c, open, LV_EVENT_CLICKED, reinterpret_cast<void*>(uintptr_t(r.id)));
@@ -74,11 +78,17 @@ void card(const xb::Recipe& r) {
   if (s_cards < kMaxCards) {
     s_cardIds[s_cards] = r.id;
     s_cardColor[s_cards] = ok ? ac : theme::muted();
+    s_cardBg[s_cards] = ok ? ac : theme::raised();
+    s_cardFade[s_cards] = 0xFF;  // forces the first onScroll to style it
+    s_cardShift[s_cards] = -1;
     ++s_cards;
   }
 }
 
-// Neighbours fade and follow the circle (lv_example_scroll_6 technique).
+// Neighbours dim and follow the circle (lv_example_scroll_6 technique). Dimming mixes the card's
+// background toward black instead of setting the object's opa: opa < 255 makes LVGL render the
+// whole card into an intermediate layer and blend it, on every frame of the scroll, which was the
+// main cost of the list. Styles are only touched when the quantized value changes.
 void onScroll(lv_event_t*) {
   lv_area_t ca;
   lv_obj_get_coords(s_cont, &ca);
@@ -94,12 +104,26 @@ void onScroll(lv_event_t*) {
     const int d = abs((a.y1 + lv_area_get_height(&a) / 2) - cy);
     const float r = theme::kCenter;
     const float dx = d >= r ? r : r - sqrtf(r * r - float(d) * float(d));
-    lv_obj_set_style_translate_x(ch, int(dx * 0.6f), 0);
+    const int shift = int(dx * 0.6f);
     constexpr int fadeDistance = theme::scale(200);
-    lv_obj_set_style_opa(ch, d > fadeDistance ? LV_OPA_40 : lv_opa_t(255 - d * 160 / fadeDistance), 0);
+    const int keep = d > fadeDistance ? LV_OPA_40 : 255 - d * 160 / fadeDistance;  // 95..255
+    const uint8_t fade = uint8_t((255 - keep) / 8);                                    // 0..20 steps
+    if (cardIdx < s_cards) {
+      if (s_cardShift[cardIdx] != shift) {
+        s_cardShift[cardIdx] = int16_t(shift);
+        lv_obj_set_style_translate_x(ch, shift, 0);
+      }
+      if (s_cardFade[cardIdx] != fade) {
+        s_cardFade[cardIdx] = fade;
+        lv_obj_set_style_bg_color(ch, lv_color_mix(s_cardBg[cardIdx], theme::base(), lv_opa_t(255 - fade * 8)), 0);
+      }
+    } else {
+      lv_obj_set_style_translate_x(ch, shift, 0);
+    }
     if (d < bestD) { bestD = d; best = i; bestCard = cardIdx; }
   }
-  if (best >= 0 && s_cards) {
+  if (best >= 0 && s_cards && bestCard != s_rimCard) {
+    s_rimCard = bestCard;
     RimSeg seg = {1.0f, s_cardColor[bestCard < s_cards ? bestCard : 0], false};
     rimSet(s_rim, &seg, 1, float(bestCard + 1) / float(s_cards), -1, -1, theme::text());
   }
@@ -122,6 +146,7 @@ void pageNext(lv_event_t*) {
 void fill() {
   lv_obj_clean(s_cont);
   s_cards = 0;
+  s_rimCard = -1;
   const bool orig = settings::ui().showOriginal;
   box(s_cont, 10, 150);  // lets the first card reach the centre
   lv_obj_t* head = outlinePill(s_cont, g.n.loggedIn ? (g.n.syncing ? "SYNCING..." : "SYNC") : "LOG IN / SET UP",
@@ -176,7 +201,7 @@ void update() {
 
 // ======================================================================== Recipe detail
 namespace detail {
-lv_obj_t *s_rim, *s_send, *s_reason, *s_tv, *s_rows;
+lv_obj_t *s_rim, *s_send, *s_noGrind, *s_reason, *s_tv, *s_rows;
 int s_highlight = -1;
 
 void drawRim() {
@@ -188,8 +213,12 @@ void drawRim() {
   rimSet(s_rim, segs, n, 1.0f, s_highlight, -1, theme::text());
 }
 
+bool s_pendingNoGrind = false;  // which button opened the bypass dialog
+
 void doSend() {
-  postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe));
+  g.sendNoGrind = s_pendingNoGrind && g.recipe.grinderOn;
+  postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe),
+              g.sendNoGrind);
   go(Scr::Approve);
 }
 
@@ -202,8 +231,9 @@ void ackCb(lv_event_t* e) {
 }
 #endif
 
-void send(lv_event_t*) {
+void send(lv_event_t* e) {
   if (!xb::recipeSendable(g.recipe)) return;
+  s_pendingNoGrind = lv_event_get_user_data(e) != nullptr;
 #if XB_ALLOW_BYPASS_ACK
   if (g.recipe.needsBypassAck) {
     static const char* btns[] = {"BREW WITHOUT", "CANCEL", ""};
@@ -293,8 +323,18 @@ void build(lv_obj_t* scr) {
   if (r.model == 2) chip(chips, "ORIGINAL", theme::warn());
   s_reason = micro(t0, "", theme::warn());
   lv_obj_align(s_reason, LV_ALIGN_BOTTOM_MID, 0, -96);
-  s_send = pill(t0, "SEND TO MACHINE", recipeAccent(r), theme::onAccent(), 240, 68, send, nullptr);
-  lv_obj_align(s_send, LV_ALIGN_BOTTOM_MID, 0, -22);
+  if (r.grinderOn) {
+    // Second, one-shot option: same recipe with the grinder off (pre-ground coffee).
+    // Two pills side by side (278 px), lifted a little so both stay inside the round panel.
+    s_send = pill(t0, "SEND", recipeAccent(r), theme::onAccent(), 160, 68, send, nullptr);
+    lv_obj_align(s_send, LV_ALIGN_BOTTOM_MID, -59, -34);
+    s_noGrind = outlinePill(t0, "NO GRIND", theme::text(), 110, 68, send, reinterpret_cast<void*>(1));
+    lv_obj_align(s_noGrind, LV_ALIGN_BOTTOM_MID, 84, -34);
+  } else {
+    s_noGrind = nullptr;
+    s_send = pill(t0, "SEND TO MACHINE", recipeAccent(r), theme::onAccent(), 240, 68, send, nullptr);
+    lv_obj_align(s_send, LV_ALIGN_BOTTOM_MID, 0, -22);
+  }
   lv_obj_t* hint = micro(t0, "SWIPE UP FOR POURS", theme::muted());
   lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, 6);
 
@@ -342,6 +382,7 @@ void update() {
     }
   }
   setPillEnabled(s_send, why == nullptr);
+  if (s_noGrind) setPillEnabled(s_noGrind, why == nullptr);
   lv_label_set_text(s_reason, why ? why : "");
 }
 }  // namespace detail

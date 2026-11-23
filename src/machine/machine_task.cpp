@@ -210,6 +210,12 @@ void task(void*) {
             postAppEvent(AppEvtType::Busy, 1, 0, "Close Wi-Fi setup first");
             break;
           }
+          // No Grind: a temporary copy (8004, grind byte 0xFE, rpm 0); the store is not touched.
+          if (c.noGrind) {
+            if (!r.grinderOn) { postAppEvent(AppEvtType::LoadFailed, uint8_t(xb::LoadFail::Unsendable)); break; }
+            r = xb::withoutGrinder(r);
+            Serial.printf("[machine] load %u NO GRIND (8004)\n", unsigned(r.id));
+          }
           if (!radio::tryAcquireForLoad()) {
             if (radio::portalUp()) postAppEvent(AppEvtType::Busy, 1, 0, "Close Wi-Fi setup first");
             else postAppEvent(AppEvtType::Busy, 2, 0, "Sync in progress");  // UI offers "stop sync and send"

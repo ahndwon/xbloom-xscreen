@@ -17,6 +17,7 @@ struct MachineCmd {
   uint32_t recipeId;  // LoadRecipe
   bool bypassAcknowledged;  // only meaningful with XB_ALLOW_BYPASS_ACK
   uint32_t fingerprint;     // LoadRecipe: xb::recipeFingerprint of the recipe shown on Detail
+  bool noGrind;             // LoadRecipe: one-shot send with the grinder off (stored recipe unchanged)
 };
 
 // ---------------- UI / portal / machine -> Net
@@ -75,7 +76,7 @@ struct NetSnapshot {
   bool haveWifiCreds;
   bool loggedIn;
   bool sessionSuspect;
-  char emailMasked[40];
+  char emailMasked[64];
   bool syncing;
   uint32_t lastSyncEpoch;
   uint8_t lastErr;           // xc::CloudErr
@@ -101,4 +102,5 @@ extern Queues g_q;
 
 void postAppEvent(AppEvtType t, uint8_t arg = 0, int16_t n = 0, const char* text = nullptr);
 bool postNet(NetCmdType t, const char* arg = nullptr);
-bool postMachine(MachineCmdType t, uint32_t recipeId = 0, bool bypassAck = false, uint32_t fingerprint = 0);
+bool postMachine(MachineCmdType t, uint32_t recipeId = 0, bool bypassAck = false, uint32_t fingerprint = 0,
+                 bool noGrind = false);

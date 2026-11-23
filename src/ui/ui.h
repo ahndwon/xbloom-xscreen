@@ -18,6 +18,7 @@ struct State {
   uint32_t selectedId = 0;     // recipe on Detail / Approve / Brew
   xb::Recipe recipe;           // copy of the selected recipe
   bool haveRecipe = false;
+  bool sendNoGrind = false;    // the current send is a one-shot "No Grind" copy
   uint8_t lastTerminal = 0;    // xb::BrewPhase of the last outcome
   xb::TerminalResult terminal; // frozen outcome shown on Done (from the snapshot, by seq)
   uint32_t terminalSeqSeen = 0;
