@@ -163,6 +163,11 @@ void task(void*) {
       }
     } else if (s_link.takeDisconnected()) {
       fsm.onLinkDown(now);
+    } else if (radio::portalUp() && radio::owner() != radio::Owner::Machine) {
+      // Setup portal up and nothing in flight: drop the link so Wi-Fi gets the radio (DHCP to the
+      // phone failed while connected). It reconnects when the portal closes.
+      Serial.println("[ble] portal up: disconnecting machine");
+      s_link.disconnect();
     }
     if (s_link.connected() && fsm.link() == xb::LinkState::Ready) s_linkUi = LinkUi::Ready;
     if (s_link.connected() && fsm.link() == xb::LinkState::Unsupported) s_linkUi = LinkUi::Unsupported;

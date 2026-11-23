@@ -212,7 +212,11 @@ bool start(Mode m) {
   s_srv = new WebServer(80);
   const char* hdrs[] = {"X-PIN", "X-Session"};
   s_srv->collectHeaders(hdrs, 2);
-  s_srv->on("/", HTTP_GET, [] { noStore(); s_srv->send_P(200, "text/html", kPortalHtml); });
+  s_srv->on("/", HTTP_GET, [] {
+    Serial.printf("[portal] GET / from %s\n", s_srv->client().remoteIP().toString().c_str());
+    noStore();
+    s_srv->send_P(200, "text/html", kPortalHtml);
+  });
   s_srv->on("/api/state", HTTP_GET, handleState);
   s_srv->on("/api/import", HTTP_POST, handleImport);
   s_srv->on("/api/recipe", HTTP_POST, handleRecipe);
@@ -223,6 +227,7 @@ bool start(Mode m) {
     s_dns = new DNSServer();
     s_dns->start(53, "*", WiFi.softAPIP());  // captive: answer everything
     s_srv->onNotFound([] {
+      Serial.printf("[portal] %s%s -> 302\n", s_srv->hostHeader().c_str(), s_srv->uri().c_str());
       s_srv->sendHeader("Location", "http://192.168.4.1/");
       s_srv->send(302, "text/plain", "");
     });
@@ -233,6 +238,7 @@ bool start(Mode m) {
     s_srv->onNotFound([] { s_srv->send(404, "text/plain", "Not found"); });
   }
   s_srv->begin();
+  Serial.printf("[portal] started mode=%d ap=%s\n", int(m), WiFi.softAPIP().toString().c_str());
   s_mode = m;
   s_lastReq = s_startedAt = millis();
   if (m == Mode::StaWebSetup) s_staSession.open(s_startedAt);

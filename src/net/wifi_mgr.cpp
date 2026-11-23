@@ -1,3 +1,4 @@
+#include <Preferences.h>
 #include "wifi_mgr.h"
 
 #include <WiFi.h>
@@ -79,10 +80,34 @@ bool apStart(char* ssidOut, char* passOut) {
   uint8_t mac[6];
   WiFi.macAddress(mac);
   snprintf(ssidOut, 33, "xbloom-screen-%02X%02X", mac[4], mac[5]);
-  for (int i = 0; i < 12; ++i) passOut[i] = alphabet[esp_random() % (sizeof alphabet - 1)];
-  passOut[12] = 0;
+  // Stable per-device passphrase (kept in NVS): phones remember the network, so a new random
+  // password on every boot made them silently retry the old one and never join.
+  {
+    Preferences p;
+    p.begin("xb_ap", false);
+    String saved = p.getString("pass", "");
+    if (saved.length() == 12) {
+      strlcpy(passOut, saved.c_str(), 13);
+    } else {
+      for (int i = 0; i < 12; ++i) passOut[i] = alphabet[esp_random() % (sizeof alphabet - 1)];
+      passOut[12] = 0;
+      p.putString("pass", passOut);
+    }
+    p.end();
+  }
   WiFi.mode(WIFI_AP_STA);
+  static bool evts = false;
+  if (!evts) {
+    evts = true;
+    WiFi.onEvent([](arduino_event_id_t e, arduino_event_info_t) {
+      if (e == ARDUINO_EVENT_WIFI_AP_STACONNECTED) Serial.println("[wifi] AP station connected");
+      if (e == ARDUINO_EVENT_WIFI_AP_STADISCONNECTED) Serial.println("[wifi] AP station left");
+      if (e == ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED) Serial.println("[wifi] AP gave out an IP");
+    });
+  }
+  WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
   s_ap = WiFi.softAP(ssidOut, passOut, 6, 0, 1);  // one station
+  Serial.printf("[wifi] softAP %s -> %d\n", ssidOut, int(s_ap));
   return s_ap;
 }
 
