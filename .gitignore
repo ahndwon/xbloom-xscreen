@@ -12,3 +12,5 @@ refs/
 .revise-*
 .pio-*
 __pycache__/
+.fix-*
+.codex-*
