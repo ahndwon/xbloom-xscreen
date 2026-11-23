@@ -249,7 +249,7 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
       else if (!idle && s != ST_LOADING) handover();
       break;
     case LoadState::ArmWait:
-      if (s == ST_ARMED) armedStateSeen_ = true;
+      if (s == ST_ARMED) armedStateSeen_ = armedStateSeen_ || afterStep(now);  // after t_blob (§4.5 step 8)
       else if (!idle && s != ST_LOADING) handover();
       break;
     case LoadState::Armed:
