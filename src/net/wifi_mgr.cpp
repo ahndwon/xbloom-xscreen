@@ -1,0 +1,91 @@
+#include "wifi_mgr.h"
+
+#include <WiFi.h>
+#include <esp_random.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "app/credential_slot.h"
+#include "app/settings.h"
+#include "board.h"
+
+namespace wifi {
+
+namespace {
+bool s_ap = false;
+char s_ip[16] = "";
+}  // namespace
+
+void begin() {
+  WiFi.persistent(false);  // the core keeps no copy of the STA credentials; ours in NVS is the only one
+  WiFi.mode(WIFI_OFF);
+}
+
+bool staConnect(uint32_t timeoutMs) {
+  char ssid[33] = {0}, pass[65] = {0};
+  if (!settings::wifi(ssid, sizeof ssid, pass, sizeof pass)) return false;
+  WiFi.mode(s_ap ? WIFI_AP_STA : WIFI_STA);
+  WiFi.setSleep(true);  // modem sleep: BLE coexistence
+  WiFi.begin(ssid, pass);
+  creds::zero(pass, sizeof pass);
+  const uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(100);
+  const bool ok = WiFi.status() == WL_CONNECTED;
+  if (ok) strlcpy(s_ip, WiFi.localIP().toString().c_str(), sizeof s_ip);
+  return ok;
+}
+
+bool staUp() { return WiFi.status() == WL_CONNECTED; }
+const char* staIp() { return staUp() ? s_ip : ""; }
+
+void restoreTimeFromRtc() {
+  struct tm t = {};
+  if (!hal::rtcRead(t)) return;
+  setenv("TZ", "UTC0", 1);
+  tzset();
+  const time_t e = mktime(&t);
+  struct timeval tv = {e, 0};
+  settimeofday(&tv, nullptr);
+}
+
+bool syncTime(uint32_t timeoutMs) {
+  configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+  const uint32_t t0 = millis();
+  while (time(nullptr) < 1700000000 && millis() - t0 < timeoutMs) delay(200);
+  if (time(nullptr) >= 1700000000) {
+    time_t now = time(nullptr);
+    struct tm t;
+    gmtime_r(&now, &t);
+    hal::rtcWrite(t);
+    return true;
+  }
+  restoreTimeFromRtc();
+  return time(nullptr) >= 1700000000;
+}
+
+bool apStart(char* ssidOut, char* passOut) {
+  static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";  // no look-alikes
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  snprintf(ssidOut, 33, "xbloom-screen-%02X%02X", mac[4], mac[5]);
+  for (int i = 0; i < 12; ++i) passOut[i] = alphabet[esp_random() % (sizeof alphabet - 1)];
+  passOut[12] = 0;
+  WiFi.mode(WIFI_AP_STA);
+  s_ap = WiFi.softAP(ssidOut, passOut, 6, 0, 1);  // one station
+  return s_ap;
+}
+
+void apStop() {
+  if (s_ap) WiFi.softAPdisconnect(true);
+  s_ap = false;
+}
+
+void off() {
+  apStop();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  s_ip[0] = 0;
+}
+
+}  // namespace wifi
