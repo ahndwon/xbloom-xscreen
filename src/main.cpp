@@ -34,6 +34,31 @@ static void heapReport(const char* tag) {
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
+// Bring-up failed: never continue into code that depends on the failed part. With a working
+// panel the reason is shown on screen; otherwise only on serial. No radio task is started.
+[[noreturn]] static void haltDiagnostic(const char* why, bool uiUp) {
+  if (uiUp) {
+    lv_obj_t* scr = lv_obj_create(nullptr);
+    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+    lv_obj_t* l = lv_label_create(scr);
+    lv_obj_set_style_text_color(l, lv_color_white(), 0);
+    lv_obj_set_width(l, 320);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text_fmt(l, "BOOT FAILED\n%s\n\nBLE and Wi-Fi are off.\nSee serial log.", why);
+    lv_obj_center(l);
+    lv_scr_load(scr);
+    hal::display().setBrightness(160);
+  }
+  for (;;) {
+    Serial.printf("[boot] DIAGNOSTIC MODE: %s (radios off)\n", why);
+    for (int i = 0; i < 200; ++i) {
+      if (uiUp) lv_timer_handler();
+      delay(10);
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   settings::begin();
@@ -48,7 +73,12 @@ void setup() {
   // 1. power before any radio, 2. LCD_EN + panel, 3. touch
   const hal::BoardStatus bs = hal::boardBegin(u.noBattery);
   Serial.printf("[boot] psram=%d power=%d display=%d touch=%d\n", bs.psram, bs.power, bs.display, bs.touch);
-  if (!hal::lvglPortBegin()) Serial.println("[boot] LVGL buffers failed");
+  if (!bs.psram) haltDiagnostic("PSRAM not found", false);   // LVGL buffers and caches live there
+  if (!bs.display) haltDiagnostic("display init failed", false);
+  if (!hal::lvglPortBegin()) haltDiagnostic("LVGL buffers failed", false);
+  // The PMIC must be configured (and read back) before any radio starts; batteryless boards need
+  // BATFET_DIS confirmed. Reduced mode: the reason on screen, no radio tasks.
+  if (!bs.power) haltDiagnostic(u.noBattery ? "power IC readback failed (no-battery mode)" : "power IC readback failed", true);
   theme::apply();
   lv_obj_t* scr = ui::screenBase();
   ui::ops(ui::Scr::Boot).build(scr);
@@ -67,6 +97,8 @@ void setup() {
   g_q.machineSnap = xQueueCreate(1, sizeof(MachineSnapshot));
   g_q.netSnap = xQueueCreate(1, sizeof(NetSnapshot));
   g_q.bleRx = xMessageBufferCreate(4096);
+  if (!g_q.machineCmd || !g_q.netCmd || !g_q.appEvt || !g_q.machineSnap || !g_q.netSnap || !g_q.bleRx)
+    haltDiagnostic("out of memory (queues)", true);
   radio::begin();
   {
     xc::Session s;

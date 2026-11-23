@@ -48,7 +48,11 @@ bool lvglPortBegin() {
   const size_t px = size_t(XB_LCD_W) * kBufRows;
   auto* b1 = static_cast<lv_color_t*>(heap_caps_malloc(px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM));
   auto* b2 = static_cast<lv_color_t*>(heap_caps_malloc(px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM));
-  if (!b1 || !b2) return false;
+  if (!b1 || !b2) {  // release the partial allocation; no display is registered
+    heap_caps_free(b1);
+    heap_caps_free(b2);
+    return false;
+  }
   lv_disp_draw_buf_init(&s_drawBuf, b1, b2, px);
   lv_disp_drv_init(&s_dispDrv);
   s_dispDrv.hor_res = XB_LCD_W;

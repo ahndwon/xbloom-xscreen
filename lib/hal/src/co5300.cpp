@@ -34,7 +34,8 @@ bool Co5300::begin() {
   digitalWrite(XB_PIN_LCD_RST, HIGH);
   delay(200);  // reset recovery
 
-  s_bounce = static_cast<uint8_t*>(heap_caps_malloc(kBounceBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+  ok_ = false;
+  if (!s_bounce) s_bounce = static_cast<uint8_t*>(heap_caps_malloc(kBounceBytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
   if (!s_bounce) return false;
 
   spi_bus_config_t bus = {};
@@ -45,7 +46,11 @@ bool Co5300::begin() {
   bus.quadhd_io_num = XB_PIN_LCD_SDIO3;
   bus.max_transfer_sz = kHalf + 16;
   bus.flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_QUAD;
-  if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return false;
+  if (spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) {
+    heap_caps_free(s_bounce);
+    s_bounce = nullptr;
+    return false;
+  }
 
   spi_device_interface_config_t dev = {};
   dev.command_bits = 8;
@@ -55,26 +60,39 @@ bool Co5300::begin() {
   dev.spics_io_num = -1;  // CS by hand
   dev.flags = SPI_DEVICE_HALFDUPLEX;
   dev.queue_size = 2;
-  if (spi_bus_add_device(SPI2_HOST, &dev, &s_dev) != ESP_OK) return false;
+  if (spi_bus_add_device(SPI2_HOST, &dev, &s_dev) != ESP_OK) {
+    spi_bus_free(SPI2_HOST);
+    heap_caps_free(s_bounce);
+    s_bounce = nullptr;
+    return false;
+  }
 
-  // Init sequence (register values from the LilyGO H0175Y003AM example; PLAN.md §1).
-  writeReg(0x11, nullptr, 0);  // sleep out
+  // Init sequence: register values and order from the LilyGO Arduino_CO5300 init table
+  // (refs/lilygo-amoled/.../Arduino_CO5300.h:120-170), plus the explicit inversion-off and
+  // rotation-0 MADCTL that its begin()/setRotation(0) issue. The reference's initial CASET/PASET
+  // targets another panel variant; we set the full 466x466 window (with the +6 column offset)
+  // instead, and every flush sets its own window anyway. Every write's result is checked.
+  bool good = writeReg(0x11, nullptr, 0);  // sleep out
   delay(120);
-  writeReg1(0xFE, 0x00);       // command page 0
-  writeReg1(0xC4, 0x80);       // SPI mode control
-  writeReg1(0x3A, 0x55);       // 16 bit/pixel
-  writeReg1(0x53, 0x20);       // CTRL display 1: brightness control on
-  writeReg1(0x63, 0xFF);       // HBM brightness
-  writeReg1(0x51, 0x00);       // start dark; the UI ramps brightness
-  writeReg(0x29, nullptr, 0);  // display on
-  delay(20);
-  ok_ = true;
-  return true;
+  good = good && writeReg1(0xFE, 0x00);    // command page 0
+  good = good && writeReg1(0xC4, 0x80);    // SPI mode control
+  good = good && writeReg1(0x3A, 0x55);    // 16 bit/pixel
+  good = good && writeReg1(0x53, 0x20);    // CTRL display 1: brightness control on
+  good = good && writeReg1(0x63, 0xFF);    // HBM brightness
+  good = good && setWindow(0, 0, XB_LCD_W - 1, XB_LCD_H - 1);
+  good = good && writeReg(0x29, nullptr, 0);  // display on
+  good = good && writeReg1(0x51, 0x00);    // normal brightness after DISPON (start dark; UI ramps)
+  good = good && writeReg1(0x58, 0x00);    // contrast enhancement off
+  good = good && writeReg(0x20, nullptr, 0);  // inversion off
+  good = good && writeReg1(0x36, 0x00);    // MADCTL: rotation 0, RGB
+  delay(10);
+  ok_ = good;
+  return good;
 }
 
-void Co5300::writeReg(uint8_t reg, const uint8_t* data, size_t n) {
+bool Co5300::writeReg(uint8_t reg, const uint8_t* data, size_t n) {
   uint8_t tmp[8];
-  if (n > sizeof tmp) n = sizeof tmp;
+  if (!s_dev || n > sizeof tmp) return false;
   if (n) memcpy(tmp, data, n);  // small, internal: DMA-safe via the driver's own path
   spi_transaction_t t = {};
   t.cmd = 0x02;
@@ -82,35 +100,36 @@ void Co5300::writeReg(uint8_t reg, const uint8_t* data, size_t n) {
   t.length = n * 8;
   t.tx_buffer = n ? tmp : nullptr;
   csLow();
-  spi_device_polling_transmit(s_dev, &t);
+  const esp_err_t e = spi_device_polling_transmit(s_dev, &t);
   csHigh();
+  if (e != ESP_OK) ++spiErrors_;
+  return e == ESP_OK;
 }
 
-void Co5300::setWindow(int x1, int y1, int x2, int y2) {
+bool Co5300::setWindow(int x1, int y1, int x2, int y2) {
   x1 += XB_LCD_COL_OFFSET;
   x2 += XB_LCD_COL_OFFSET;
   y1 += XB_LCD_ROW_OFFSET;
   y2 += XB_LCD_ROW_OFFSET;
   const uint8_t c[4] = {uint8_t(x1 >> 8), uint8_t(x1), uint8_t(x2 >> 8), uint8_t(x2)};
   const uint8_t r[4] = {uint8_t(y1 >> 8), uint8_t(y1), uint8_t(y2 >> 8), uint8_t(y2)};
-  writeReg(0x2A, c, 4);
-  writeReg(0x2B, r, 4);
+  return writeReg(0x2A, c, 4) && writeReg(0x2B, r, 4);
 }
 
-void Co5300::pushPixels(int x1, int y1, int x2, int y2, const uint16_t* px) {
-  if (!ok_) return;
-  setWindow(x1, y1, x2, y2);
+bool Co5300::pushPixels(int x1, int y1, int x2, int y2, const uint16_t* px) {
+  if (!ok_) return false;
+  if (!setWindow(x1, y1, x2, y2)) { ok_ = false; return false; }
   size_t remaining = size_t(x2 - x1 + 1) * size_t(y2 - y1 + 1) * 2;
   const uint8_t* src = reinterpret_cast<const uint8_t*>(px);
   spi_transaction_ext_t tr[2] = {};
-  int inflight = 0, slot = 0;
-  bool first = true;
+  int inflight = 0, slot = 0;  // counts ACCEPTED transactions only
+  bool first = true, good = true;
   csLow();
-  while (remaining) {
+  while (remaining && good) {
     const size_t n = remaining < kHalf ? remaining : kHalf;
     if (inflight == 2) {  // wait for the older half before overwriting it
       spi_transaction_t* done;
-      spi_device_get_trans_result(s_dev, &done, portMAX_DELAY);
+      if (spi_device_get_trans_result(s_dev, &done, pdMS_TO_TICKS(500)) != ESP_OK) { good = false; break; }
       --inflight;
     }
     uint8_t* buf = s_bounce + slot * kHalf;
@@ -128,18 +147,25 @@ void Co5300::pushPixels(int x1, int y1, int x2, int y2, const uint16_t* px) {
     }
     t.base.length = n * 8;
     t.base.tx_buffer = buf;
-    spi_device_queue_trans(s_dev, &t.base, portMAX_DELAY);
+    if (spi_device_queue_trans(s_dev, &t.base, pdMS_TO_TICKS(500)) != ESP_OK) { good = false; break; }
     ++inflight;
     first = false;
     slot ^= 1;
     src += n;
     remaining -= n;
   }
-  while (inflight--) {
+  // Drain every accepted submission (bounded wait) before releasing CS.
+  while (inflight > 0) {
     spi_transaction_t* done;
-    spi_device_get_trans_result(s_dev, &done, portMAX_DELAY);
+    if (spi_device_get_trans_result(s_dev, &done, pdMS_TO_TICKS(500)) != ESP_OK) { good = false; break; }
+    --inflight;
   }
   csHigh();
+  if (!good) {
+    ++spiErrors_;
+    ok_ = false;  // reported via ok(); the UI keeps running, the panel is marked failed
+  }
+  return good;
 }
 
 void Co5300::setBrightness(uint8_t level) {

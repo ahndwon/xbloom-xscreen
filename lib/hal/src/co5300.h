@@ -19,16 +19,20 @@ class Co5300 {
   bool begin();
   // Pushes a rectangle (inclusive coordinates, even-aligned by the caller's rounder) of
   // big-endian RGB565 pixels (LV_COLOR_16_SWAP). Blocks until the last chunk is queued.
-  void pushPixels(int x1, int y1, int x2, int y2, const uint16_t* px);
+  // Returns false (and latches failed()) if the SPI driver rejected a transfer; never waits for
+  // a transaction that was not accepted.
+  bool pushPixels(int x1, int y1, int x2, int y2, const uint16_t* px);
   void setBrightness(uint8_t level);  // register 0x51, 0..255
   void sleep(bool on);                // 0x28/0x10 vs 0x11/0x29
   uint8_t brightness() const { return brightness_; }
   bool ok() const { return ok_; }
+  uint32_t spiErrors() const { return spiErrors_; }
 
  private:
-  void writeReg(uint8_t reg, const uint8_t* data, size_t n);
-  void writeReg1(uint8_t reg, uint8_t v) { writeReg(reg, &v, 1); }
-  void setWindow(int x1, int y1, int x2, int y2);
+  bool writeReg(uint8_t reg, const uint8_t* data, size_t n);
+  bool writeReg1(uint8_t reg, uint8_t v) { return writeReg(reg, &v, 1); }
+  bool setWindow(int x1, int y1, int x2, int y2);
+  uint32_t spiErrors_ = 0;
   bool ok_ = false;
   uint8_t brightness_ = 0;
 };
