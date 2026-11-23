@@ -4,3 +4,11 @@ include/secrets.h
 src/secrets.h
 *.log
 refs/
+# local automation artefacts
+.code-*
+.design-*
+.plan-*
+.review-*
+.revise-*
+.pio-*
+__pycache__/
