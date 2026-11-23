@@ -38,7 +38,7 @@ compiler as `g++`. Every dependency is pinned; `docs/build-lock.md` records what
 
 ```sh
 pio run                              # = pio run -e tdisplay_amoled_175 (the default env)
-pio test -e native                   # 102 host-side unit tests (protocol, safety, cloud mapping)
+pio test -e native                   # 118 host-side unit tests (protocol, safety, cloud mapping)
 pio test -e tdisplay_amoled_175      # on-device tests (needs the board attached)
 ```
 
@@ -92,7 +92,8 @@ Nothing secret is in the firmware; Wi-Fi and the xBloom login are entered at run
 3. Enter your home Wi-Fi → *Save Wi-Fi*. Then your xBloom email + password → *Log in*.
    The device connects, logs in once, discards the password, syncs your recipes (both the Studio and
    Original partitions) and caches them on the device.
-4. The portal closes after a successful login, after 10 min idle, or when you leave the screen.
+4. The portal closes after a successful login, after 10 min without a setup action, after 30 min in
+   any case, or when you leave the screen.
    Later: **Settings → SET UP WITH PHONE**.
 
 **B. Without a phone — on-screen keyboard:** Setup → **USE KEYBOARD INSTEAD**, or Settings →
@@ -101,11 +102,14 @@ Nothing secret is in the firmware; Wi-Fi and the xBloom login are entered at run
 skips a step.
 
 **No account / recipes not in your account:** the device ships three sample recipes (from xbloom-ble's
-examples). In Settings turn **WEB SETUP** on: the screen shows `http://<ip>/?pin=NNNNNN`; that page (on
-your home network) can **import a share link** (`https://share-h5.xbloom.com/?id=…`) or **add a recipe as
+examples). In Settings turn **WEB SETUP** on: the screen shows `http://<ip>/` and a 6-digit PIN. Type the
+PIN once on the page; it is exchanged for a session bound to that phone and is then used up (Settings shows
+"PIN used"). That page (on your home network) can **import a share link** (`https://share-h5.xbloom.com/?id=…`) or **add a recipe as
 JSON** (schema in `lib/xbloom_cloud/src/xc_map.h`; `tools/yaml2recipe.py` converts xbloom-ble YAML).
 It has no Wi-Fi/login fields — credentials are only accepted on the SoftAP portal. Web setup turns
-itself off after 10 minutes.
+itself off after 10 minutes; **SEND is disabled while web setup or the SoftAP portal is open.** The SoftAP
+portal closes after 10 min without a setup action (the page's status polling does not count) and after
+30 min in any case.
 
 **Using it:** Home → **RECIPES** → tap a card → **SEND TO MACHINE** → the screen says
 **APPROVE ON MACHINE** → press the machine's control. The brew screen follows automatically (also for
@@ -118,6 +122,8 @@ token, machine address, display settings. Recipe cache on LittleFS (`/recipes.js
 (ESP-IDF "Flash Encryption" and "NVS Encryption"); without it anyone with the board and a USB cable can read
 the Wi-Fi password and the token. Settings → LOG OUT removes token, member id, email and the account cache;
 FORGET WI-FI removes the Wi-Fi credentials; FORGET EVERYTHING erases the NVS namespace and formats LittleFS.
+Cache files are written to `*.tmp`, read back and verified, then renamed over the committed copy; a failed
+write keeps the previous cache and the sync reports failure. A synced collection is capped at 2000 recipes.
 
 ## Safety
 
@@ -132,7 +138,18 @@ FORGET WI-FI removes the Wi-Fi credentials; FORGET EVERYTHING erases the NVS nam
   with a user-initiated token). A `static_assert` and `test_native_allowlist` prove the forbidden codes are
   absent; the only NimBLE `writeValue` call is private behind the gate.
 * **Loads fail closed.** No automatic retry or replay. A lost ACK or link drop after staging shows
-  **CHECK THE MACHINE** and only listens. A new send needs your new tap and a fresh idle observation.
+  **CHECK THE MACHINE** and only listens. A new send needs your new tap and a fresh idle observation:
+  "back to home" (8022) is sent only on an idle report that arrived after the load's own handshake, and
+  staging frames only while the state is known. A lost notification (RX overflow) aborts a load that has
+  not staged anything ("DATA LOST - TRY AGAIN") and turns a partly staged one into CHECK THE MACHINE.
+  A `0x1F` (armed/paused) seen before our recipe blob also stops the load. Notifications queued on a
+  previous connection are discarded after a reconnect. SEND sends exactly the recipe version shown on
+  Detail ("Recipe changed - reopen it" otherwise).
+* **Status channel required.** The link is used only if FFE1 accepts write-without-response and FFE2's
+  CCCD exists and acknowledges the subscription; otherwise the screen shows NO STATUS CHANNEL. A link
+  that is up but has not reported a state yet shows NO STATE YET.
+* **Failed bring-up stops.** No PSRAM / panel / LVGL → serial diagnostic loop; PMIC readback or queue
+  allocation failure → reason on screen. Bluetooth and Wi-Fi are not started in either case.
 * **Cancel is a request**, behind a 1.5 s hold. The screen says CANCELLED only after the machine reports
   idle; otherwise NOT CONFIRMED / LINK LOST — use the machine's own controls.
 * Bypass water is never sent. Recipes with bypass, tea recipes and Original-model recipes are view-only.
@@ -155,9 +172,14 @@ only; **no part of it has run on a T-Display-S3 or talked to an xBloom yet.** In
   start rule (does the machine report state after A4 alone? PLAN R15), both cancel wire forms (R17),
   centre-pour encoding (R14), A8 per vessel (R4).
 * Cloud: TLS with the embedded bundle, the plain-JSON login, the quoted encrypted list body, paging. The
-  firmware has **never contacted** `client-api.xbloom.com`.
+  firmware has **never contacted** `client-api.xbloom.com`. The pinned SDK's mbedTLS cannot check
+  certificate dates, so the firmware checks the validity period of every certificate the server sends
+  before writing a request; this still has to be exercised with expired, future-dated, wrong-host and
+  untrusted chains against the board binary before real credentials are used.
 * SoftAP portal + QR on a phone, captive DNS, keyboard usability (52 px keys), dim/off, heap/coexistence
-  thresholds of PLAN §3, the on-device tests in `test/test_embedded_*` (built, not run).
+  thresholds of PLAN §3, the on-device tests in `test/test_embedded_*` (built, not run; the wipe and
+  credential suites call the production handlers and use the `xbtest` NVS namespace / `/xbtest` files).
+* Hold controls disarming when the finger slides off, Settings refreshing in place, recipe paging.
 
 ## Layout
 
