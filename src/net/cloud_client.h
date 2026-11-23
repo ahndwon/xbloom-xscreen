@@ -25,4 +25,7 @@ void abort();
 void clearAbort();
 bool aborted();
 
+// Test hook (on-device creds test): true if the login body buffer holds no residue.
+bool loginBufferIsZero();
+
 }  // namespace cloud

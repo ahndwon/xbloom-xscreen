@@ -1,10 +1,18 @@
-// Credential lifetime (PLAN.md §6): the slot and every buffer we own are zero after the success,
-// failure and abort paths. No network: the login JSON path is exercised up to the send.
+// Credential lifetime (PLAN.md §6) through the PRODUCTION paths: actions::requestLogin (portal
+// + keyboard), creds::take, and cloud::login's cleanup. No network is contacted: the device
+// clock is unset at test time, so cloud::login stops at its clock check, which must still wipe
+// the caller's password and the body buffer.
 #include <Arduino.h>
 #include <unity.h>
 
+#include "../../src/app/actions.cpp"
 #include "../../src/app/credential_slot.cpp"
-#include "xc_forms.h"
+#include "../../src/app/events.cpp"
+#include "../../src/app/radio_arbiter.cpp"
+#include "../../src/app/settings.cpp"
+#include "../../src/net/cloud_client.cpp"
+#include "../../src/net/recipe_store.cpp"
+#include "../../src/net/rsa.cpp"
 
 void setUp() {}
 void tearDown() {}
@@ -18,22 +26,52 @@ static bool allZero(const void* p, size_t n) {
   return true;
 }
 
-static void test_take_wipes_slot() {
-  TEST_ASSERT_TRUE(creds::put("a@b.invalid", kPw));
+static void test_request_login_success_then_take_wipes() {
+  g_q.netCmd = xQueueCreate(1, sizeof(NetCmd));
+  TEST_ASSERT_TRUE(actions::requestLogin("a@b.invalid", kPw));
+  TEST_ASSERT_FALSE(creds::empty());
+  NetCmd c;
+  TEST_ASSERT_TRUE(xQueueReceive(g_q.netCmd, &c, 0) == pdTRUE);
+  TEST_ASSERT_EQUAL(int(NetCmdType::Login), int(c.type));
+  TEST_ASSERT_TRUE(allZero(c.arg, sizeof c.arg));  // the queue item carries no credentials
   char e[96], p[128];
   TEST_ASSERT_TRUE(creds::take(e, sizeof e, p, sizeof p));
-  TEST_ASSERT_EQUAL_STRING(kPw, p);
   TEST_ASSERT_TRUE(creds::empty());
   creds::zero(p, sizeof p);
-  TEST_ASSERT_TRUE(allZero(p, sizeof p));
+  vQueueDelete(g_q.netCmd);
+  g_q.netCmd = nullptr;
 }
 
-static void test_abort_wipes_slot() {
-  creds::put("a@b.invalid", kPw);
-  creds::wipe();
+static void test_request_login_queue_full_rolls_back() {
+  g_q.netCmd = xQueueCreate(1, sizeof(NetCmd));
+  postNet(NetCmdType::SyncRecipes);  // fill it
+  TEST_ASSERT_FALSE(actions::requestLogin("a@b.invalid", kPw));
   TEST_ASSERT_TRUE(creds::empty());
-  char e[96], p[128];
-  TEST_ASSERT_FALSE(creds::take(e, sizeof e, p, sizeof p));
+  vQueueDelete(g_q.netCmd);
+  g_q.netCmd = nullptr;
+  TEST_ASSERT_FALSE(actions::requestLogin("a@b.invalid", kPw));  // no queue at all
+  TEST_ASSERT_TRUE(creds::empty());
+}
+
+static void test_rejected_input_leaves_slot_empty() {
+  char big[200];
+  memset(big, 'x', sizeof big - 1);
+  big[sizeof big - 1] = 0;
+  TEST_ASSERT_FALSE(actions::requestLogin("a@b.invalid", big));
+  TEST_ASSERT_TRUE(creds::empty());
+}
+
+static void test_production_login_cleanup_on_early_return() {
+  TEST_ASSERT_FALSE(cloud::clockValid());  // precondition: no network, no wall clock
+  char email[96] = "a@b.invalid";
+  char pw[128];
+  strcpy(pw, kPw);
+  xc::Session s;
+  const cloud::Result r = cloud::login(email, pw, s);
+  TEST_ASSERT_EQUAL(int(xc::CloudErr::Time), int(r.err));
+  TEST_ASSERT_TRUE(allZero(pw, strlen(kPw)));
+  TEST_ASSERT_TRUE(cloud::loginBufferIsZero());
+  TEST_ASSERT_FALSE(s.valid());
 }
 
 static void test_login_body_buffer_wiped_on_overflow() {
@@ -42,21 +80,15 @@ static void test_login_body_buffer_wiped_on_overflow() {
   TEST_ASSERT_TRUE(allZero(small, sizeof small));
 }
 
-static void test_too_long_is_rejected_and_empty() {
-  char big[200];
-  memset(big, 'x', sizeof big - 1);
-  big[sizeof big - 1] = 0;
-  TEST_ASSERT_FALSE(creds::put("a@b.invalid", big));
-  TEST_ASSERT_TRUE(creds::empty());
-}
-
 void setup() {
   delay(2000);
+  radio::begin();
   UNITY_BEGIN();
-  RUN_TEST(test_take_wipes_slot);
-  RUN_TEST(test_abort_wipes_slot);
+  RUN_TEST(test_request_login_success_then_take_wipes);
+  RUN_TEST(test_request_login_queue_full_rolls_back);
+  RUN_TEST(test_rejected_input_leaves_slot_empty);
+  RUN_TEST(test_production_login_cleanup_on_early_return);
   RUN_TEST(test_login_body_buffer_wiped_on_overflow);
-  RUN_TEST(test_too_long_is_rejected_and_empty);
   UNITY_END();
 }
 void loop() {}

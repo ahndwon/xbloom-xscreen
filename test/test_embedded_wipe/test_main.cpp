@@ -1,9 +1,17 @@
-// Wipe table (PLAN.md §5.5): after each action the keys are absent and the cache file is gone.
+// Wipe table (PLAN.md §5.5), exercised through the PRODUCTION handlers (src/app/actions.cpp):
+// if logout / forget stopped deleting, these tests fail. Isolated storage: NVS namespace
+// "xbtest" and the store root "/xbtest" — the real settings and caches are not touched.
+// forgetAll(formatFs=false) runs every production step except the final LittleFS format, which
+// would erase the board's real filesystem.
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <unity.h>
 
+#include "../../src/app/actions.cpp"
+#include "../../src/app/credential_slot.cpp"
+#include "../../src/app/events.cpp"
 #include "../../src/app/settings.cpp"
+#include "../../src/net/recipe_store.cpp"
 
 void setUp() {}
 void tearDown() {}
@@ -15,21 +23,25 @@ static void seed() {
   settings::setSession(s, "a@b.invalid");
   settings::setWifi("ssid", "pass");
   settings::setMachine("aa:bb:cc:dd:ee:ff", 0);
-  LittleFS.begin(true);
-  File f = LittleFS.open("/recipes.json", "w");
-  f.print("{\"v\":1,\"member\":777,\"complete\":true,\"items\":[]}");
+  LittleFS.mkdir("/xbtest");
+  File f = LittleFS.open("/xbtest/recipes.json", "w");
+  f.print("{\"v\":1,\"member\":777,\"items\":[],\"complete\":true}");
   f.close();
+  f = LittleFS.open("/xbtest/local.json", "w");
+  f.print("{\"v\":1,\"member\":0,\"items\":[],\"complete\":true}");
+  f.close();
+  creds::put("a@b.invalid", "test-only-pw");
 }
 
 static void test_logout() {
   seed();
-  settings::logout();
-  LittleFS.remove("/recipes.json");  // store::clearAccount() does exactly this (net/recipe_store.cpp)
+  actions::logout();
   TEST_ASSERT_FALSE(settings::keyExists("cloud_token"));
   TEST_ASSERT_FALSE(settings::keyExists("cloud_member"));
   TEST_ASSERT_FALSE(settings::keyExists("cloud_email"));
-  TEST_ASSERT_TRUE(settings::keyExists("wifi_ssid"));
-  TEST_ASSERT_FALSE(LittleFS.exists("/recipes.json"));
+  TEST_ASSERT_TRUE(settings::keyExists("wifi_ssid"));      // Wi-Fi survives logout
+  TEST_ASSERT_FALSE(store::fileExists("recipes.json"));   // account cache deleted by production code
+  TEST_ASSERT_TRUE(store::fileExists("local.json"));      // local recipes survive logout
 }
 
 static void test_forget_wifi() {
@@ -42,18 +54,20 @@ static void test_forget_wifi() {
 
 static void test_forget_everything() {
   seed();
-  settings::forgetEverything();
-  LittleFS.end();
-  LittleFS.format();
-  LittleFS.begin(true);
+  actions::forgetAll(false);
   for (const char* k : {"cloud_token", "cloud_member", "cloud_email", "wifi_ssid", "wifi_pass", "ble_mac"})
     TEST_ASSERT_FALSE_MESSAGE(settings::keyExists(k), k);
-  TEST_ASSERT_FALSE(LittleFS.exists("/recipes.json"));
+  TEST_ASSERT_FALSE(store::fileExists("recipes.json"));
+  TEST_ASSERT_FALSE(store::fileExists("local.json"));
+  TEST_ASSERT_TRUE(creds::empty());
+  TEST_ASSERT_EQUAL(0, store::count(true) - 3);  // only the built-in samples remain
 }
 
 void setup() {
   delay(2000);
-  settings::begin();
+  settings::begin("xbtest");
+  LittleFS.begin(true);
+  store::begin(777, "/xbtest");
   UNITY_BEGIN();
   RUN_TEST(test_logout);
   RUN_TEST(test_forget_wifi);

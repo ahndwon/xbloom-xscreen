@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app/actions.h"
 #include "app/credential_slot.h"
 #include "app/settings.h"
 #include "ui.h"
@@ -147,8 +148,7 @@ void finishStep() {
     case Password:
       {
         // the queue item carries no credentials; slot and enqueue succeed or roll back together
-        const bool ok = creds::put(s_email, t) && postNet(NetCmdType::Login);
-        if (!ok) creds::wipe();
+        const bool ok = actions::requestLogin(s_email, t);
         creds::zero(s_email, sizeof s_email);
         wipeTa();
         s_step = Finished;

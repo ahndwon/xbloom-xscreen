@@ -6,6 +6,7 @@
 #include <WiFi.h>
 #include <esp_random.h>
 
+#include "app/actions.h"
 #include "app/credential_slot.h"
 #include "app/events.h"
 #include "app/settings.h"
@@ -125,15 +126,11 @@ void handleLogin() {
   s_lastReq = millis();
   if (!onApInterface()) { creds::zero(s_up, sizeof s_up); s_srv->send(404, "text/plain", "Not found"); return; }
   char *email, *pass;
-  const bool ok = !s_upReject && splitUpload(email, pass) && creds::put(email, pass);
+  const bool parsed = !s_upReject && splitUpload(email, pass);
+  // Slot reservation and the (data-less) Login enqueue succeed or roll back together.
+  const bool ok = parsed && actions::requestLogin(email, pass);
   uploadWipe();
-  // Slot reservation and the Login enqueue succeed or roll back together.
-  if (ok && !postNet(NetCmdType::Login)) {  // carries no data
-    creds::wipe();
-    reply(503, false, "Busy - try again");
-    return;
-  }
-  reply(ok ? 200 : 400, ok, ok ? "Logging in..." : "Invalid login data");
+  reply(ok ? 200 : parsed ? 503 : 400, ok, ok ? "Logging in..." : parsed ? "Busy - try again" : "Invalid login data");
 }
 
 void handleImport() {

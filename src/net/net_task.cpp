@@ -8,6 +8,7 @@
 
 #include <new>
 
+#include "app/actions.h"
 #include "app/credential_slot.h"
 #include "app/events.h"
 #include "app/radio_arbiter.h"
@@ -351,8 +352,7 @@ void task(void*) {
         case NetCmdType::AbortSync: cloud::abort(); break;
         case NetCmdType::ImportShare: doImport(c.arg); break;
         case NetCmdType::Logout:
-          settings::logout();
-          store::clearAccount();
+          actions::logout();
           s_session = xc::Session();
           s_email[0] = 0;
           s_suspect = false;
@@ -369,9 +369,7 @@ void task(void*) {
             break;
           }
           stopPortal();
-          creds::wipe();
-          settings::forgetEverything();
-          store::clearAll();
+          actions::forgetAll();
           delay(300);
           ESP.restart();
           break;

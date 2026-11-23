@@ -15,7 +15,7 @@ struct Ui {
   bool showOriginal = false;
 };
 
-void begin();
+void begin(const char* ns = "xb");  // tests pass their own namespace
 Ui ui();
 void setUi(const Ui& u);
 

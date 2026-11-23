@@ -23,8 +23,9 @@ uint32_t s_member = 0;
 uint32_t s_nextLocal = 0x80000001u;
 bool s_fsOk = false;
 
-constexpr const char* kAccountPath = "/recipes.json";
-constexpr const char* kLocalPath = "/local.json";
+std::string s_acc = "/recipes.json", s_loc = "/local.json";
+#define kAccountPath s_acc.c_str()
+#define kLocalPath s_loc.c_str()
 
 struct Lock {
   Lock() { xSemaphoreTake(s_mx, portMAX_DELAY); }
@@ -106,7 +107,7 @@ bool writeCache(const char* path, uint32_t member, uint32_t syncedAt, const xb::
 }
 
 bool idFits(const char* path, uint32_t id) {
-  if (!strcmp(path, kAccountPath)) return id >= 1 && id <= xb::kCloudIdMax;
+  if (s_acc == path) return id >= 1 && id <= xb::kCloudIdMax;
   return id >= xb::kLocalIdBase && id < xb::kSampleIdBase;
 }
 
@@ -141,8 +142,10 @@ const xb::Recipe* nth(size_t index, bool includeOriginal) {
 }
 }  // namespace
 
-void begin(uint32_t member) {
-  s_mx = xSemaphoreCreateMutex();
+void begin(uint32_t member, const char* root) {
+  s_acc = std::string(root) + "/recipes.json";
+  s_loc = std::string(root) + "/local.json";
+  if (!s_mx) s_mx = xSemaphoreCreateMutex();
   s_account = new RecipeVec();
   s_local = new RecipeVec();
   s_samples = new RecipeVec();
@@ -253,12 +256,12 @@ void clearAccount() {
   }
   if (s_fsOk) {
     LittleFS.remove(kAccountPath);
-    LittleFS.remove("/recipes.json.tmp");
-    LittleFS.remove("/recipes.json.bak");
+    LittleFS.remove((s_acc + ".tmp").c_str());
+    LittleFS.remove((s_acc + ".bak").c_str());
   }
 }
 
-void clearAll() {
+void clearAll(bool formatFs) {
   {
     Lock l;
     s_account->clear();
@@ -268,10 +271,20 @@ void clearAll() {
     ++s_version;
   }
   if (s_fsOk) {
-    LittleFS.end();
-    LittleFS.format();
-    s_fsOk = LittleFS.begin(true);
+    for (const std::string& b : {s_acc, s_loc})
+      for (const char* ext : {"", ".tmp", ".bak"}) LittleFS.remove((b + ext).c_str());
+    if (formatFs) {  // production: no residue of anything on the filesystem
+      LittleFS.end();
+      LittleFS.format();
+      s_fsOk = LittleFS.begin(true);
+    }
   }
+}
+
+bool fileExists(const char* name) {
+  if (!s_fsOk) return false;
+  const std::string& base = !strcmp(name, "local.json") ? s_loc : s_acc;
+  return LittleFS.exists(base.c_str());
 }
 
 bool accountCacheExists() { return s_fsOk && LittleFS.exists(kAccountPath); }

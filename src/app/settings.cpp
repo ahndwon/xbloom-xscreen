@@ -23,9 +23,9 @@ bool getStr(const char* k, char* out, size_t cap) {
 }
 }  // namespace
 
-void begin() {
+void begin(const char* ns) {
   s_mx = xSemaphoreCreateMutex();
-  s_p.begin("xb", false);
+  s_p.begin(ns, false);
 }
 
 Ui ui() {

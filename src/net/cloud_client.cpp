@@ -123,6 +123,12 @@ void abort() { s_abort.store(true); }
 void clearAbort() { s_abort.store(false); }
 bool aborted() { return s_abort.load(); }
 
+bool loginBufferIsZero() {
+  for (char c : s_body)
+    if (c) return false;
+  return true;
+}
+
 bool clockValid() { return time(nullptr) > 1700000000; }  // after 2023-11: SNTP or RTC set
 
 Result login(char* email, char* password, xc::Session& out) {

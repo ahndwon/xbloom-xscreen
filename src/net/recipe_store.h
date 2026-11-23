@@ -12,7 +12,7 @@ namespace store {
 
 using RecipeVec = std::vector<xb::Recipe, PsAlloc<xb::Recipe>>;
 
-void begin(uint32_t member);          // mount LittleFS, load caches (account cache bound to member)
+void begin(uint32_t member, const char* root = "");  // root: path prefix (tests use their own)          // mount LittleFS, load caches (account cache bound to member)
 uint32_t version();                   // bumps on every change
 size_t count(bool includeOriginal);
 bool at(size_t index, bool includeOriginal, xb::Recipe& out);
@@ -29,7 +29,8 @@ bool replaceAccount(const RecipeVec& items, uint32_t member, uint32_t syncedAt);
 bool addLocal(xb::Recipe r);
 uint32_t nextLocalId();
 void clearAccount();                  // logout: account recipes + /recipes.json
-void clearAll();                      // forget everything: + local recipes, LittleFS format
+void clearAll(bool formatFs = true);   // forget everything: + local recipes, LittleFS format
+bool fileExists(const char* name);    // "recipes.json" etc. under the store root (tests)
 bool accountCacheExists();
 
 }  // namespace store
