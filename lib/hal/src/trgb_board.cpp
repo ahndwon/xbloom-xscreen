@@ -46,9 +46,9 @@ int touchPinRead(uint32_t pin) {
 }
 
 template <class Driver>
-bool beginTouch(Driver& driver, uint8_t address) {
+bool beginTouch(Driver& driver, uint8_t address, int irqPin = XB_PIN_TP_INT) {
   driver.setGpioCallback(touchPinMode, touchPinWrite, touchPinRead);
-  driver.setPins(kExpanderPin | XB_IO_TP_RST, XB_PIN_TP_INT);
+  driver.setPins(kExpanderPin | XB_IO_TP_RST, irqPin);
   if (!driver.begin(Wire, address, XB_PIN_I2C_SDA, XB_PIN_I2C_SCL)) return false;
   s_touch = &driver;
   return true;
@@ -58,6 +58,23 @@ template <class Driver>
 bool probeTouch(Driver& driver, uint8_t address) {
   Wire.beginTransmission(address);
   return Wire.endTransmission() == 0 && beginTouch(driver, address);
+}
+
+bool resetGt911(uint8_t address) {
+  if (!s_expander.setLevel(XB_IO_TP_RST, false) || !s_expander.setMode(XB_IO_TP_RST, true)) return false;
+  delay(12);
+  digitalWrite(XB_PIN_TP_INT, address == GT911_SLAVE_ADDRESS_H ? HIGH : LOW);
+  pinMode(XB_PIN_TP_INT, OUTPUT);
+  delayMicroseconds(120);
+  if (!s_expander.setLevel(XB_IO_TP_RST, true)) {
+    pinMode(XB_PIN_TP_INT, INPUT);
+    return false;
+  }
+  delay(6);
+  digitalWrite(XB_PIN_TP_INT, LOW);
+  delay(50);
+  pinMode(XB_PIN_TP_INT, INPUT);
+  return true;
 }
 
 void initTouch() {
@@ -71,9 +88,9 @@ void initTouch() {
     s_ft.interruptTrigger();
     return;
   }
-  // GT911 selects its I2C address during the INT/reset sequence in begin().
   for (const uint8_t address : {GT911_SLAVE_ADDRESS_L, GT911_SLAVE_ADDRESS_H}) {
-    if (beginTouch(s_gt, address)) {
+    // Leaving IRQ unset skips SensorLib's pin reset and makes begin check this address's ID.
+    if (resetGt911(address) && beginTouch(s_gt, address, SENSOR_PIN_NONE)) {
       s_gtAddress = address;
       return;
     }
@@ -91,14 +108,13 @@ bool readGt911Register(uint16_t reg, uint8_t* data, uint8_t size) {
 
 Gt911Report readGt911Report(int16_t& x, int16_t& y) {
   uint8_t status;
-  if (!readGt911Register(GT911_POINT_INFO, &status, 1) || !GT911_GET_BUFFER_STATUS(status)) {
-    return Gt911Report::Missing;
-  }
+  if (!readGt911Register(GT911_POINT_INFO, &status, 1)) return Gt911Report::Error;
+  if (!GT911_GET_BUFFER_STATUS(status)) return Gt911Report::NoData;
 
   const uint8_t contacts = GT911_GET_POINT(status);
   if (contacts > 0 && contacts <= 5) {
     uint8_t firstPoint[5];  // track ID, little-endian X, little-endian Y
-    if (!readGt911Register(GT911_POINT_1, firstPoint, sizeof firstPoint)) return Gt911Report::Missing;
+    if (!readGt911Register(GT911_POINT_1, firstPoint, sizeof firstPoint)) return Gt911Report::Error;
     x = int16_t(firstPoint[1] | (firstPoint[2] << 8));
     y = int16_t(firstPoint[3] | (firstPoint[4] << 8));
   }
@@ -107,7 +123,7 @@ Gt911Report readGt911Report(int16_t& x, int16_t& y) {
   Wire.write(highByte(GT911_POINT_INFO));
   Wire.write(lowByte(GT911_POINT_INFO));
   Wire.write(uint8_t(0));
-  if (Wire.endTransmission() != 0 || contacts > 5) return Gt911Report::Missing;
+  if (Wire.endTransmission() != 0 || contacts > 5) return Gt911Report::Error;
   return contacts ? Gt911Report::Pressed : Gt911Report::Released;
 }
 }  // namespace
@@ -169,7 +185,7 @@ bool touchRead(int16_t& x, int16_t& y) {
   int16_t firstX = 0, firstY = 0;
   if (s_touch == &s_gt) {
     const auto report = readGt911Report(firstX, firstY);
-    s_gtPointer = updateGt911Pointer(s_gtPointer, report, firstX, firstY);
+    s_gtPointer = updateGt911Pointer(s_gtPointer, report, millis(), firstX, firstY);
     if (!s_gtPointer.pressed) return false;
     firstX = s_gtPointer.x;
     firstY = s_gtPointer.y;

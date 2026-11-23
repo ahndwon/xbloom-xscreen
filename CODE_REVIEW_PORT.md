@@ -50,6 +50,10 @@ Reviewed `223e742..7d5952c` against LilyGO T-RGB `359c03f`, the installed Arduin
 
 All three requested firmware environments built and passed the forbidden-opcode check. All 133 native tests passed. A host LVGL run at 480 and 466 px verified that the address fits on a centered line and that a tap at the bottom center of the keyboard button opens the keyboard. A separate tap activated Skip on both sizes. Cold boot, I²C retry, physical touch continuity, PMIC failure handling, and heap headroom during a BLE-connected TLS handshake still need hardware verification.
 
+The GT911 follow-up closes findings 2 and 3 from the re-check. Before probing `0x5D` and, if needed, `0x14`, the HAL holds expander IO1 (RESET) low for 12 ms, selects the address on GPIO1 (INT), waits 120 µs, and raises RESET. After 6 ms it drives INT low for 50 ms, then switches it to input. SensorLib checks the product ID at the selected address with its pin reset disabled. Ready reports with zero contacts release immediately. Empty polls and I²C errors preserve the last press and coordinates for up to 150 ms after the last valid contact report.
+
+Offline builds passed for `t_rgb_21`, `t_rgb_21_rev2`, and `tdisplay_amoled_175`, including the forbidden-opcode checks. `pio test -e native` passed all 134 cases, including repeated empty polls, explicit release, I²C errors, timeout refresh, and timer rollover. Cold boot and physical touch continuity on the 2.8-inch T-RGB still need hardware verification.
+
 ## Re-check (astra)
 
 Reviewed `a1be3cd..254b06b`. Findings 2 and 3 remain open on GT911. The fix diff introduces no new blocker or major issue.
