@@ -78,7 +78,9 @@ void wifiDoneIfIdle() {
 bool ensureOnline(bool (*cancelled)() = nullptr) {
   if (!wifi::staUp()) {
     s_wifi = WifiUi::Connecting;
+    Serial.println("[net] wifi connecting");
     if (!wifi::staConnect(20000, cancelled)) {
+      Serial.printf("[net] wifi connect failed status=%d\n", int(WiFi.status()));
       s_wifi = WifiUi::Failed;
       setErr(xc::CloudErr::Network, "Wi-Fi");
       return false;
@@ -87,9 +89,11 @@ bool ensureOnline(bool (*cancelled)() = nullptr) {
     postAppEvent(AppEvtType::WifiUp);
   }
   if (!wifi::syncTime(10000, cancelled)) {
+    Serial.printf("[net] clock sync failed (time=%ld)\n", long(time(nullptr)));
     setErr(xc::CloudErr::Time, "Clock");
     return false;
   }
+  Serial.printf("[net] online ip=%s time=%ld\n", wifi::staIp(), long(time(nullptr)));
   return true;
 }
 
@@ -219,6 +223,7 @@ void doLogin() {
   {
     cloud::Operation operation;
     if (!acquire("Login")) { creds::zero(pass, sizeof pass); return; }
+    Serial.println("[net] login start");
     if (ensureOnline(pumpAborted)) {
       r = cloud::login(email, pass, fresh);  // zeroizes pass + body on every path
     } else {
@@ -231,6 +236,7 @@ void doLogin() {
   if (r.err != xc::CloudErr::None) {
     // Rejected = wrong credentials: nothing stored, no second attempt of any kind.
     setErr(r.err, "Login", r.http, r.info);
+    Serial.printf("[net] login fail err=%d http=%d %s\n", int(r.err), r.http, s_lastErrText);
     postAppEvent(AppEvtType::LoginFailed, uint8_t(r.err), 0, s_lastErrText);
     portal::setStatus(s_lastErrText);
     creds::zero(email, sizeof email);
@@ -246,6 +252,7 @@ void doLogin() {
   settings::setSession(s_session, s_email);
   s_suspect = false;
   setErr(xc::CloudErr::None, "");
+  Serial.println("[net] login ok");
   postAppEvent(AppEvtType::LoginOk);
   portal::setStatus("Logged in, syncing recipes...");
   doSync();
@@ -362,13 +369,16 @@ void task(void*) {
         case NetCmdType::WifiConnect:
           s_wifi = WifiUi::Connecting;
           publish();
+          Serial.println("[net] wifi connecting (saved from setup)");
           if (wifi::staConnect(20000, pump)) {
+            Serial.printf("[net] wifi up ip=%s ch=%d\n", wifi::staIp(), int(WiFi.channel()));
             s_wifi = keepWifi() ? WifiUi::Portal : WifiUi::Up;
             portal::setStatus("Wi-Fi connected");
             postAppEvent(AppEvtType::WifiUp);
             wifi::syncTime(10000, pump);
           } else {
             s_wifi = WifiUi::Failed;
+            Serial.printf("[net] wifi connect failed status=%d\n", int(WiFi.status()));
             portal::setStatus("Wi-Fi connection failed");
           }
           if (!keepWifi()) { wifi::off(); s_wifi = WifiUi::Off; }

@@ -33,6 +33,20 @@ void test_anchor_lookup_uses_the_matching_issuers_dates() {
   TEST_ASSERT_FALSE(bundle.validityForIssuer(unlisted, sizeof unlisted, dates));
 }
 
+void test_anchor_by_subject_needs_the_pinned_key() {
+  const xc::CaBundle bundle(kCaData, sizeof kCaData);
+  constexpr uint8_t b[] = {0x30, 1, 'B'};
+  constexpr uint8_t keyB[] = {0x22}, keyA[] = {0x11}, longKey[] = {0x22, 0x00};
+  xc::CertValidity dates{};
+  TEST_ASSERT_TRUE(bundle.anchorForSubjectKey(b, sizeof b, keyB, sizeof keyB, dates));
+  TEST_ASSERT_TRUE(xc::certTimeValid(dates.from, dates.to, {2025, 1, 1, 0, 0, 0}));
+  TEST_ASSERT_FALSE(bundle.anchorForSubjectKey(b, sizeof b, keyA, sizeof keyA, dates));      // other key
+  TEST_ASSERT_FALSE(bundle.anchorForSubjectKey(b, sizeof b, longKey, sizeof longKey, dates));  // prefix only
+  constexpr uint8_t c[] = {0x30, 1, 'C'};
+  TEST_ASSERT_FALSE(bundle.anchorForSubjectKey(c, sizeof c, keyB, sizeof keyB, dates));
+  TEST_ASSERT_FALSE(bundle.anchorForSubjectKey(b, sizeof b - 1, keyB, sizeof keyB, dates));
+}
+
 void test_anchor_bundle_rejects_missing_dates_and_ambiguous_subject() {
   const xc::CaBundle truncated(kCaData, sizeof kCaData - 1);
   TEST_ASSERT_EQUAL(0, truncated.trustSize());
@@ -117,6 +131,7 @@ void test_sta_hard_deadline_overrides_late_grant_across_millis_wrap() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_anchor_lookup_uses_the_matching_issuers_dates);
+  RUN_TEST(test_anchor_by_subject_needs_the_pinned_key);
   RUN_TEST(test_anchor_bundle_rejects_missing_dates_and_ambiguous_subject);
   RUN_TEST(test_cancellation_and_commit_have_one_winner);
   RUN_TEST(test_sta_session_binds_to_ip_and_token_and_expires);

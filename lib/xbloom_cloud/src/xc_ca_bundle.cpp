@@ -57,4 +57,22 @@ bool CaBundle::validityForIssuer(const uint8_t* issuer, size_t size, CertValidit
   }
   return false;
 }
+bool CaBundle::anchorForSubjectKey(const uint8_t* subject, size_t subjectSize, const uint8_t* spki,
+                                   size_t spkiSize, CertValidity& out) const {
+  if (!trustSize_ || !subject || !subjectSize || !spki || !spkiSize) return false;
+  size_t off = 2;
+  for (uint16_t i = 0; i < count_; ++i) {
+    const size_t nameSize = read16(data_ + off);
+    const size_t keySize = read16(data_ + off + 2);
+    off += kEntryHeaderSize;
+    if (subjectSize == nameSize && std::memcmp(data_ + off, subject, subjectSize) == 0) {
+      if (spkiSize != keySize || std::memcmp(data_ + off + nameSize, spki, spkiSize) != 0) return false;
+      const uint8_t* dates = data_ + trustSize_ + size_t(i) * kValiditySize;
+      out = {readDate(dates), readDate(dates + kDateSize)};
+      return true;
+    }
+    off += nameSize + keySize;
+  }
+  return false;
+}
 }  // namespace xc

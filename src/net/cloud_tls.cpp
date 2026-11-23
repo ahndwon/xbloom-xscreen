@@ -1,6 +1,11 @@
 #include "cloud_tls.h"
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
+#include <mbedtls/error.h>
+
+#define XB_TLS_LOG(...) Serial.printf(__VA_ARGS__)
+#include "tls_anchor.h"
 #include <esp_crt_bundle.h>
 #include <lwip/dns.h>
 #include <lwip/sockets.h>
@@ -111,6 +116,21 @@ const xc::CaBundle& caBundle() {
 }
 
 xc::CertTime certTime(const mbedtls_x509_time& t) { return {t.year, t.mon, t.day, t.hour, t.min, t.sec}; }
+
+// No secrets: return codes, verify flags and certificate names only.
+void logTlsErr(const char* where, int ret) {
+  char msg[96] = "";
+#ifdef MBEDTLS_ERROR_C
+  mbedtls_strerror(ret, msg, sizeof msg);
+#endif
+  Serial.printf("[tls] %s failed: -0x%04x %s\n", where, unsigned(-ret), msg);
+}
+
+void logVerifyResult(uint32_t flags) {
+  char info[160] = "";
+  mbedtls_x509_crt_verify_info(info, sizeof info, "  ", flags);
+  Serial.printf("[tls] verify result %08x\n%s", unsigned(flags), info);
+}
 }  // namespace
 
 CloudTls::CloudTls() {
@@ -153,16 +173,11 @@ bool CloudTls::prepareTrust() {
 int CloudTls::verify(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
   auto& self = *static_cast<CloudTls*>(ctx);
   if (aborted()) return MBEDTLS_ERR_X509_FATAL_ERROR;
-  const bool untrusted = *flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED;
-  xc::CertValidity validity;
-  if (untrusted && !caBundle().validityForIssuer(crt->issuer_raw.p, crt->issuer_raw.len, validity))
-    return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
-  // The pinned ESP-IDF callback looks up the unique DER issuer and verifies this child's
-  // signature with its key. Clearing NOT_TRUSTED proves the matching bundle entry was used.
-  const int ret = self.bundleVerify_(self.bundleCtx_, crt, depth, flags);
-  if (!ret && untrusted && !(*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED)) {
-    if (self.anchorSeen_) return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
-    self.anchor_ = validity;
+  AnchorState st;
+  st.seen = self.anchorSeen_;
+  const int ret = anchorVerify(caBundle(), self.bundleVerify_, self.bundleCtx_, st, crt, depth, flags);
+  if (st.seen && !self.anchorSeen_) {
+    self.anchor_ = st.validity;
     self.anchorSeen_ = true;
   }
   return ret;
@@ -171,13 +186,29 @@ int CloudTls::verify(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flag
 bool CloudTls::datesValid() {
   const time_t wall = time(nullptr);
   tm utc{};
-  if (!anchorSeen_ || !gmtime_r(&wall, &utc)) return false;
+  if (!anchorSeen_ || !gmtime_r(&wall, &utc)) {
+    Serial.printf("[tls] dates: anchor=%d clock=%ld -> reject\n", int(anchorSeen_), long(wall));
+    return false;
+  }
   const xc::CertTime now{utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec};
-  if (!xc::certTimeValid(anchor_.from, anchor_.to, now)) return false;
+  char nowTxt[24];
+  snprintf(nowTxt, sizeof nowTxt, "%04d-%02d-%02dT%02d:%02d:%02dZ", now.year, now.mon, now.day, now.hour, now.min,
+           now.sec);
+  if (!xc::certTimeValid(anchor_.from, anchor_.to, now)) {
+    Serial.printf("[tls] dates: anchor record %04d-%02d-%02d..%04d-%02d-%02d not valid at %s\n", anchor_.from.year,
+                  anchor_.from.mon, anchor_.from.day, anchor_.to.year, anchor_.to.mon, anchor_.to.day, nowTxt);
+    return false;
+  }
   const mbedtls_x509_crt* crt = mbedtls_ssl_get_peer_cert(&ssl_);
-  if (!crt) return false;
-  for (; crt; crt = crt->next) {
-    if (aborted() || !xc::certTimeValid(certTime(crt->valid_from), certTime(crt->valid_to), now)) return false;
+  if (!crt) { Serial.println("[tls] dates: no peer certificate"); return false; }
+  for (int i = 0; crt; crt = crt->next, ++i) {
+    if (aborted()) return false;
+    if (!xc::certTimeValid(certTime(crt->valid_from), certTime(crt->valid_to), now)) {
+      Serial.printf("[tls] dates: cert #%d valid %04d-%02d-%02d..%04d-%02d-%02d, now %s -> reject\n", i,
+                    crt->valid_from.year, crt->valid_from.mon, crt->valid_from.day, crt->valid_to.year,
+                    crt->valid_to.mon, crt->valid_to.day, nowTxt);
+      return false;
+    }
   }
   return true;
 }
@@ -194,17 +225,24 @@ xc::CloudErr CloudTls::open() {
   using xc::CloudErr;
   active_ = true;
   radio::setTlsActive(true);
-  if (!connectSocket(net_)) return CloudErr::Network;
-  if (mbedtls_ctr_drbg_seed(&drbg_, mbedtls_entropy_func, &entropy_, nullptr, 0) != 0 ||
-      mbedtls_ssl_config_defaults(&config_, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
-                                  MBEDTLS_SSL_PRESET_DEFAULT) != 0 ||
-      !prepareTrust()) return CloudErr::Tls;
+  Serial.printf("[tls] open %s heap=%u internal=%u largest=%u\n", xc::kHost, unsigned(ESP.getFreeHeap()),
+                unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+                unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+  if (!connectSocket(net_)) { Serial.println("[tls] DNS/TCP connect failed"); return CloudErr::Network; }
+  int r = mbedtls_ctr_drbg_seed(&drbg_, mbedtls_entropy_func, &entropy_, nullptr, 0);
+  if (r) { logTlsErr("drbg_seed", r); return CloudErr::Tls; }
+  r = mbedtls_ssl_config_defaults(&config_, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                  MBEDTLS_SSL_PRESET_DEFAULT);
+  if (r) { logTlsErr("config_defaults", r); return CloudErr::Tls; }
+  if (!prepareTrust()) { Serial.println("[tls] trust bundle unusable"); return CloudErr::Tls; }
   mbedtls_ssl_conf_rng(&config_, mbedtls_ctr_drbg_random, &drbg_);
 #ifdef MBEDTLS_SSL_RENEGOTIATION
   mbedtls_ssl_conf_renegotiation(&config_, MBEDTLS_SSL_RENEGOTIATION_DISABLED);
 #endif
-  if (mbedtls_ssl_setup(&ssl_, &config_) != 0 || mbedtls_ssl_set_hostname(&ssl_, xc::kHost) != 0)
-    return CloudErr::Tls;
+  r = mbedtls_ssl_setup(&ssl_, &config_);
+  if (r) { logTlsErr("ssl_setup", r); return CloudErr::Tls; }
+  r = mbedtls_ssl_set_hostname(&ssl_, xc::kHost);
+  if (r) { logTlsErr("set_hostname", r); return CloudErr::Tls; }
   mbedtls_ssl_set_bio(&ssl_, &net_, sendBio, recvBio, nullptr);
 
   const uint32_t started = millis();
@@ -212,16 +250,27 @@ xc::CloudErr CloudTls::open() {
     const int ret = mbedtls_ssl_handshake(&ssl_);
     if (ret == 0) {
 #ifndef XB_TLS_INSECURE
-      if (mbedtls_ssl_get_verify_result(&ssl_) != 0 || !datesValid()) return CloudErr::Tls;
+      const uint32_t vr = mbedtls_ssl_get_verify_result(&ssl_);
+      if (vr != 0) { logVerifyResult(vr); return CloudErr::Tls; }
+      if (!datesValid()) return CloudErr::Tls;
 #endif
+      Serial.printf("[tls] handshake ok in %u ms (%s), heap=%u\n", unsigned(millis() - started),
+                    mbedtls_ssl_get_ciphersuite(&ssl_), unsigned(ESP.getFreeHeap()));
       if (aborted()) break;
       ioStarted_ = millis();
       handshakeDone_ = true;
       return CloudErr::None;
     }
-    if (!wantsIo(ret)) return aborted() ? CloudErr::Network : CloudErr::Tls;
+    if (!wantsIo(ret)) {
+      if (aborted()) { Serial.println("[tls] handshake aborted"); return CloudErr::Network; }
+      logTlsErr("handshake", ret);
+      const uint32_t vr = mbedtls_ssl_get_verify_result(&ssl_);
+      if (vr && vr != uint32_t(-1)) logVerifyResult(vr);
+      return CloudErr::Tls;
+    }
     delay(kPollMs);
   }
+  Serial.printf("[tls] handshake %s after %u ms\n", aborted() ? "aborted" : "timed out", unsigned(millis() - started));
   return CloudErr::Network;
 }
 
