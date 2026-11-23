@@ -1,0 +1,6 @@
+.pio/
+.vscode/
+include/secrets.h
+src/secrets.h
+*.log
+refs/
