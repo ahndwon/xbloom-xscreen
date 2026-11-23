@@ -165,7 +165,7 @@ void drawRim() {
 }
 
 void doSend() {
-  postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck);
+  postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe));
   go(Scr::Approve);
 }
 

@@ -368,7 +368,11 @@ void rebuild() {
   text("Unofficial API. Token stored on this device.", theme::dim());
   section("WEB SETUP (SHARE LINKS, RECIPE JSON)");
   if (g.n.webSetup) {
-    snprintf(v, sizeof v, "http://%s/?pin=%s  (or xbloom-screen.local)  PIN %s", g.n.staIp, g.n.webPin, g.n.webPin);
+    // The PIN is not part of the URL: it is typed once on the page and exchanged for a session
+    // bound to that phone; after that it is shown as used.
+    snprintf(v, sizeof v, "http://%s/  (or xbloom-screen.local)", g.n.staIp);
+    text(v, theme::text());
+    snprintf(v, sizeof v, "PIN %s", g.n.webPin[0] ? g.n.webPin : "used (one phone unlocked)");
     text(v, theme::text());
   }
   static const char* const onoff[2] = {"OFF", "ON"};

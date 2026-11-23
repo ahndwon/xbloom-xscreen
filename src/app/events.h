@@ -16,6 +16,7 @@ struct MachineCmd {
   MachineCmdType type;
   uint32_t recipeId;  // LoadRecipe
   bool bypassAcknowledged;  // only meaningful with XB_ALLOW_BYPASS_ACK
+  uint32_t fingerprint;     // LoadRecipe: xb::recipeFingerprint of the recipe shown on Detail
 };
 
 // ---------------- UI / portal / machine -> Net
@@ -99,4 +100,4 @@ extern Queues g_q;
 
 void postAppEvent(AppEvtType t, uint8_t arg = 0, int16_t n = 0, const char* text = nullptr);
 bool postNet(NetCmdType t, const char* arg = nullptr);
-bool postMachine(MachineCmdType t, uint32_t recipeId = 0, bool bypassAck = false);
+bool postMachine(MachineCmdType t, uint32_t recipeId = 0, bool bypassAck = false, uint32_t fingerprint = 0);

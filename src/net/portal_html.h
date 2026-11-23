@@ -30,6 +30,9 @@ encryption is enabled).</p>
 <input id="pass" type="password" placeholder="Password" autocomplete="current-password">
 <button onclick="sendBlob('/api/login',email.value+'\n'+pass.value,'loginMsg');pass.value=''">Log in</button>
 <div id="loginMsg" class="note"></div></div>
+<div id="pinBox" style="display:none"><h2>PIN</h2>
+<input id="pinIn" inputmode="numeric" placeholder="6-digit PIN shown on the device" autocomplete="off">
+<button onclick="unlock()">Unlock</button><div id="pinMsg" class="note"></div></div>
 <h2>SHARE LINK</h2>
 <input id="share" placeholder="https://share-h5.xbloom.com/?id=...">
 <button onclick="post('/api/import',{share:share.value},'shareMsg')">Import</button>
@@ -40,14 +43,17 @@ encryption is enabled).</p>
 <div id="rjMsg" class="note"></div>
 <h2>STATUS</h2><div id="st" class="note">...</div>
 <script>
-var pin=new URLSearchParams(location.search).get('pin')||'';
+var sess='';
+function unlock(){fetch('/api/session',{method:'POST',headers:{'X-PIN':pinIn.value}}).then(r=>r.json())
+.then(j=>{pinIn.value='';if(j.ok){sess=j.session;pinBox.style.display='none'}show('pinMsg',j.ok,j.msg)}).catch(()=>show('pinMsg',0,'failed'))}
 function show(id,ok,t){var e=document.getElementById(id);e.className=ok?'ok':'err';e.textContent=t}
 function sendBlob(u,txt,id){var f=new FormData();f.append('b',new Blob([txt]),'b');
 fetch(u,{method:'POST',body:f}).then(r=>r.json()).then(j=>show(id,j.ok,j.msg)).catch(()=>show(id,0,'failed'))}
-function post(u,o,id,raw){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-PIN':pin},
+function post(u,o,id,raw){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Session':sess},
 body:raw!==undefined&&raw!==null?raw:JSON.stringify(o)}).then(r=>r.json()).then(j=>show(id,j.ok,j.msg)).catch(()=>show(id,0,'failed'))}
 function st(){fetch('/api/state').then(r=>r.json()).then(j=>{document.getElementById('st').textContent=
 'Wi-Fi: '+j.wifi+' · account: '+(j.loggedIn?j.email:'not logged in')+' · recipes: '+j.recipes+(j.msg?' · '+j.msg:'');
-if(!j.ap){wifiBox.style.display='none';loginBox.style.display='none'}}).catch(()=>{})}
+if(!j.ap){wifiBox.style.display='none';loginBox.style.display='none'}
+if(j.locked&&!sess)pinBox.style.display='block'}).catch(()=>{})}
 st();setInterval(st,3000);
 </script></body></html>)HTML";

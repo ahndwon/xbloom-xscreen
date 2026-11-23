@@ -145,11 +145,15 @@ void finishStep() {
       s_step = Password;
       break;
     case Password:
-      if (creds::put(s_email, t)) postNet(NetCmdType::Login);  // the queue item carries no credentials
-      creds::zero(s_email, sizeof s_email);
-      wipeTa();
-      s_step = Finished;
-      toast("Logging in...");
+      {
+        // the queue item carries no credentials; slot and enqueue succeed or roll back together
+        const bool ok = creds::put(s_email, t) && postNet(NetCmdType::Login);
+        if (!ok) creds::wipe();
+        creds::zero(s_email, sizeof s_email);
+        wipeTa();
+        s_step = Finished;
+        toast(ok ? "Logging in..." : "Busy - log in again");
+      }
       home();
       return;
     default: return;

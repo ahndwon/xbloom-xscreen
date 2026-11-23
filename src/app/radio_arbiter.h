@@ -14,8 +14,12 @@ Owner owner();
 // TLS handshake in progress: the Machine task does not start a BLE scan meanwhile.
 void setTlsActive(bool on);
 bool tlsActive();
-// Portal up: loads are disabled (§3).
+// Portal / web setup up: loads are disabled (§3).
 void setPortalUp(bool on);
 bool portalUp();
+// Atomic with tryAcquire*: refused while the machine owns the radio; then marks the portal up.
+bool tryStartPortal();
+// Machine load: acquire only if no portal/web setup is up, in one critical section.
+bool tryAcquireForLoad();
 
 }  // namespace radio

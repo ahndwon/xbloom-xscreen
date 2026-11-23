@@ -22,11 +22,12 @@ bool postNet(NetCmdType t, const char* arg) {
   return xQueueSend(g_q.netCmd, &c, 0) == pdTRUE;
 }
 
-bool postMachine(MachineCmdType t, uint32_t recipeId, bool bypassAck) {
+bool postMachine(MachineCmdType t, uint32_t recipeId, bool bypassAck, uint32_t fingerprint) {
   if (!g_q.machineCmd) return false;
   MachineCmd c = {};
   c.type = t;
   c.recipeId = recipeId;
   c.bypassAcknowledged = bypassAck;
+  c.fingerprint = fingerprint;
   return xQueueSend(g_q.machineCmd, &c, 0) == pdTRUE;
 }

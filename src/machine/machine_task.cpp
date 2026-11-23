@@ -188,12 +188,18 @@ void task(void*) {
             postAppEvent(AppEvtType::LoadFailed, uint8_t(xb::LoadFail::Unsendable));
             break;
           }
+          // Send exactly the version the user saw on Detail; a sync in between changed it.
+          if (xb::recipeFingerprint(r) != c.fingerprint) {
+            postAppEvent(AppEvtType::Busy, 4, 0, "Recipe changed - reopen it");
+            break;
+          }
           if (radio::portalUp()) {
             postAppEvent(AppEvtType::Busy, 1, 0, "Close Wi-Fi setup first");
             break;
           }
-          if (!radio::tryAcquire(radio::Owner::Machine)) {
-            postAppEvent(AppEvtType::Busy, 2, 0, "Sync in progress");  // UI offers "stop sync and send"
+          if (!radio::tryAcquireForLoad()) {
+            if (radio::portalUp()) postAppEvent(AppEvtType::Busy, 1, 0, "Close Wi-Fi setup first");
+            else postAppEvent(AppEvtType::Busy, 2, 0, "Sync in progress");  // UI offers "stop sync and send"
             break;
           }
           xb::LoadFail why;

@@ -19,9 +19,14 @@ bool at(size_t index, bool includeOriginal, xb::Recipe& out);
 bool byId(uint32_t id, xb::Recipe& out);
 uint32_t lastSync();
 
-// Replaces the account cache atomically (only called after BOTH partitions completed).
+constexpr size_t kMaxAccountRecipes = 2000;  // bound on a synced collection (PSRAM, ~0.5 MB)
+
+// Replaces the account cache (only called after BOTH partitions completed). The new file is
+// streamed to a temporary, read back and verified, then renamed over the old one; only after
+// that is the in-memory collection replaced. false = nothing changed, the prior cache is kept.
 bool replaceAccount(const RecipeVec& items, uint32_t member, uint32_t syncedAt);
-bool addLocal(xb::Recipe r);          // share import / manual JSON (kept across logout)
+// share import / manual JSON (kept across logout); false = not stored, collection unchanged.
+bool addLocal(xb::Recipe r);
 uint32_t nextLocalId();
 void clearAccount();                  // logout: account recipes + /recipes.json
 void clearAll();                      // forget everything: + local recipes, LittleFS format

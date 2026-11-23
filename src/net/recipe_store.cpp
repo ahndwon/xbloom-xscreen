@@ -41,23 +41,82 @@ bool readFile(const char* path, std::string& out) {
   return n == out.size();
 }
 
-// Atomic: write tmp, then rename over the target.
-bool writeAtomic(const char* path, const std::string& data) {
+struct FileSink {
+  File* f;
+  uint32_t hash;
+  size_t n;
+};
+bool fileWrite(void* ctx, const char* d, size_t n) {
+  FileSink* s = static_cast<FileSink*>(ctx);
+  for (size_t i = 0; i < n; ++i) s->hash = (s->hash ^ uint8_t(d[i])) * 16777619u;
+  s->n += n;
+  return s->f->write(reinterpret_cast<const uint8_t*>(d), n) == n;
+}
+
+// Re-reads the file and checks its length and FNV-1a against what the encoder produced.
+bool verifyFile(const char* path, size_t n, uint32_t hash) {
+  File f = LittleFS.open(path, "r");
+  if (!f) return false;
+  if (f.size() != n) { f.close(); return false; }
+  uint8_t buf[256];
+  uint32_t h = 2166136261u;
+  size_t got = 0;
+  for (;;) {
+    const int k = f.read(buf, sizeof buf);
+    if (k <= 0) break;
+    for (int i = 0; i < k; ++i) h = (h ^ buf[i]) * 16777619u;
+    got += size_t(k);
+  }
+  f.close();
+  return got == n && h == hash;
+}
+
+// Streams the cache to path.tmp, verifies it, then replaces path. Never deletes the committed
+// copy first: rename over the target; if the FS refuses, a two-generation swap via path.bak that
+// load() can recover from after a power cut.
+bool writeCache(const char* path, uint32_t member, uint32_t syncedAt, const xb::Recipe* items, size_t n) {
   if (!s_fsOk) return false;
-  std::string tmp = std::string(path) + ".tmp";
+  const std::string tmp = std::string(path) + ".tmp", bak = std::string(path) + ".bak";
   File f = LittleFS.open(tmp.c_str(), "w");
   if (!f) return false;
-  const size_t n = f.write(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+  FileSink sink{&f, 2166136261u, 0};
+  bool ok = false;
+  try {
+    ok = xc::encodeCacheStream(member, syncedAt, items, n, fileWrite, &sink);
+  } catch (...) {  // per-record std::string allocation
+    ok = false;
+  }
   f.close();
-  if (n != data.size()) {
+  if (!ok || !verifyFile(tmp.c_str(), sink.n, sink.hash)) {
     LittleFS.remove(tmp.c_str());
     return false;
   }
-  LittleFS.remove(path);
-  return LittleFS.rename(tmp.c_str(), path);
+  if (LittleFS.rename(tmp.c_str(), path)) return true;
+  if (LittleFS.exists(path)) {
+    LittleFS.remove(bak.c_str());
+    if (!LittleFS.rename(path, bak.c_str())) { LittleFS.remove(tmp.c_str()); return false; }
+  }
+  if (!LittleFS.rename(tmp.c_str(), path)) {
+    LittleFS.rename(bak.c_str(), path);  // put the committed copy back
+    LittleFS.remove(tmp.c_str());
+    return false;
+  }
+  LittleFS.remove(bak.c_str());
+  return true;
+}
+
+bool idFits(const char* path, uint32_t id) {
+  if (!strcmp(path, kAccountPath)) return id >= 1 && id <= xb::kCloudIdMax;
+  return id >= xb::kLocalIdBase && id < xb::kSampleIdBase;
 }
 
 void load(const char* path, uint32_t member, RecipeVec& into, uint32_t* synced) {
+  if (s_fsOk) {
+    const std::string tmp = std::string(path) + ".tmp", bak = std::string(path) + ".bak";
+    LittleFS.remove(tmp.c_str());  // an unverified, uncommitted write
+    if (!LittleFS.exists(path) && LittleFS.exists(bak.c_str())) LittleFS.rename(bak.c_str(), path);
+    else LittleFS.remove(bak.c_str());
+  }
   std::string json;
   if (!readFile(path, json)) return;
   std::vector<xb::Recipe> items;
@@ -65,7 +124,11 @@ void load(const char* path, uint32_t member, RecipeVec& into, uint32_t* synced) 
     LittleFS.remove(path);  // wrong member, incomplete or corrupt: ignored and deleted
     return;
   }
-  for (auto& r : items) into.push_back(r);
+  std::vector<xb::Recipe> ok;
+  for (auto& r : items)
+    if (idFits(path, r.id)) ok.push_back(r);  // ids outside the source's range are dropped
+  xc::dedupeIds(ok);
+  for (auto& r : ok) into.push_back(r);
 }
 
 bool visible(const xb::Recipe& r, bool includeOriginal) { return includeOriginal || r.model != 2; }
@@ -131,15 +194,21 @@ bool byId(uint32_t id, xb::Recipe& out) {
 }
 
 bool replaceAccount(const RecipeVec& items, uint32_t member, uint32_t syncedAt) {
-  std::vector<xb::Recipe> copy(items.begin(), items.end());
-  const std::string json = xc::encodeCache(member, syncedAt, copy);
-  const bool written = writeAtomic(kAccountPath, json);
-  Lock l;
-  *s_account = items;
-  s_member = member;
-  s_lastSync = syncedAt;
-  ++s_version;
-  return written;
+  if (items.size() > kMaxAccountRecipes) return false;
+  // Streamed straight from the collection: no second full copy, no full JSON tree.
+  if (!writeCache(kAccountPath, member, syncedAt, items.data(), items.size())) return false;
+  try {
+    RecipeVec fresh(items);
+    Lock l;
+    s_account->swap(fresh);
+    s_member = member;
+    s_lastSync = syncedAt;
+    ++s_version;
+  } catch (...) {
+    // File committed, memory not: the next boot loads the new file; keep serving the old list.
+    return false;
+  }
+  return true;
 }
 
 uint32_t nextLocalId() {
@@ -148,21 +217,30 @@ uint32_t nextLocalId() {
 }
 
 bool addLocal(xb::Recipe r) {
-  std::vector<xb::Recipe> copy;
-  {
-    Lock l;
-    for (auto& x : *s_local)
+  if (r.id < xb::kLocalIdBase || r.id >= xb::kSampleIdBase) return false;
+  try {
+    RecipeVec next;
+    {
+      Lock l;
+      next = *s_local;
+    }
+    bool replaced = false;
+    for (auto& x : next)
       if (x.id == r.id || (r.shareId[0] && !strcmp(x.shareId, r.shareId))) {
         r.id = x.id;
         x = r;
-        goto replaced;
+        replaced = true;
+        break;
       }
-    s_local->push_back(r);
-  replaced:
-    copy.assign(s_local->begin(), s_local->end());
+    if (!replaced) next.push_back(r);
+    if (!writeCache(kLocalPath, 0, 0, next.data(), next.size())) return false;  // storage first
+    Lock l;
+    s_local->swap(next);
     ++s_version;
+    return true;
+  } catch (...) {
+    return false;
   }
-  return writeAtomic(kLocalPath, xc::encodeCache(0, 0, copy));
 }
 
 void clearAccount() {
@@ -176,6 +254,7 @@ void clearAccount() {
   if (s_fsOk) {
     LittleFS.remove(kAccountPath);
     LittleFS.remove("/recipes.json.tmp");
+    LittleFS.remove("/recipes.json.bak");
   }
 }
 

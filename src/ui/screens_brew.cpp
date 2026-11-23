@@ -171,7 +171,7 @@ void update() {
       if (s_retry && !g.n.syncing && millis() - s_retryAt > 1500) {
         s_retry = false;
         s_override[0] = 0;
-        postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck);
+        postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe));
       }
       showBack = !m.canCancel;
       break;

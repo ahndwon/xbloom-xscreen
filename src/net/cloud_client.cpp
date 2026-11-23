@@ -5,6 +5,7 @@
 #include <WiFiClientSecure.h>
 #include <time.h>
 
+#include <atomic>
 #include <memory>
 
 #include "app/credential_slot.h"
@@ -18,7 +19,18 @@ extern const uint8_t rootca_crt_bundle_start[] asm("_binary_data_x509_crt_bundle
 namespace cloud {
 
 namespace {
-volatile bool s_abort = false;
+std::atomic<bool> s_abort{false};
+
+// Reader that ends the stream as soon as an abort is requested, so a dial start during a
+// response read/parse stops the parse (ArduinoJson custom reader: read() + readBytes()).
+struct AbortableReader {
+  Stream& s;
+  int read() { return s_abort.load() ? -1 : s.read(); }
+  size_t readBytes(char* b, size_t n) {
+    if (s_abort.load()) return 0;
+    return s.readBytes(b, n);
+  }
+};
 char s_body[640];  // the one fixed buffer for the login body; wiped after use
 
 struct Conn {
@@ -67,8 +79,9 @@ void fill(Result& r, const xc::Envelope& e) {
 }
 }  // namespace
 
-void abort() { s_abort = true; }
-void clearAbort() { s_abort = false; }
+void abort() { s_abort.store(true); }
+void clearAbort() { s_abort.store(false); }
+bool aborted() { return s_abort.load(); }
 
 bool clockValid() { return time(nullptr) > 1700000000; }  // after 2023-11: SNTP or RTC set
 
@@ -107,7 +120,12 @@ Result login(char* email, char* password, xc::Session& out) {
 Result listPage(const xc::Session& s, int adaptedModel, int page, xc::RecipeSink sink, void* ctx, xc::PageResult& pr) {
   Result r;
   pr = xc::PageResult();
-  if (s_abort) { s_abort = false; r.err = xc::CloudErr::Network; strlcpy(r.info, "aborted", sizeof r.info); return r; }
+  auto abortedResult = [&]() {
+    r.err = xc::CloudErr::Network;
+    strlcpy(r.info, "aborted", sizeof r.info);
+    return r;
+  };
+  if (s_abort.load()) return abortedResult();
   if (!clockValid()) { r.err = xc::CloudErr::Time; return r; }
   static RsaEncryptor* rsa = nullptr;
   if (!rsa) {
@@ -122,13 +140,17 @@ Result listPage(const xc::Session& s, int adaptedModel, int page, xc::RecipeSink
   const std::string body = xc::encryptedBodyForWire(b64);
   Conn c;
   if (!open(c, xc::kEpList)) { r.err = xc::CloudErr::Network; return r; }
+  if (s_abort.load()) { c.http.end(); return abortedResult(); }
   const int code = post(c, reinterpret_cast<const uint8_t*>(body.data()), body.size(), r);
+  if (s_abort.load()) { c.http.end(); return abortedResult(); }  // aborted during connect/POST
   if (code <= 0) { c.http.end(); return r; }
   JsonDocument filter;
   xc::makeListFilter(filter);
   JsonDocument doc(SpiRamJsonAllocator::instance());
-  const DeserializationError de = deserializeJson(doc, c.http.getStream(), DeserializationOption::Filter(filter));
-  c.http.end();
+  AbortableReader rd{c.http.getStream()};
+  const DeserializationError de = deserializeJson(doc, rd, DeserializationOption::Filter(filter));
+  c.http.end();  // closes the TLS connection at once, also on abort
+  if (s_abort.load()) return abortedResult();
   if (de == DeserializationError::NoMemory) { r.err = xc::CloudErr::NoMemory; return r; }
   pr = xc::parseListPage(code, de == DeserializationError::Ok, doc.as<JsonVariantConst>(), adaptedModel, sink, ctx);
   fill(r, pr.env);

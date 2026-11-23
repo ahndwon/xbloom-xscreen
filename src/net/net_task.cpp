@@ -6,6 +6,8 @@
 #include <freertos/task.h>
 #include <time.h>
 
+#include <new>
+
 #include "app/credential_slot.h"
 #include "app/events.h"
 #include "app/radio_arbiter.h"
@@ -19,6 +21,7 @@ namespace net {
 
 namespace {
 constexpr uint32_t kPortalIdleMs = 10UL * 60UL * 1000UL;
+constexpr uint32_t kPortalMaxMs = 30UL * 60UL * 1000UL;  // hard expiry, status polling cannot extend it
 constexpr uint32_t kWebSetupMs = 10UL * 60UL * 1000UL;
 
 xc::Session s_session;
@@ -86,65 +89,104 @@ bool acquire(const char* what) {
   return true;
 }
 
-void collect(void* ctx, const xb::Recipe& r) { static_cast<store::RecipeVec*>(ctx)->push_back(r); }
+// Bounded, allocation-checked collection of one sync (review #9). Duplicate ids keep the first
+// row (review #7): an id names exactly one recipe.
+struct SyncAcc {
+  store::RecipeVec* v;
+  bool overflow = false;
+  int dupes = 0;
+  const xc::Session* session;
+  cloud::Result last;
+};
+void collect(void* ctx, const xb::Recipe& r) {
+  SyncAcc* a = static_cast<SyncAcc*>(ctx);
+  if (a->overflow) return;
+  for (const auto& x : *a->v)
+    if (x.id == r.id) { ++a->dupes; return; }
+  if (a->v->size() >= store::kMaxAccountRecipes) { a->overflow = true; return; }
+  try {
+    a->v->push_back(r);
+  } catch (...) {
+    a->overflow = true;
+  }
+}
+
+xc::PageResult fetchPage(void* ctx, int model, int page) {
+  SyncAcc* a = static_cast<SyncAcc*>(ctx);
+  xc::PageResult pr;
+  if (a->overflow) {
+    pr.env.err = xc::CloudErr::NoMemory;
+    return pr;
+  }
+  a->last = cloud::listPage(*a->session, model, page, collect, a, pr);
+  if (a->last.err != xc::CloudErr::None) {
+    pr.env.err = a->last.err;
+    pr.env.http = a->last.http;
+  }
+  if (a->overflow) pr.env.err = xc::CloudErr::NoMemory;
+  return pr;
+}
 
 // Both partitions must complete or the previous cache stays (PLAN.md §5.3).
 void doSync() {
   if (!s_session.valid()) { setErr(xc::CloudErr::Shape, "Sync", 0, nullptr); return; }
+  cloud::clearAbort();  // before acquiring: an abort raised after this point always counts
   if (!acquire("Sync")) return;
-  cloud::clearAbort();  // only an abort raised during THIS sync counts
   s_syncing = true;
   postAppEvent(AppEvtType::SyncStarted);
-  if (!ensureOnline()) {
+  auto finish = [&](bool failed) {
+    if (failed) postAppEvent(AppEvtType::SyncFailed, uint8_t(s_lastErr), 0, s_lastErrText);
     s_syncing = false;
     radio::release(radio::Owner::Net);
-    postAppEvent(AppEvtType::SyncFailed, uint8_t(s_lastErr), 0, s_lastErrText);
     wifiDoneIfIdle();
-    return;
+  };
+  if (!ensureOnline()) { finish(true); return; }
+  if (cloud::aborted()) { setErr(xc::CloudErr::Network, "Sync", 0, nullptr); strlcpy(s_lastErrText, "Sync stopped: machine in use", sizeof s_lastErrText); finish(true); return; }
+  store::RecipeVec* acc = new (std::nothrow) store::RecipeVec();
+  if (!acc) { setErr(xc::CloudErr::NoMemory, "Sync"); finish(true); return; }
+  SyncAcc sa{acc};
+  sa.session = &s_session;
+  xc::SyncOutcome o;
+  try {
+    o = xc::walkPartitions(fetchPage, &sa);
+  } catch (...) {
+    o = xc::SyncOutcome();
+    o.err = xc::CloudErr::NoMemory;
   }
-  store::RecipeVec* acc = new store::RecipeVec();
-  bool ok = true;
-  int unreadable = 0;
-  for (int model : {1, 2}) {
-    xc::PartitionWalk walk(model);
-    xc::PartitionWalk::Next next = xc::PartitionWalk::Next::Fetch;
-    while (next == xc::PartitionWalk::Next::Fetch) {
-      xc::PageResult pr;
-      cloud::Result r = cloud::listPage(s_session, model, walk.page(), collect, acc, pr);
-      if (r.err != xc::CloudErr::None) {
-        pr.env.err = r.err;
-        pr.env.http = r.http;
-      }
-      unreadable += pr.unreadable;
-      next = walk.onPage(pr);
-      if (next == xc::PartitionWalk::Next::Error) {
-        char where[24];
-        snprintf(where, sizeof where, "%s list", model == 1 ? "Studio" : "Original");
-        setErr(walk.error(), where, r.http, r.info);
-        if (walk.error() == xc::CloudErr::Rejected) s_suspect = true;  // token kept until replaced/logout
-        ok = false;
-      }
-    }
-    if (!ok) break;
+  bool ok = o.ok && !sa.overflow;
+  if (!o.ok) {
+    char where[24];
+    snprintf(where, sizeof where, "%s list", o.failedModel == 2 ? "Original" : "Studio");
+    setErr(o.err, where, sa.last.http, sa.last.info);
+    if (o.err == xc::CloudErr::Rejected) s_suspect = true;  // token kept until replaced/logout
+  } else if (sa.overflow) {
+    setErr(xc::CloudErr::NoMemory, "Sync");
+  }
+  // A machine start during the final request/parse must not commit a "successful" sync.
+  if (ok && cloud::aborted()) {
+    ok = false;
+    setErr(xc::CloudErr::Network, "Sync");
+    strlcpy(s_lastErrText, "Sync stopped: machine in use", sizeof s_lastErrText);
+  }
+  if (ok && !store::replaceAccount(*acc, s_session.memberId, uint32_t(time(nullptr)))) {
+    ok = false;  // storage failed: prior cache and collection kept
+    setErr(xc::CloudErr::NoMemory, "Sync");
+    strlcpy(s_lastErrText, "Sync: could not save recipes (storage)", sizeof s_lastErrText);
   }
   if (ok) {
-    store::replaceAccount(*acc, s_session.memberId, uint32_t(time(nullptr)));
     setErr(xc::CloudErr::None, "");
     s_suspect = false;
     postAppEvent(AppEvtType::SyncDone, 0, int16_t(acc->size()));
-    if (unreadable) {
+    const int skipped = o.unreadable + sa.dupes;
+    if (skipped) {
       char m[48];
-      snprintf(m, sizeof m, "%d recipes could not be read", unreadable);
+      snprintf(m, sizeof m, "%d recipes could not be read", skipped);
       postAppEvent(AppEvtType::Toast, 0, 0, m);
     }
     postAppEvent(AppEvtType::RecipesChanged);
-  } else {
-    postAppEvent(AppEvtType::SyncFailed, uint8_t(s_lastErr), 0, s_lastErrText);
   }
   delete acc;
-  s_syncing = false;
-  radio::release(radio::Owner::Net);
-  wifiDoneIfIdle();
+  finish(!ok);
 }
 
 void doLogin() {
@@ -213,10 +255,14 @@ void doImport(const char* arg) {
   if (res.err == xc::CloudErr::None) {
     r.id = store::nextLocalId();
     strlcpy(r.shareId, id, sizeof r.shareId);
-    store::addLocal(r);
-    postAppEvent(AppEvtType::ImportDone, 0, 0, r.name);
-    postAppEvent(AppEvtType::RecipesChanged);
-    portal::setStatus("Imported");
+    if (store::addLocal(r)) {
+      postAppEvent(AppEvtType::ImportDone, 0, 0, r.name);
+      postAppEvent(AppEvtType::RecipesChanged);
+      portal::setStatus("Imported");
+    } else {
+      postAppEvent(AppEvtType::ImportFailed, 0, 0, "Could not save (storage)");
+      portal::setStatus("Import failed: could not save");
+    }
   } else {
     setErr(res.err, "Import", res.http, res.info);
     postAppEvent(AppEvtType::ImportFailed, uint8_t(res.err), 0, s_lastErrText);
@@ -226,13 +272,14 @@ void doImport(const char* arg) {
 }
 
 void startPortal() {
-  if (radio::owner() == radio::Owner::Machine) {  // portal only while the machine is idle (§3)
+  // One synchronized transition: refused while the machine owns the radio, and from here on the
+  // machine's load acquisition is refused (radio::tryAcquireForLoad) — no window between them.
+  if (!radio::tryStartPortal()) {
     postAppEvent(AppEvtType::Busy, 3, 0, "Busy brewing");
     return;
   }
-  if (!wifi::apStart(s_apSsid, s_apPass)) return;
+  if (!wifi::apStart(s_apSsid, s_apPass)) { radio::setPortalUp(false); return; }
   portal::start(portal::Mode::SoftAp);
-  radio::setPortalUp(true);
   s_wifi = WifiUi::Portal;
   postAppEvent(AppEvtType::PortalUp);
   char ssid[33], pass[65];
@@ -329,29 +376,35 @@ void task(void*) {
           ESP.restart();
           break;
         case NetCmdType::WebSetup:
+          // Hold Net ownership for the whole bring-up, and mark setup open atomically against a
+          // machine load before releasing it (loads stay disabled while web setup is open).
           if (!acquire("Web setup")) break;
-          radio::release(radio::Owner::Net);
+          if (!radio::tryStartPortal()) { radio::release(radio::Owner::Net); break; }
           if (ensureOnline()) {
             portal::start(portal::Mode::StaWebSetup);
             s_webSetupAt = millis();
           } else {
+            radio::setPortalUp(false);
             wifiDoneIfIdle();
           }
+          radio::release(radio::Owner::Net);
           break;
         case NetCmdType::WebSetupOff:
           portal::stop();
+          radio::setPortalUp(false);
           wifiDoneIfIdle();
           break;
       }
     }
     portal::loop();
     if (portal::mode() == portal::Mode::SoftAp &&
-        (portal::idleMs() > kPortalIdleMs || (s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0))) {
+        (portal::idleMs() > kPortalIdleMs || portal::ageMs() > kPortalMaxMs || (s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0))) {
       s_portalCloseAt = 0;
       stopPortal();
     }
     if (portal::mode() == portal::Mode::StaWebSetup && millis() - s_webSetupAt > kWebSetupMs) {
       portal::stop();
+      radio::setPortalUp(false);
       wifiDoneIfIdle();
     }
     if (millis() - lastPub > 250) {

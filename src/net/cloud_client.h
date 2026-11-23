@@ -18,7 +18,11 @@ Result login(char* email, char* password, xc::Session& out);
 Result listPage(const xc::Session& s, int adaptedModel, int page, xc::RecipeSink sink, void* ctx,
                 xc::PageResult& pr);
 Result detail(const char* shareId, xb::Recipe& out);
-void abort();       // request: the current sync stops at its next page (any task may call)
+// Cancellation (any task may call abort). It is observed before and after the request, while
+// the response is read and parsed, and by the caller before committing. It is NOT consumed by
+// the client: only clearAbort() (at the start of the next operation) resets it.
+void abort();
 void clearAbort();
+bool aborted();
 
 }  // namespace cloud
