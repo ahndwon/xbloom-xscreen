@@ -197,6 +197,16 @@ static void test_both_partition_commit_path() {
   TEST_ASSERT_EQUAL(3, c.got.size());
 }
 
+static void test_cert_time_window() {
+  const CertTime from = {2025, 1, 10, 0, 0, 0}, to = {2026, 2, 10, 23, 59, 59};
+  TEST_ASSERT_TRUE(certTimeValid(from, to, CertTime{2025, 6, 1, 12, 0, 0}));
+  TEST_ASSERT_TRUE(certTimeValid(from, to, CertTime{2025, 1, 10, 0, 0, 0}));     // first second
+  TEST_ASSERT_TRUE(certTimeValid(from, to, CertTime{2026, 2, 10, 23, 59, 59}));  // last second
+  TEST_ASSERT_FALSE(certTimeValid(from, to, CertTime{2026, 2, 11, 0, 0, 0}));    // expired
+  TEST_ASSERT_FALSE(certTimeValid(from, to, CertTime{2025, 1, 9, 23, 59, 59}));  // not yet valid
+  TEST_ASSERT_FALSE(certTimeValid(from, to, CertTime{1970, 1, 1, 0, 0, 0}));     // clock unset
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_filter_drops_pods_and_maps_rows);
@@ -211,5 +221,6 @@ int main() {
   RUN_TEST(test_share_id_parsing);
   RUN_TEST(test_malformed_list_is_error_not_empty);
   RUN_TEST(test_both_partition_commit_path);
+  RUN_TEST(test_cert_time_window);
   return UNITY_END();
 }

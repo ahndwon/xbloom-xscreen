@@ -26,6 +26,14 @@ constexpr int kPageCap = 20;
 
 constexpr size_t kTokenMax = 384;
 
+// Certificate validity check done in our code, because the pinned SDK's mbedTLS is built without
+// MBEDTLS_HAVE_TIME_DATE (review #17). Times are UTC broken-down fields (year 4-digit, mon 1-12).
+struct CertTime {
+  int year, mon, day, hour, min, sec;
+};
+// true if from <= now <= to.
+bool certTimeValid(const CertTime& from, const CertTime& to, const CertTime& now);
+
 struct Session {
   uint32_t memberId = 0;
   char token[kTokenMax + 1] = {0};  // stored and sent VERBATIM (contains literal %2F sequences)

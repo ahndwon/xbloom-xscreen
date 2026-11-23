@@ -164,4 +164,15 @@ CloudErr parseLogin(JsonVariantConst root, Session& out) {
   return CloudErr::None;
 }
 
+namespace {
+long long certKey(const CertTime& t) {
+  return ((((static_cast<long long>(t.year) * 13 + t.mon) * 32 + t.day) * 24 + t.hour) * 60 + t.min) * 61 + t.sec;
+}
+}  // namespace
+
+bool certTimeValid(const CertTime& from, const CertTime& to, const CertTime& now) {
+  if (from.year < 1950 || to.year < 1950 || now.year < 2023) return false;
+  return certKey(from) <= certKey(now) && certKey(now) <= certKey(to);
+}
+
 }  // namespace xc
