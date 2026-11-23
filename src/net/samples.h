@@ -16,4 +16,5 @@ static const char* const kSampleRecipes[] = {
       {"ml":50,"temp_c":94,"pattern":"spiral","agitate":"after","pause_s":35,"flow":3.0},
       {"ml":130,"temp_c":92,"pattern":"spiral","pause_s":5,"flow":3.0}]})",
 };
-static constexpr uint32_t kSampleIdBase = 0xFFFF0000u;
+#include "xb_recipe.h"
+static constexpr uint32_t kSampleIdBase = xb::kSampleIdBase;

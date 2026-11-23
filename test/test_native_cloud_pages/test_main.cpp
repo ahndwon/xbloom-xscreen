@@ -158,6 +158,45 @@ static void test_share_id_parsing() {
                            body.c_str());
 }
 
+// A present but wrong-typed "list" is a shape error through the production filter (review #18).
+static void test_malformed_list_is_error_not_empty() {
+  std::vector<Recipe> out;
+  for (const char* j : {"{\"result\":\"success\",\"list\":{\"a\":1}}", "{\"result\":\"success\",\"list\":\"x\"}",
+                        "{\"result\":\"success\",\"list\":7}", "{\"result\":\"success\",\"list\":null}"}) {
+    PageResult r = parse(j, 200, out);
+    TEST_ASSERT_EQUAL_MESSAGE(int(CloudErr::Shape), int(r.env.err), j);
+    PartitionWalk w(1);
+    TEST_ASSERT_EQUAL(int(PartitionWalk::Next::Error), int(w.onPage(r)));
+  }
+}
+
+struct FakeCloud {
+  const char* p1[3];  // per model: page-1 JSON
+  std::vector<Recipe> got;
+};
+static PageResult fakeFetch(void* ctx, int model, int page) {
+  FakeCloud* f = static_cast<FakeCloud*>(ctx);
+  return parse(page == 1 ? f->p1[model] : "{\"result\":\"success\",\"list\":[]}", 200, f->got, model);
+}
+
+// The both-partition commit path: malformed lists never yield an "ok" (empty) collection.
+static void test_both_partition_commit_path() {
+  const std::string good = pageJson(3);
+  FakeCloud a{{nullptr, "{\"result\":\"success\",\"list\":{}}", "{\"result\":\"success\",\"list\":\"x\"}"}, {}};
+  SyncOutcome o = walkPartitions(fakeFetch, &a);
+  TEST_ASSERT_FALSE(o.ok);
+  TEST_ASSERT_EQUAL(1, o.failedModel);
+  FakeCloud b{{nullptr, good.c_str(), "{\"result\":\"success\",\"list\":7}"}, {}};
+  o = walkPartitions(fakeFetch, &b);
+  TEST_ASSERT_FALSE(o.ok);
+  TEST_ASSERT_EQUAL(2, o.failedModel);
+  TEST_ASSERT_EQUAL(int(CloudErr::Shape), int(o.err));
+  FakeCloud c{{nullptr, good.c_str(), "{\"result\":\"success\"}"}, {}};  // absent = empty partition
+  o = walkPartitions(fakeFetch, &c);
+  TEST_ASSERT_TRUE(o.ok);
+  TEST_ASSERT_EQUAL(3, c.got.size());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_filter_drops_pods_and_maps_rows);
@@ -170,5 +209,7 @@ int main() {
   RUN_TEST(test_login_parse_and_token_verbatim);
   RUN_TEST(test_login_json_fixed_buffer_and_escaping);
   RUN_TEST(test_share_id_parsing);
+  RUN_TEST(test_malformed_list_is_error_not_empty);
+  RUN_TEST(test_both_partition_commit_path);
   return UNITY_END();
 }

@@ -21,6 +21,12 @@
 namespace xb {
 
 constexpr size_t kMaxPours = 12;
+
+// Identity ranges, disjoint by source, so an id alone names one recipe (review #7):
+// cloud tableIds 1..kCloudIdMax, local (share/manual) kLocalIdBase..<kSampleIdBase, samples above.
+constexpr uint32_t kCloudIdMax = 0x7FFFFFFFu;
+constexpr uint32_t kLocalIdBase = 0x80000001u;
+constexpr uint32_t kSampleIdBase = 0xFFFF0000u;
 constexpr size_t kNameBytes = 48;
 constexpr size_t kShareIdBytes = 64;
 
@@ -121,6 +127,7 @@ struct RecipeInput {
   size_t pourCount = 0;         // number of pour rows parsed (may exceed kMaxPours)
   PourInput pours[kMaxPours];
   bool anyNonFinite = false;    // set by parsers that met NaN/Inf/non-numeric fields
+  bool invalidField = false;    // set by parsers that met an unrecognised enum value (-> Unreadable)
 };
 
 struct ValidateOptions {
@@ -132,6 +139,10 @@ struct ValidateOptions {
 // Fills `out` (always, so unsendable recipes can be listed with their reason) and returns
 // true if sendable. The first failing rule (PLAN.md §4.4 order) is stored in out.unsendable.
 bool buildRecipe(const RecipeInput& in, Recipe& out, const ValidateOptions& opt = ValidateOptions());
+
+// Fingerprint of what a SEND of this recipe would write (id + load frames + reason). The UI
+// passes it with LoadRecipe so the machine only sends the version shown on Detail.
+uint32_t recipeFingerprint(const Recipe& r);
 
 // Rebuilds the wide input of a (sendable) recipe, e.g. to re-validate a cached copy.
 void inputFromRecipe(const Recipe& r, RecipeInput& in);

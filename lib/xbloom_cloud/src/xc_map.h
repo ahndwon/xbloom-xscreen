@@ -67,6 +67,17 @@ class PartitionWalk {
   bool finished_ = false;
 };
 
+// Both-partition sync walk (PLAN.md §5.3): models 1 then 2, page by page. ok only if both
+// partitions completed; the caller commits the collection only then.
+using PageFetch = PageResult (*)(void* ctx, int adaptedModel, int page);
+struct SyncOutcome {
+  bool ok = false;
+  CloudErr err = CloudErr::None;
+  int failedModel = 0;
+  int unreadable = 0;
+};
+SyncOutcome walkPartitions(PageFetch fetch, void* ctx);
+
 // Manual recipe schema (portal upload, built-in samples, tools/yaml2recipe.py):
 // {"name":"…","dose_g":16,"grind":62 (0 = grinder off),"rpm":100,"cup":"omni|xpod|other",
 //  "pours":[{"ml":45,"temp_c":93,"pattern":"spiral|ring|center","agitate":"none|before|after|both",
@@ -74,11 +85,21 @@ class PartitionWalk {
 bool parseManualRecipe(JsonVariantConst v, uint32_t id, xb::Source src, xb::Recipe& out,
                        const xb::ValidateOptions& opt = xb::ValidateOptions());
 
-// Cache: {v, member, synced_at, complete, items:[…]} in our own compact schema.
-std::string encodeCache(uint32_t member, uint32_t syncedAt, const std::vector<xb::Recipe>& items);
+// Cache: {v, member, synced_at, items:[…], complete} in our own compact schema.
+// Streaming encoder: one record at a time through `write`; false on any write or encode failure
+// (a per-record overflow is reported, never serialised as partial JSON).
+using CacheWriteFn = bool (*)(void* ctx, const char* data, size_t n);
+bool encodeCacheStream(uint32_t member, uint32_t syncedAt, const xb::Recipe* items, size_t n, CacheWriteFn write,
+                       void* ctx);
+bool encodeCache(uint32_t member, uint32_t syncedAt, const std::vector<xb::Recipe>& items, std::string& out);
+std::string encodeCache(uint32_t member, uint32_t syncedAt, const std::vector<xb::Recipe>& items);  // "" on failure
 // Returns false (and leaves `items` empty) if the cache is unreadable, incomplete or bound to
-// another member — the caller then deletes it.
+// another member — the caller then deletes it. Malformed records are rejected whole (counted).
 bool decodeCache(const char* json, size_t n, uint32_t expectMember, std::vector<xb::Recipe>& items,
-                 uint32_t* syncedAt = nullptr, const xb::ValidateOptions& opt = xb::ValidateOptions());
+                 uint32_t* syncedAt = nullptr, const xb::ValidateOptions& opt = xb::ValidateOptions(),
+                 size_t* rejected = nullptr);
+
+// Keeps the first recipe of each id, drops later duplicates; returns how many were dropped.
+size_t dedupeIds(std::vector<xb::Recipe>& items);
 
 }  // namespace xc

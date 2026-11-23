@@ -155,6 +155,87 @@ static void test_manual_schema_and_cache_roundtrip() {
   TEST_ASSERT_FALSE(decodeCache("{garbage", 8, 777, back));
 }
 
+static std::string cacheWith(const char* item) {
+  return std::string("{\"v\":1,\"member\":5,\"synced_at\":1,\"items\":[") + item + "],\"complete\":true}";
+}
+static size_t decodeN(const std::string& c, std::vector<Recipe>& out, size_t* rej) {
+  TEST_ASSERT_TRUE(decodeCache(c.data(), c.size(), 5, out, nullptr, ValidateOptions(), rej));
+  return out.size();
+}
+#define ITEM(pours, extra) "{\"i\":7,\"n\":\"X\",\"o\":0,\"m\":1,\"c\":2,\"a\":0,\"d\":16,\"g\":62,\"r\":100," extra "\"u\":0,\"p\":[" pours "]}"
+#define P1 "[35,90,2,0,40,30]"
+#define P2 "[115,90,2,0,5,30]"
+
+// A malformed trailing pour rejects the whole record, never a sendable prefix (review #10).
+static void test_cache_rejects_truncated_or_malformed_records() {
+  std::vector<Recipe> out;
+  size_t rej = 0;
+  TEST_ASSERT_EQUAL(1, decodeN(cacheWith(ITEM(P1 "," P2, "")), out, &rej));
+  TEST_ASSERT_TRUE(recipeSendable(out[0]));
+  TEST_ASSERT_EQUAL(2, out[0].pourCount);
+  TEST_ASSERT_EQUAL(0, decodeN(cacheWith(ITEM(P1 ",[115,90,2,0,5]", "")), out, &rej));  // short tuple
+  TEST_ASSERT_EQUAL(1, rej);
+  TEST_ASSERT_EQUAL(0, decodeN(cacheWith(ITEM(P1 ",[115,90,2,0,5,30,1]", "")), out, &rej));  // long tuple
+  TEST_ASSERT_EQUAL(0, decodeN(cacheWith(ITEM(P1 ",\"x\"", "")), out, &rej));
+  TEST_ASSERT_EQUAL(0, decodeN(cacheWith(ITEM(P1 ",[115.5,90,2,0,5,30]", "")), out, &rej));  // fractional
+  TEST_ASSERT_EQUAL(0, decodeN(cacheWith(ITEM(P1 ",[-1,90,2,0,5,30]", "")), out, &rej));
+  std::string thirteen;
+  for (int i = 0; i < 13; ++i) thirteen += std::string(i ? "," : "") + "[10,90,2,0,0,30]";
+  std::string it = std::string("{\"i\":7,\"n\":\"X\",\"o\":0,\"m\":1,\"c\":2,\"a\":0,\"d\":16,\"g\":62,\"r\":100,\"u\":0,\"p\":[") + thirteen + "]}";
+  TEST_ASSERT_EQUAL(0, decodeN(cacheWith(it.c_str()), out, &rej));
+  // Wide scalars: grind 257 is not narrowed to 1; it stays invalid (view-only).
+  std::string g = cacheWith("{\"i\":7,\"n\":\"X\",\"o\":0,\"m\":1,\"c\":2,\"a\":0,\"d\":16,\"g\":257,\"r\":100,\"u\":0,\"p\":[" P1 "]}");
+  TEST_ASSERT_EQUAL(0, decodeN(g, out, &rej));  // out of the stored byte range: rejected
+  g = cacheWith("{\"i\":7,\"n\":\"X\",\"o\":0,\"m\":1,\"c\":2,\"a\":0,\"d\":16,\"g\":81,\"r\":100,\"u\":0,\"p\":[" P1 "]}");
+  TEST_ASSERT_EQUAL(1, decodeN(g, out, &rej));
+  TEST_ASSERT_EQUAL(int(Unsendable::Grinder), int(out[0].unsendable));
+  // a stored reason is never upgraded to sendable
+  g = cacheWith("{\"i\":7,\"n\":\"X\",\"o\":0,\"m\":1,\"c\":2,\"a\":0,\"d\":16,\"g\":62,\"r\":100,\"u\":13,\"p\":[" P1 "]}");
+  TEST_ASSERT_EQUAL(1, decodeN(g, out, &rej));
+  TEST_ASSERT_FALSE(recipeSendable(out[0]));
+  // a cut-off file is not "complete"
+  std::string full = encodeCache(5, 1, {mapStr(J_ROW_OK)});
+  TEST_ASSERT_FALSE(full.empty());
+  TEST_ASSERT_FALSE(decodeCache(full.data(), full.size() - 20, 5, out));
+}
+
+// Identity and enumerations are validated wide (review #7, #11).
+static void test_ids_and_enums_not_narrowed() {
+  MapIssues iss;
+  bool ok;
+  mapStr(R"({"theName":"A","dose":15,"cupType":2,"pourList":[{"volume":100,"temperature":92,"pattern":2}]})", &iss, &ok);
+  TEST_ASSERT_TRUE(iss.unreadable);  // no tableId
+  mapStr(R"({"tableId":7.5,"theName":"A","dose":15,"cupType":2,"pourList":[{"volume":100,"temperature":92,"pattern":2}]})", &iss, &ok);
+  TEST_ASSERT_TRUE(iss.unreadable);
+  mapStr(R"({"tableId":2147483648,"theName":"A","dose":15,"cupType":2,"pourList":[{"volume":100,"temperature":92,"pattern":2}]})", &iss, &ok);
+  TEST_ASSERT_TRUE(iss.unreadable);  // would collide with the local id range
+  Recipe r = mapStr(R"({"tableId":9,"theName":"A","dose":15,"cupType":2.5,"pourList":[{"volume":100,"temperature":92,"pattern":2}]})", &iss);
+  TEST_ASSERT_FALSE(iss.unreadable);
+  TEST_ASSERT_EQUAL(int(Unsendable::VesselUnqualified), int(r.unsendable));
+  r = mapStr(R"({"tableId":9,"theName":"A","dose":15,"cupType":2,"adaptedModel":1.5,"pourList":[{"volume":100,"temperature":92,"pattern":2}]})");
+  TEST_ASSERT_EQUAL(int(Unsendable::Unreadable), int(r.unsendable));
+  r = mapStr(R"({"tableId":9,"theName":"A","dose":15,"cupType":2,"pourList":[{"volume":100,"temperature":92,"pattern":2,"isEnableVibrationAfter":3}]})");
+  TEST_ASSERT_EQUAL(int(Unsendable::Unreadable), int(r.unsendable));
+
+  auto manual = [](const char* j) {
+    JsonDocument d;
+    deserializeJson(d, j);
+    Recipe m;
+    parseManualRecipe(d.as<JsonVariantConst>(), kLocalIdBase, Source::Manual, m);
+    return m;
+  };
+  TEST_ASSERT_TRUE(recipeSendable(manual(R"({"name":"M","dose_g":16,"grind":62,"rpm":100,"pours":[{"ml":45,"temp_c":93,"pattern":"spiral"}]})")));
+  TEST_ASSERT_EQUAL(int(Unsendable::VesselUnqualified),
+                    int(manual(R"({"name":"M","dose_g":16,"grind":62,"rpm":100,"cup":"omnii","pours":[{"ml":45,"temp_c":93,"pattern":"spiral"}]})").unsendable));
+  TEST_ASSERT_EQUAL(int(Unsendable::Unreadable),
+                    int(manual(R"({"name":"M","dose_g":16,"grind":62,"rpm":100,"pours":[{"ml":45,"temp_c":93,"pattern":"spiral","agitate":"sometimes"}]})").unsendable));
+
+  std::vector<Recipe> v = {mapStr(J_ROW_OK), mapStr(J_ROW_OK), mapStr(J_ROW_BYPASS)};
+  const uint32_t firstId = v[0].id;
+  TEST_ASSERT_EQUAL(v[0].id == v[2].id ? 2 : 1, dedupeIds(v));
+  TEST_ASSERT_EQUAL(firstId, v[0].id);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_row_ok);
@@ -165,5 +246,7 @@ int main() {
   RUN_TEST(test_bypass_tea_original);
   RUN_TEST(test_missing_fields_and_non_numeric);
   RUN_TEST(test_manual_schema_and_cache_roundtrip);
+  RUN_TEST(test_cache_rejects_truncated_or_malformed_records);
+  RUN_TEST(test_ids_and_enums_not_narrowed);
   return UNITY_END();
 }

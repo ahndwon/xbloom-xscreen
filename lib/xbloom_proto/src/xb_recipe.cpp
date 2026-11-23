@@ -62,6 +62,10 @@ bool isInt(double v) { return fin(v) && std::fabs(v - std::round(v)) < 1e-9; }
 // "Integer after rounding" (PLAN.md §4.4): values such as 18.00 arrive as decimals.
 long rnd(double v) { return std::lround(v); }
 
+// Physical-range check on the wide value, before any rounding (temperature, flow, pause).
+constexpr double kEps = 1e-9;
+bool inRange(double v, double lo, double hi) { return fin(v) && v >= lo - kEps && v <= hi + kEps; }
+
 }  // namespace
 
 bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
@@ -88,6 +92,7 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
   if (in.anyNonFinite || !fin(in.dose) || !fin(in.grind) || (in.rpmPresent && !fin(in.rpm)) ||
       (in.bypassFlag && (!fin(in.bypassMl) || !fin(in.bypassTemp))))
     fail(Unsendable::NotFinite);
+  if (in.invalidField) fail(Unsendable::Unreadable);
   const size_t nParsed = in.pourCount;
   for (size_t i = 0; i < nParsed && i < kMaxPours; ++i) {
     const PourInput& p = in.pours[i];
@@ -114,20 +119,20 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
       r.bpRemapped = true;
       r.bpPourMask = uint16_t(r.bpPourMask | (1u << i));
     } else if (fin(p.tempC)) {
+      if (!inRange(p.tempC, 40, 95)) fail(Unsendable::PourTemp);  // wide value first
       const long t = rnd(p.tempC);
-      if (t < 40 || t > 95) fail(Unsendable::PourTemp);
       o.tempC = uint8_t(t < 0 ? 0 : (t > 255 ? 255 : t));
     }
     // 5. flow 3.0..3.5, converted to tenths once
     if (fin(p.flow)) {
+      if (!inRange(p.flow, 3.0, 3.5)) fail(Unsendable::Flow);  // 3.54 is out, not 3.5
       const long f10 = std::lround(p.flow * 10.0);
-      if (f10 < 30 || f10 > 35) fail(Unsendable::Flow);
       o.flow10 = uint8_t(f10 < 0 ? 0 : (f10 > 255 ? 255 : f10));
     }
     // 6. pause 0..255 s
     if (fin(p.pauseS)) {
+      if (!inRange(p.pauseS, 0, 255)) fail(Unsendable::Pause);  // -0.4 is out, not 0
       const long ps = rnd(p.pauseS);
-      if (ps < 0 || ps > 255) fail(Unsendable::Pause);
       o.pauseS = uint8_t(ps < 0 ? 0 : (ps > 255 ? 255 : ps));
     }
     // 7. pattern 0/1/2 after mapping
@@ -202,10 +207,26 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
   }
   if (r.cupType == 4) fail(Unsendable::Tea);
   if (r.model == 2) fail(Unsendable::OriginalModel);
+  if (in.model != 1 && in.model != 2) fail(Unsendable::Unreadable);  // unknown machine model: view only
   if (r.cupType != 4 && !(opt.qualifiedCupMask & (1u << r.cupType)))
     fail(Unsendable::VesselUnqualified);
 
   return r.unsendable == Unsendable::None;
+}
+
+uint32_t recipeFingerprint(const Recipe& r) {
+  uint32_t h = 2166136261u;  // FNV-1a
+  auto mix = [&](const uint8_t* p, size_t n) {
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 16777619u;
+  };
+  const uint8_t idb[5] = {uint8_t(r.id), uint8_t(r.id >> 8), uint8_t(r.id >> 16), uint8_t(r.id >> 24),
+                          uint8_t(r.unsendable)};
+  mix(idb, sizeof idb);
+  LoadFrames f;
+  if (buildLoadFrames(r, f) == BlobErr::Ok)
+    for (const auto& fr : f.frames) mix(fr.bytes, fr.len);
+  mix(reinterpret_cast<const uint8_t*>(r.name), std::strlen(r.name));
+  return h ? h : 1;
 }
 
 void inputFromRecipe(const Recipe& r, RecipeInput& in) {

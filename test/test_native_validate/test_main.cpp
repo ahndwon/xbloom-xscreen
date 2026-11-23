@@ -141,6 +141,40 @@ static void test_utf8_truncation() {
   TEST_ASSERT_EQUAL_STRING("ab\xEC\xBB\xA4", buf);
 }
 
+// Physical ranges are checked on the wide value before rounding (review #26).
+static void test_validation_before_rounding() {
+  struct C { double v; bool ok; };
+  auto pour = [](int field, double v) {
+    RecipeInput in = baseInput();
+    if (field == 0) in.pours[0].tempC = v;
+    if (field == 1) in.pours[0].flow = v;
+    if (field == 2) in.pours[0].pauseS = v;
+    return why(in);
+  };
+  for (C c : {C{40, true}, C{95, true}, C{39.6, false}, C{95.4, false}, C{39.99, false}, C{95.01, false}})
+    TEST_ASSERT_EQUAL_MESSAGE(c.ok ? int(Unsendable::None) : int(Unsendable::PourTemp), int(pour(0, c.v)), "temp");
+  for (C c : {C{3.0, true}, C{3.5, true}, C{3.54, false}, C{2.96, false}, C{3.51, false}})
+    TEST_ASSERT_EQUAL_MESSAGE(c.ok ? int(Unsendable::None) : int(Unsendable::Flow), int(pour(1, c.v)), "flow");
+  for (C c : {C{0, true}, C{255, true}, C{-0.4, false}, C{255.4, false}, C{-0.001, false}})
+    TEST_ASSERT_EQUAL_MESSAGE(c.ok ? int(Unsendable::None) : int(Unsendable::Pause), int(pour(2, c.v)), "pause");
+  RecipeInput in = baseInput();
+  in.model = 3;
+  EXPECT_WHY(Unsendable::Unreadable, in);
+  in = baseInput(); in.model = 0; EXPECT_WHY(Unsendable::Unreadable, in);
+  in = baseInput(); in.cupType = 9; EXPECT_WHY(Unsendable::VesselUnqualified, in);
+  in = baseInput(); in.invalidField = true; EXPECT_WHY(Unsendable::Unreadable, in);
+}
+
+static void test_fingerprint_tracks_content() {
+  Recipe a, b;
+  TEST_ASSERT_TRUE(buildRecipe(baseInput(), a));
+  RecipeInput in = baseInput();
+  in.pours[1].ml = 116;
+  TEST_ASSERT_TRUE(buildRecipe(in, b));
+  TEST_ASSERT_EQUAL_HEX32(recipeFingerprint(a), recipeFingerprint(a));
+  TEST_ASSERT_NOT_EQUAL(recipeFingerprint(a), recipeFingerprint(b));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_base_is_sendable);
@@ -156,5 +190,7 @@ int main() {
   RUN_TEST(test_bypass_view_only_by_default);
   RUN_TEST(test_tea_original_vessel);
   RUN_TEST(test_utf8_truncation);
+  RUN_TEST(test_validation_before_rounding);
+  RUN_TEST(test_fingerprint_tracks_content);
   return UNITY_END();
 }
