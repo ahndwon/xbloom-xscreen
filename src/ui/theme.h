@@ -53,7 +53,7 @@ constexpr int scale(int px) { return (px * kSize + kDesignDiameter / 2) / kDesig
 constexpr int kCenter = kSize / 2;
 constexpr int kSafe = kSize * 7071 / 10000;  // floor of diameter / sqrt(2)
 constexpr int kRimOuter = kCenter - scale(4);
-constexpr int kRimWidth = scale(16);
+constexpr int kRimWidth = 4;  // thin edge arcs, rounded ends
 constexpr int kDotRingRadius = kCenter - scale(14);
 constexpr int kMinTouch = 64;
 

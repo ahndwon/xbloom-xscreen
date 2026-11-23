@@ -75,6 +75,17 @@ lv_obj_t* micro(lv_obj_t* p, const char* txt, lv_color_t c) {
   return l;
 }
 
+// A centred one-line label inside a pill / chip: pads from the font chain so a Pretendard glyph
+// (taller than Doto) stays inside the label's own box.
+static lv_obj_t* innerLabel(lv_obj_t* p, const char* txt, lv_color_t c) {
+  lv_obj_t* l = micro(p, txt, c);
+  const CardText m = cardTextMetrics(theme::dotoLabel());
+  lv_obj_set_style_pad_top(l, m.padTop, 0);
+  lv_obj_set_style_pad_bottom(l, m.padBottom, 0);
+  lv_obj_center(l);
+  return l;
+}
+
 static lv_obj_t* pillBase(lv_obj_t* p, int w, int h, lv_event_cb_t cb, void* ud) {
   lv_obj_t* b = lv_btn_create(p);
   lv_obj_set_size(b, LV_MAX(w, theme::kMinTouch), LV_MAX(h, theme::kMinTouch));
@@ -96,9 +107,8 @@ lv_obj_t* pill(lv_obj_t* p, const char* txt, lv_color_t fill, lv_color_t ink, in
   lv_obj_set_style_bg_color(b, fill, 0);
   lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
   lv_obj_set_style_bg_color(b, theme::control(), LV_STATE_DISABLED);
-  lv_obj_t* l = micro(b, txt, ink);
+  lv_obj_t* l = innerLabel(b, txt, ink);
   lv_obj_set_style_text_color(l, theme::muted(), LV_STATE_DISABLED);
-  lv_obj_center(l);
   return b;
 }
 
@@ -107,8 +117,7 @@ lv_obj_t* outlinePill(lv_obj_t* p, const char* txt, lv_color_t c, int w, int h, 
   lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_color(b, c, 0);
   lv_obj_set_style_border_width(b, 2, 0);
-  lv_obj_t* l = micro(b, txt, c);
-  lv_obj_center(l);
+  innerLabel(b, txt, c);
   return b;
 }
 
@@ -168,8 +177,7 @@ lv_obj_t* chip(lv_obj_t* p, const char* txt, lv_color_t c) {
   lv_obj_set_style_radius(b, 8, 0);
   lv_obj_set_style_pad_hor(b, 10, 0);
   lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_t* l = micro(b, txt, c);
-  lv_obj_center(l);
+  innerLabel(b, txt, c);
   return b;
 }
 
@@ -178,8 +186,12 @@ Figure figure(lv_obj_t* p, const char* lbl, const char* value, lv_color_t valueC
   fg.box = box(p, w, LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(fg.box, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(fg.box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  micro(fg.box, lbl, theme::dim());
-  fg.value = label(fg.box, value, f, valueColor);
+  lv_obj_clear_flag(fg.box, LV_OBJ_FLAG_CLICKABLE);
+  // fixed-height rows sized from the font chains (Hangul labels sit taller than Doto)
+  lv_obj_t* l = fitLabel(fg.box, lbl, theme::dotoLabel(), theme::dim(), w, 1, 2);
+  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+  fg.value = fitLabel(fg.box, value, f, valueColor, w, 1, 0);
+  lv_obj_set_style_text_align(fg.value, LV_TEXT_ALIGN_CENTER, 0);
   return fg;
 }
 
@@ -380,7 +392,7 @@ void arcDraw(lv_draw_ctx_t* ctx, int cx, int cy, float a0, float a1, lv_color_t 
   d.color = c;
   d.width = theme::kRimWidth;
   d.opa = opa;
-  d.rounded = 0;
+  d.rounded = 1;  // round ends on every segment / fill / tick
   lv_point_t ctr = {lv_coord_t(cx), lv_coord_t(cy)};
   int s = int(lroundf(a0)) % 360, e = int(lroundf(a1)) % 360;
   lv_draw_arc(ctx, &d, &ctr, theme::kRimOuter, uint16_t(s), uint16_t(e));
@@ -454,6 +466,105 @@ void rimSet(lv_obj_t* o, const RimSeg* segs, int n, float fill, int highlight, f
   nd.tickColor = tickColor;
   if (memcmp(&nd, d, sizeof nd) == 0) return;
   memcpy(d, &nd, sizeof nd);
+  lv_obj_invalidate(o);
+}
+
+// ---------------------------------------------------------------- edge scroll arc
+// A short arc hugging the round panel's right edge: a 36 deg low-contrast track (centred on 3
+// o'clock) and a brighter thumb arc whose angle follows the scroll position, both 3 px wide with
+// rounded ends. The object is only the arc's bounding box (~32x148 px), so a scroll step redraws
+// just that box, and only when the quantized thumb position changes.
+namespace {
+constexpr int kArcR = 224;        // inside the 4 px rim (232..236) with a gap
+constexpr int kArcHalfDeg = 18;   // track: -18..+18 deg
+constexpr int kArcW = 3;
+struct ScrollArcData {
+  lv_obj_t* target;
+  int16_t a0, a1;  // thumb angles (deg, -18..18); a0 > a1 = hidden
+};
+int arcBoxX() { return theme::kCenter + int(kArcR * cosf(kArcHalfDeg * 3.14159265f / 180)) - kArcW - 2; }
+int arcBoxHalfH() { return int(kArcR * sinf(kArcHalfDeg * 3.14159265f / 180)) + kArcW + 2; }
+
+void scrollArcDraw(lv_event_t* e) {
+  lv_obj_t* o = lv_event_get_target(e);
+  auto* d = static_cast<ScrollArcData*>(lv_event_get_user_data(e));
+  if (d->a0 > d->a1) return;
+  lv_draw_ctx_t* ctx = lv_event_get_draw_ctx(e);
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  // centre of the panel in this box's coordinates
+  lv_point_t c = {lv_coord_t(a.x1 - arcBoxX() + theme::kCenter), lv_coord_t(a.y1 + arcBoxHalfH())};
+  lv_draw_arc_dsc_t ds;
+  lv_draw_arc_dsc_init(&ds);
+  ds.width = kArcW;
+  ds.rounded = 1;
+  ds.color = theme::line();
+  lv_draw_arc(ctx, &ds, &c, kArcR, uint16_t(360 - kArcHalfDeg), uint16_t(kArcHalfDeg));
+  ds.color = theme::dim();
+  lv_draw_arc(ctx, &ds, &c, kArcR, uint16_t((360 + d->a0) % 360), uint16_t((360 + d->a1) % 360));
+}
+
+void scrollArcTrack(lv_event_t* e) {
+  lv_obj_t* arc = static_cast<lv_obj_t*>(lv_event_get_user_data(e));
+  if (lv_event_get_code(e) != LV_EVENT_DELETE) {
+    scrollArcRefresh(arc);
+    return;
+  }
+  // target goes first: forget it (the arc may outlive it by a few deletions on the same screen)
+  auto* d = static_cast<ScrollArcData*>(lv_obj_get_event_user_data(arc, scrollArcDraw));
+  if (d) d->target = nullptr;
+}
+
+// arc goes first: unhook the target's callbacks that point at it, then free the data
+void scrollArcDelete(lv_event_t* e) {
+  auto* d = static_cast<ScrollArcData*>(lv_event_get_user_data(e));
+  if (d->target)
+    while (lv_obj_remove_event_cb_with_user_data(d->target, scrollArcTrack, lv_event_get_target(e))) {
+    }
+  lv_mem_free(d);
+}
+}  // namespace
+
+lv_obj_t* scrollArc(lv_obj_t* scr, lv_obj_t* target) {
+  lv_obj_t* o = box(scr, theme::kSize - arcBoxX(), 2 * arcBoxHalfH());
+  lv_obj_set_pos(o, arcBoxX(), theme::kCenter - arcBoxHalfH());
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SNAPPABLE);
+  lv_obj_add_flag(o, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+  auto* d = static_cast<ScrollArcData*>(lv_mem_alloc(sizeof(ScrollArcData)));
+  d->target = target;
+  d->a0 = 1;
+  d->a1 = 0;  // hidden until measured
+  lv_obj_add_event_cb(o, scrollArcDraw, LV_EVENT_DRAW_MAIN, d);
+  lv_obj_add_event_cb(o, scrollArcDelete, LV_EVENT_DELETE, d);
+  lv_obj_set_scrollbar_mode(target, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_add_event_cb(target, scrollArcTrack, LV_EVENT_SCROLL, o);
+  lv_obj_add_event_cb(target, scrollArcTrack, LV_EVENT_SIZE_CHANGED, o);
+  lv_obj_add_event_cb(target, scrollArcTrack, LV_EVENT_SCROLL_END, o);
+  lv_obj_add_event_cb(target, scrollArcTrack, LV_EVENT_DELETE, o);
+  scrollArcRefresh(o);
+  return o;
+}
+
+void scrollArcRefresh(lv_obj_t* o) {
+  if (!o) return;
+  auto* d = static_cast<ScrollArcData*>(lv_obj_get_event_user_data(o, scrollArcDraw));
+  if (!d || !d->target) return;
+  const int top = LV_MAX(0, int(lv_obj_get_scroll_top(d->target)));
+  const int bottom = LV_MAX(0, int(lv_obj_get_scroll_bottom(d->target)));
+  const int h = lv_obj_get_height(d->target);
+  int16_t a0 = 1, a1 = 0;  // hidden: nothing to scroll
+  if (top + bottom > 0 && h > 0) {
+    const int span = 2 * kArcHalfDeg;
+    int len = span * h / (h + top + bottom);
+    len = LV_MAX(8, LV_MIN(span - 4, len));
+    // screen y grows downwards and arc angles clockwise: the top of the content = upper end (-18)
+    const int pos = (span - len) * top / (top + bottom);
+    a0 = int16_t(-kArcHalfDeg + pos);
+    a1 = int16_t(a0 + len);
+  }
+  if (a0 == d->a0 && a1 == d->a1) return;
+  d->a0 = a0;
+  d->a1 = a1;
   lv_obj_invalidate(o);
 }
 

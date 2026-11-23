@@ -6,6 +6,7 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -84,12 +85,15 @@ State g;
 void recipesBuild(lv_obj_t*);
 void recipesUpdate();
 void categoriesBuild(lv_obj_t*);
+void detailBuild(lv_obj_t*);
+void detailUpdate();
 static std::vector<Scr> g_nav;
 static lv_obj_t* g_screen = nullptr;
 static void show(Scr s) {
   lv_obj_t* scr = screenBase();  // black, like the device
   if (s == Scr::Recipes) recipesBuild(scr);
   else if (s == Scr::Categories) categoriesBuild(scr);
+  else if (s == Scr::Detail) detailBuild(scr);
   lv_scr_load(scr);
   if (g_screen) lv_obj_del(g_screen);
   g_screen = scr;
@@ -107,7 +111,10 @@ void fmtRatio(char* out, size_t n, uint32_t ml, uint8_t dose) { snprintf(out, n,
 lv_color_t recipeAccent(const xb::Recipe&) { return theme::accentSoft(); }
 const char* cupName(uint8_t c) { return c == 1 ? "XPOD" : c == 2 ? "OMNI" : c == 3 ? "OTHER" : c == 4 ? "TEA" : "?"; }
 const char* stateWord() { return "READY"; }
-void fmtTime(char* out, size_t n, uint32_t, bool) { snprintf(out, n, "-"); }
+void fmtTime(char* out, size_t n, uint32_t ms, bool valid) {  // as ui_task.cpp: real widths on the detail
+  if (!valid) snprintf(out, n, "\xE2\x80\x93:\xE2\x80\x93\xE2\x80\x93");
+  else snprintf(out, n, "%lu:%02lu", (unsigned long)(ms / 60000), (unsigned long)(ms / 1000 % 60));
+}
 }  // namespace ui
 
 // ---------------------------------------------------------------- harness
@@ -388,6 +395,220 @@ static void test_long_titles_are_not_truncated() {
   }
 }
 
+// ---------------------------------------------------------------- recipe detail
+// Every glyph's ink rectangle (placed like lv_draw_sw_letter: primary-font baseline, text_align,
+// letter spacing) for one label; returns false for an empty / hidden label.
+template <class F>
+static void forEachGlyph(lv_obj_t* l, F cb) {
+  const lv_font_t* f = lv_obj_get_style_text_font(l, LV_PART_MAIN);
+  const lv_coord_t ls = lv_obj_get_style_text_letter_space(l, LV_PART_MAIN);
+  const lv_coord_t sp = lv_obj_get_style_text_line_space(l, LV_PART_MAIN);
+  const lv_text_align_t al = lv_obj_get_style_text_align(l, LV_PART_MAIN);
+  lv_area_t content;
+  lv_obj_get_content_coords(l, &content);
+  const int w = lv_area_get_width(&content);
+  const char* txt = lv_label_get_text(l);
+  int lineTop = content.y1;
+  while (*txt && lineTop + f->line_height - 1 <= content.y2) {
+    const uint32_t len = _lv_txt_get_next_line(txt, f, ls, w, nullptr, LV_TEXT_FLAG_NONE);
+    if (!len) break;
+    const int lw = lv_txt_get_width(txt, len, f, ls, LV_TEXT_FLAG_NONE);
+    int x = content.x1 + (al == LV_TEXT_ALIGN_CENTER ? (w - lw) / 2 : al == LV_TEXT_ALIGN_RIGHT ? w - lw : 0);
+    uint32_t i = 0;
+    while (i < len) {
+      const uint32_t cp = _lv_txt_encoded_next(txt, &i);
+      const uint32_t next = i < len ? _lv_txt_encoded_next(txt, nullptr) : 0;
+      (void)next;
+      lv_font_glyph_dsc_t g;
+      if (cp < 0x20 || !lv_font_get_glyph_dsc(f, &g, cp, 0)) continue;
+      if (g.box_h && g.box_w) {
+        lv_area_t ink;
+        ink.x1 = lv_coord_t(x + g.ofs_x);
+        ink.x2 = lv_coord_t(ink.x1 + g.box_w - 1);
+        ink.y1 = lv_coord_t(lineTop + (f->line_height - f->base_line) - g.box_h - g.ofs_y);
+        ink.y2 = lv_coord_t(ink.y1 + g.box_h - 1);
+        cb(cp, ink);
+      }
+      x += g.adv_w + ls;
+    }
+    txt += len;
+    lineTop += f->line_height + sp;
+  }
+}
+
+static bool insideCircle(const lv_area_t& a, int r) {
+  for (int x : {int(a.x1), int(a.x2 + 1)})
+    for (int y : {int(a.y1), int(a.y2 + 1)}) {
+      const int dx = x - 240, dy = y - 240;
+      if (dx * dx + dy * dy > r * r) return false;
+    }
+  return true;
+}
+// farthest point of a rounded rectangle (radius rc) from the panel centre
+static double maxDist(const lv_area_t& a, int rc) {
+  rc = LV_MIN(rc, LV_MIN(lv_area_get_width(&a), lv_area_get_height(&a)) / 2);
+  double m = 0;
+  for (int x : {int(a.x1) + rc, int(a.x2 + 1) - rc})
+    for (int y : {int(a.y1) + rc, int(a.y2 + 1) - rc}) m = LV_MAX(m, std::hypot(x - 240.0, y - 240.0) + rc);
+  return m;
+}
+
+static void collectByClass(lv_obj_t* o, const lv_obj_class_t* c, std::vector<lv_obj_t*>& out) {
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return;
+  if (lv_obj_check_type(o, c)) out.push_back(o);
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i) collectByClass(lv_obj_get_child(o, i), c, out);
+}
+
+static constexpr int kSafeR = 220;
+
+// Labels never overlap and their ink stays inside their own box; everything whose box is inside
+// [yTop, yBottom] on screen must be inside the 220 px circle (glyph ink, buttons, chips).
+static void checkView(lv_obj_t* root, int yTop, int yBottom, const char* what) {
+  std::vector<lv_obj_t*> labels, btns;
+  collectByClass(root, &lv_label_class, labels);
+  collectByClass(root, &lv_btn_class, btns);
+  char msg[256];
+  for (size_t i = 0; i < labels.size(); ++i) {
+    lv_area_t a;
+    lv_obj_get_coords(labels[i], &a);
+    const bool inView = a.y1 >= yTop && a.y2 <= yBottom;
+    {  // a non-empty label shows at least one full line (a too-short box hides the text entirely)
+      lv_area_t c;
+      lv_obj_get_content_coords(labels[i], &c);
+      const lv_font_t* f = lv_obj_get_style_text_font(labels[i], LV_PART_MAIN);
+      std::snprintf(msg, sizeof msg, "%s: \"%s\" content %d px < one %d px line", what, lv_label_get_text(labels[i]),
+                    int(lv_area_get_height(&c)), int(f->line_height));
+      TEST_ASSERT_TRUE_MESSAGE(!*lv_label_get_text(labels[i]) || lv_area_get_height(&c) >= f->line_height, msg);
+    }
+    forEachGlyph(labels[i], [&](uint32_t cp, const lv_area_t& ink) {
+      std::snprintf(msg, sizeof msg, "%s: \"%s\" U+%04X ink %d,%d..%d,%d outside its label %d,%d..%d,%d", what,
+                    lv_label_get_text(labels[i]), unsigned(cp), int(ink.x1), int(ink.y1), int(ink.x2), int(ink.y2),
+                    int(a.x1), int(a.y1), int(a.x2), int(a.y2));
+      TEST_ASSERT_TRUE_MESSAGE(ink.y1 >= a.y1 && ink.y2 <= a.y2, msg);
+      if (inView) {
+        std::snprintf(msg, sizeof msg, "%s: \"%s\" U+%04X ink %d,%d..%d,%d outside the %d px circle", what,
+                      lv_label_get_text(labels[i]), unsigned(cp), int(ink.x1), int(ink.y1), int(ink.x2), int(ink.y2),
+                      kSafeR);
+        TEST_ASSERT_TRUE_MESSAGE(insideCircle(ink, kSafeR), msg);
+      }
+    });
+    for (size_t j = i + 1; j < labels.size(); ++j) {
+      lv_area_t b, x;
+      lv_obj_get_coords(labels[j], &b);
+      std::snprintf(msg, sizeof msg, "%s: \"%s\" (%d,%d..%d,%d) overlaps \"%s\" (%d,%d..%d,%d)", what,
+                    lv_label_get_text(labels[i]), int(a.x1), int(a.y1), int(a.x2), int(a.y2),
+                    lv_label_get_text(labels[j]), int(b.x1), int(b.y1), int(b.x2), int(b.y2));
+      TEST_ASSERT_FALSE_MESSAGE(_lv_area_intersect(&x, &a, &b), msg);
+    }
+  }
+  for (lv_obj_t* b : btns) {
+    lv_area_t a;
+    lv_obj_get_coords(b, &a);
+    if (!(a.y1 >= yTop && a.y2 <= yBottom)) continue;
+    const double d = maxDist(a, lv_obj_get_style_radius(b, LV_PART_MAIN));
+    std::snprintf(msg, sizeof msg, "%s: button %d,%d..%d,%d reaches r=%.1f", what, int(a.x1), int(a.y1), int(a.x2),
+                  int(a.y2), d);
+    TEST_ASSERT_TRUE_MESSAGE(d <= kSafeR, msg);
+  }
+}
+
+static std::vector<std::string> syncedNames() {
+  std::vector<std::string> v;
+  for (const char* pre : {"", "../", "../../", "../../../"}) {
+    FILE* f = std::fopen((std::string(pre) + "test/fixtures/synced_names.txt").c_str(), "rb");
+    if (!f) continue;
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+      std::string s(line);
+      while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+      if (!s.empty() && s[0] != '#') v.push_back(s);
+    }
+    std::fclose(f);
+    break;
+  }
+  return v;
+}
+
+// Detail screen for every synced name, cycling grinder / bypass / remap chips, EN and KO:
+// the first view (title .. buttons) inside 220 px, no label overlap, every pour row readable
+// inside the circle when scrolled to the middle.
+static void test_detail_layout_for_every_synced_recipe() {
+  const std::vector<std::string> names = syncedNames();
+  TEST_ASSERT_TRUE(names.size() >= 13);
+  for (i18n::Lang lang : {i18n::Lang::En, i18n::Lang::Ko}) {
+    g_lang = lang;
+    for (size_t k = 0; k < names.size(); ++k) {
+      xb::Recipe r = recipe(uint32_t(100 + k), names[k].c_str(), uint8_t(k % 5));
+      r.grinderOn = k % 2 == 0;
+      r.grind = 55;
+      r.rpm = 120;
+      r.pourCount = uint8_t(2 + k % 5);
+      for (int i = 0; i < r.pourCount; ++i) {
+        r.pours[i].ml = uint16_t(30 + 10 * i);
+        r.pours[i].tempC = 93;
+        r.pours[i].pauseS = 30;
+        r.pours[i].flow10 = 35;
+        r.pours[i].vib = i % 2;
+      }
+      r.bypassMl = k % 3 == 0 ? 40 : 0;
+      r.bpRemapped = k % 4 == 1;
+      r.rpmDefaulted = k % 4 == 2;
+      if (k % 6 == 5) r.unsendable = xb::Unsendable::VesselUnqualified;
+      ui::g.recipe = r;
+      ui::g.haveRecipe = true;
+      ui::go(ui::Scr::Detail);
+      ui::detailUpdate();
+      lv_refr_now(nullptr);
+      char what[96];
+      std::snprintf(what, sizeof what, "%s detail \"%s\"", lang == i18n::Lang::Ko ? "KO" : "EN", names[k].c_str());
+      // first view: everything above the POURS header
+      lv_obj_t* col = nullptr;
+      for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i)
+        if (lv_obj_has_flag(lv_obj_get_child(ui::g_screen, i), LV_OBJ_FLAG_SCROLLABLE) &&
+            lv_obj_get_child_cnt(lv_obj_get_child(ui::g_screen, i)) > 4)
+          col = lv_obj_get_child(ui::g_screen, i);
+      TEST_ASSERT_NOT_NULL_MESSAGE(col, what);
+      TEST_ASSERT_EQUAL_MESSAGE(LV_SCROLLBAR_MODE_OFF, lv_obj_get_scrollbar_mode(col), what);
+      int poursY = 480;
+      for (uint32_t i = 0; i < lv_obj_get_child_cnt(col); ++i) {
+        lv_obj_t* c = lv_obj_get_child(col, i);
+        if (lv_obj_check_type(c, &lv_label_class) && labelShows(c, i18n::tr("POURS"))) {
+          lv_area_t a;
+          lv_obj_get_coords(c, &a);
+          poursY = a.y1;
+        }
+      }
+      checkView(ui::g_screen, 0, poursY - 1, what);
+      // the title (the one sans28 label) shows two lines at most
+      lv_obj_t* title = nullptr;
+      for (uint32_t i = 0; i < lv_obj_get_child_cnt(col); ++i) {
+        lv_obj_t* c = lv_obj_get_child(col, i);
+        if (lv_obj_check_type(c, &lv_label_class) && lv_obj_get_style_text_font(c, LV_PART_MAIN) == theme::sans28())
+          title = c;
+      }
+      TEST_ASSERT_NOT_NULL_MESSAGE(title, what);
+      TEST_ASSERT_TRUE_MESSAGE(lv_obj_get_height(title) <= 2 * 34 + 4, what);
+      // every pour row, scrolled into view, is inside the circle
+      for (uint32_t i = 0; i < lv_obj_get_child_cnt(col); ++i) {
+        lv_obj_t* c = lv_obj_get_child(col, i);
+        if (!lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE) || lv_obj_get_height(c) != 52) continue;
+        lv_area_t a;
+        lv_obj_get_coords(c, &a);
+        lv_obj_scroll_by_bounded(col, 0, 240 - (a.y1 + a.y2) / 2, LV_ANIM_OFF);  // to the middle
+        lv_obj_update_layout(col);
+        lv_obj_get_coords(c, &a);
+        checkView(c, a.y1, a.y2, what);
+      }
+      if (k == 7) {
+        lv_obj_scroll_to_y(col, 0, LV_ANIM_OFF);  // the first view, as opened
+        dump(lang == i18n::Lang::Ko ? "detail_ko" : "detail_en");
+        lv_obj_scroll_to_y(col, 260, LV_ANIM_OFF);
+        dump(lang == i18n::Lang::Ko ? "detail_pours_ko" : "detail_pours_en");
+      }
+    }
+  }
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -404,5 +625,6 @@ int main(int, char**) {
   RUN_TEST(test_each_category_shows_cards_en);
   RUN_TEST(test_each_category_shows_cards_ko);
   RUN_TEST(test_long_titles_are_not_truncated);
+  RUN_TEST(test_detail_layout_for_every_synced_recipe);
   return UNITY_END();
 }

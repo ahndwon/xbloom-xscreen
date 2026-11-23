@@ -64,6 +64,10 @@ lv_obj_t* rimArc(lv_obj_t* p);
 // fill: 0..1 of the total weight drawn in seg colours; the rest in `line`. highlight = segment
 // index drawn full-opacity even if not filled (-1 none). tick: 0..1 position of a small marker (-1 none).
 void rimSet(lv_obj_t* o, const RimSeg* segs, int n, float fill, int highlight, float tick, lv_color_t tickColor);
+// Minimal scroll indicator for `target` (which gets LV_SCROLLBAR_MODE_OFF): a short 3 px arc on
+// the round edge at 3 o'clock, thumb angle tracks the scroll. Created on the screen `scr`.
+lv_obj_t* scrollArc(lv_obj_t* scr, lv_obj_t* target);
+void scrollArcRefresh(lv_obj_t* arc);  // after refilling the target's content
 // Thin full ring in a state colour.
 lv_obj_t* stateRing(lv_obj_t* p, lv_color_t c, int width);
 void stateRingSet(lv_obj_t* o, lv_color_t c);

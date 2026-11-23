@@ -100,6 +100,7 @@ Step s_step = Ssid;
 lv_obj_t *s_ta, *s_keys, *s_ctl, *s_title;
 // Network picker (Ssid step): scrollable list of scanned networks, 64 px rows, inside the safe square.
 lv_obj_t* s_pick = nullptr;
+lv_obj_t* s_pickArc = nullptr;
 bool s_manual = false;        // "Other network..." chosen: type the SSID
 wscan::List s_nets;           // copy shown in the picker (row user data = index)
 uint32_t s_netsVer = UINT32_MAX;
@@ -137,6 +138,7 @@ void setMap() {
 
 void showPicker(bool on) {
   if (s_pick) (on ? lv_obj_clear_flag : lv_obj_add_flag)(s_pick, LV_OBJ_FLAG_HIDDEN);
+  if (s_pickArc) (on ? lv_obj_clear_flag : lv_obj_add_flag)(s_pickArc, LV_OBJ_FLAG_HIDDEN);
   for (lv_obj_t* o : {s_ta, s_keys, s_ctl}) (on ? lv_obj_add_flag : lv_obj_clear_flag)(o, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -314,6 +316,8 @@ void fillPicker() {
   }
   pickRow("Other network...", theme::sans20(), theme::dim(), otherCb, nullptr);
   if (st != wscan::State::Scanning) pickRow("Rescan", theme::sans20(), theme::dim(), rescanCb, nullptr);
+  lv_obj_update_layout(s_pick);
+  scrollArcRefresh(s_pickArc);
 }
 
 void buildPicker(lv_obj_t* scr) {
@@ -325,7 +329,7 @@ void buildPicker(lv_obj_t* scr) {
   lv_obj_set_flex_align(s_pick, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_row(s_pick, 8, 0);
   lv_obj_set_scroll_dir(s_pick, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(s_pick, LV_SCROLLBAR_MODE_OFF);
+  s_pickArc = scrollArc(scr, s_pick);
   s_netsVer = UINT32_MAX;
   fillPicker();
 }
@@ -388,6 +392,7 @@ void leave() {
   creds::zero(s_email, sizeof s_email);
   s_ta = nullptr;
   s_pick = nullptr;
+  s_pickArc = nullptr;
 }
 }  // namespace kbd
 

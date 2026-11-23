@@ -92,7 +92,7 @@ void banner(lv_event_t*) {
 }
 
 void build(lv_obj_t* scr) {
-  s_ring = stateRing(scr, theme::line(), 4);
+  s_ring = stateRing(scr, theme::line(), 3);
   // top chord: Wi-Fi · account · battery
   lv_obj_t* top = box(scr, 200, 40);
   lv_obj_align(top, LV_ALIGN_CENTER, 0, -165);
@@ -190,6 +190,7 @@ void update() {
 // ======================================================================== Status
 namespace status {
 lv_obj_t* s_list;
+lv_obj_t* s_arc;
 uint32_t s_built = 0;
 
 void row(const char* k, const char* v, lv_color_t c) {
@@ -269,6 +270,8 @@ void fill() {
   lv_obj_t* cap = label(s_list, "reads machine info; the machine beeps", theme::sans20(), theme::dim());
   (void)cap;
   box(s_list, 10, 80);
+  lv_obj_update_layout(s_list);
+  scrollArcRefresh(s_arc);
 }
 
 void build(lv_obj_t* scr) {
@@ -282,6 +285,7 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_pad_row(s_list, 4, 0);
   lv_obj_set_style_pad_top(s_list, 40, 0);
   lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+  s_arc = scrollArc(scr, s_list);
   fill();
   s_built = millis();
 }
@@ -303,6 +307,7 @@ void event(const AppEvent& e) {
 // ======================================================================== Settings
 namespace setts {
 lv_obj_t* s_list;
+lv_obj_t* s_arc;
 // Values the last rebuild rendered; a change (web setup on/off, PIN exchanged or expired, Wi-Fi,
 // account) rebuilds in place keeping the scroll position (review #23).
 struct Shown {
@@ -585,6 +590,8 @@ void rebuild() {
        "See THIRD_PARTY.md.",
        theme::dim());
   box(s_list, 10, 90);
+  lv_obj_update_layout(s_list);
+  scrollArcRefresh(s_arc);
 }
 
 void build(lv_obj_t* scr) {
@@ -598,6 +605,7 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_pad_row(s_list, 8, 0);
   lv_obj_set_style_pad_top(s_list, 50, 0);
   lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+  s_arc = scrollArc(scr, s_list);
   rebuild();
 }
 
