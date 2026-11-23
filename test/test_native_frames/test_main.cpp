@@ -73,9 +73,17 @@ static void test_rx_rejections() {
   // bad header
   auto b = v; b[1] = 0x01; off = 0;
   TEST_ASSERT_EQUAL(int(RxResult::BadHeader), int(nextRxFrame(b.data(), b.size(), off, fr)));
-  // bad status byte
+  // non-C1 status byte with a valid CRC: a receipt carrying a status, not corruption
   b = v; b[9] = 0xC2; off = 0;
-  TEST_ASSERT_EQUAL(int(RxResult::BadStatus), int(nextRxFrame(b.data(), b.size(), off, fr)));
+  {
+    const uint16_t crc = crc16Kermit(b.data(), b.size() - 2);
+    b[b.size() - 2] = uint8_t(crc); b[b.size() - 1] = uint8_t(crc >> 8);
+  }
+  TEST_ASSERT_EQUAL(int(RxResult::Ok), int(nextRxFrame(b.data(), b.size(), off, fr)));
+  TEST_ASSERT_EQUAL_HEX8(0xC2, fr.status);
+  // ...but with the old CRC it is rejected
+  b = v; b[9] = 0xC2; off = 0;
+  TEST_ASSERT_EQUAL(int(RxResult::BadCrc), int(nextRxFrame(b.data(), b.size(), off, fr)));
   // LEN too small
   b = v; b[5] = 0x05; off = 0;
   TEST_ASSERT_EQUAL(int(RxResult::BadLength), int(nextRxFrame(b.data(), b.size(), off, fr)));

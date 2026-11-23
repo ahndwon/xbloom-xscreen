@@ -70,11 +70,24 @@ class TxGate {
 
   explicit TxGate(Transport& t) : t_(t) {}
 
-  void setPhase(GatePhase p) { phase_ = p; }
+  void setPhase(GatePhase p) {
+    phase_ = p;
+    if (p != GatePhase::Staging) unknownStagingOk_ = false;  // one load's staging only
+  }
   GatePhase phase() const { return phase_; }
   void setMtu(size_t mtu) { mtu_ = mtu; }
-  void observeState(uint8_t s) { lastState_ = s; stateKnown_ = true; }
-  void forgetState() { stateKnown_ = false; }
+  void observeState(uint8_t s) {
+    lastState_ = s;
+    stateKnown_ = true;
+    if (stateIsActive(s)) unknownStagingOk_ = false;
+  }
+  void forgetState() { stateKnown_ = false; unknownStagingOk_ = false; }
+  // The machine never reported a state (some firmware streams no 0x57 at idle). The FSM grants
+  // this only after a fresh info answer with no sign of activity, for the staging frames of ONE
+  // load (cleared when the phase leaves Staging, on RX loss, or on any active state). It never
+  // affects 8022, cancel, or anything outside the allowlist; the commit code stays forbidden.
+  void allowUnknownStaging() { unknownStagingOk_ = true; }
+  bool unknownStagingOk() const { return unknownStagingOk_; }
   // Called only from the user-initiated cancel path; consumed by the next cancel frame.
   void grantCancelToken() { cancelToken_ = true; }
   void setLogger(LogFn fn, void* ctx) { log_ = fn; logCtx_ = ctx; }
@@ -95,6 +108,7 @@ class TxGate {
   uint8_t lastState_ = 0;
   bool stateKnown_ = false;
   bool cancelToken_ = false;
+  bool unknownStagingOk_ = false;
   uint32_t sent_ = 0, rejected_ = 0;
   uint16_t lastRejected_ = 0;
   LogFn log_ = nullptr;

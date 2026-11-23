@@ -67,10 +67,10 @@ RxResult nextRxFrame(const uint8_t* data, size_t len, size_t& off, RxFrame& out)
   const uint32_t flen = rdU32(p + 5);
   if (flen < kFrameOverhead) return RxResult::BadLength;
   if (flen > remaining) return RxResult::Truncated;  // e.g. cut at MTU-3: never parse short
-  if (p[9] != 0xC1) return RxResult::BadStatus;
   const uint16_t crc = crc16Kermit(p, flen - 2);
   if (p[flen - 2] != uint8_t(crc) || p[flen - 1] != uint8_t(crc >> 8)) return RxResult::BadCrc;
   out.code = uint16_t(p[3] | (p[4] << 8));
+  out.status = p[9];
   out.body = p + 10;
   out.bodyLen = flen - kFrameOverhead;
   off += flen;

@@ -35,10 +35,14 @@ bool txFrameWellFormed(const uint8_t* b, size_t n, uint16_t* codeOut);
 
 struct RxFrame {
   uint16_t code = 0;
-  const uint8_t* body = nullptr;  // bytes after the C1 status byte
+  const uint8_t* body = nullptr;  // bytes after the status byte
   size_t bodyLen = 0;
+  uint8_t status = 0xC1;          // byte 9: 0xC1 normally; receipts may carry another status
 };
 
+// BadStatus is kept for ABI/test compatibility but no longer returned: a CRC-valid frame whose
+// byte 9 is not 0xC1 is a command receipt carrying a status (XBRW protocol.ts parseNotification
+// treats it as data, e.g. refusals on 11510/40526), not corruption.
 enum class RxResult : uint8_t { Ok, End, BadHeader, BadLength, Truncated, BadStatus, BadCrc };
 
 // Walks one notification value. Returns Ok and advances `off` for each valid frame; End when

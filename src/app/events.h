@@ -68,6 +68,8 @@ struct MachineSnapshot {
   xb::TerminalResult terminal;   // latest outcome; the UI navigates on terminal.seq changes
   uint32_t rxOverflow, rxBad, txRejected, txSent;
   uint32_t nowMs;
+  uint32_t rxFrames;              // frames received on this connection
+  char machineName[24];           // clean adv name or "xBloom ABCD"
 };
 
 enum class WifiUi : uint8_t { Off, Connecting, Up, Failed, Portal };

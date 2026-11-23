@@ -11,6 +11,7 @@ namespace {
 const NimBLEUUID kService("0000e0ff-3c17-d293-8e48-14fe2e4da212");
 const NimBLEUUID kCharCommand("0000ffe1-0000-1000-8000-00805f9b34fb");
 const NimBLEUUID kCharStatus("0000ffe2-0000-1000-8000-00805f9b34fb");
+const NimBLEUUID kCharAux("0000ffe3-0000-1000-8000-00805f9b34fb");  // XBRW: also notifies, content unknown
 
 MessageBufferHandle_t s_rx = nullptr;
 NimBLEClient* s_client = nullptr;
@@ -23,7 +24,7 @@ std::atomic<uint16_t> s_maxRecord{514};
 uint8_t s_rec[514 + kRxRecordHeader];  // used only from the NimBLE host task
 
 // Runs in the NimBLE host task: copy only. No parsing, no LVGL, no blocking (PLAN.md §3).
-void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
+void queueRecord(uint8_t chan, const uint8_t* data, size_t len) {
   if (!s_rx || !len) return;
   ++s_rxEpoch;  // odd until the record, or its loss, has been published
   if (len > s_maxRecord) {
@@ -36,11 +37,14 @@ void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
     s_rec[i] = uint8_t(g >> (8 * i));
     s_rec[4 + i] = uint8_t(ms >> (8 * i));
   }
+  s_rec[8] = chan;
   memcpy(s_rec + kRxRecordHeader, data, len);
   const size_t n = len + kRxRecordHeader;
   if (xMessageBufferSend(s_rx, s_rec, n, 0) != n) ++s_rxOverflow;  // new record lost
   ++s_rxEpoch;
 }
+void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) { queueRecord(2, data, len); }
+void onNotifyAux(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) { queueRecord(3, data, len); }
 
 class ClientCb : public NimBLEClientCallbacks {
   void onConnect(NimBLEClient* c) override {
@@ -121,6 +125,15 @@ bool BleLink::attach() {
     return fail(AttachFail::SubscribeRejected);
   }
   Serial.printf("[ble] subscribed ffe2, mtu %u\n", unsigned(mtu_));
+  // ffe3 (Notify) is subscribed too, best effort: XBRW Transport.listenToEverythingThatTalks found
+  // frames there that looked like "the machine never sends this" while only ffe2 was open.
+  NimBLERemoteCharacteristic* aux = svc->getCharacteristic(kCharAux);
+  if (aux && (aux->canNotify() || aux->canIndicate())) {
+    const bool ok = aux->subscribe(aux->canNotify(), onNotifyAux, true);
+    Serial.printf("[ble] ffe3 %s\n", ok ? "subscribed" : "subscribe refused (ignored)");
+  } else {
+    Serial.printf("[ble] ffe3 %s\n", aux ? "has no notify" : "not present");
+  }
   s_cmd = cmd;
   attachFail_ = AttachFail::None;
   return true;
@@ -132,7 +145,9 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
   if (!s_client) {
     s_client = NimBLEDevice::createClient();
     s_client->setClientCallbacks(&s_cb, false);
-    s_client->setConnectTimeout(8);
+    s_client->setConnectTimeout(10);
+    // 15-30 ms interval, latency 0, 4 s supervision timeout (units: 1.25 ms / 10 ms).
+    s_client->setConnectionParams(12, 24, 0, 400);
   }
   s_disconnected = false;
   NimBLEAddress target;
@@ -151,6 +166,7 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
   Serial.printf("[ble] scan start (4 s)%s%s\n", remembered ? ", remembered " : "", remembered ? rememberedMac : "");
   const uint32_t ts = millis();
   NimBLEScanResults res = scan->start(4, false);
+  std::string bestName;
   int unnamed = 0, matches = 0;
   int bestRssi = -127;
   bool lockedWanted = false;
@@ -171,7 +187,8 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
     ++matches;
     // remembered address first, otherwise the strongest match
     if (isWanted || (!lockedWanted && d.getRSSI() > bestRssi)) {
-      target = d.getAddress();
+      target = d.getAddress();  // carries the advertised address type (public/random)
+      bestName = name;
       bestRssi = d.getRSSI();
       haveTarget = true;
       lockedWanted = lockedWanted || isWanted;
@@ -185,19 +202,46 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
   attachFail_ = AttachFail::None;
   ++s_gen;  // new generation before any notification of this connection can arrive
   drainedEpoch_ = 1;
-  const uint32_t tc = millis();
-  Serial.printf("[ble] connect %s (type %u)\n", target.toString().c_str(), unsigned(target.getType()));
-  if (!s_client->connect(target, true)) {
-    Serial.printf("[ble] connect FAILED err %d after %lu ms\n", s_client->getLastError(),
-                  (unsigned long)(millis() - tc));
-    return false;
+  scan->stop();  // the controller must not be scanning while it initiates
+  // err 574 = BLE_HS_ERR_HCI_BASE + 0x3E "connection failed to be established": the peer missed
+  // the CONNECT_IND / first events. It is transient; retry right away while it still advertises.
+  bool up = false;
+  uint32_t tc = millis();
+  for (int attempt = 1; attempt <= 3 && !up; ++attempt) {
+    tc = millis();
+    Serial.printf("[ble] connect %s (type %u) try %d\n", target.toString().c_str(), unsigned(target.getType()),
+                  attempt);
+    up = s_client->connect(target, true);
+    if (!up) {
+      const int err = s_client->getLastError();
+      Serial.printf("[ble] connect FAILED err %d after %lu ms\n", err, (unsigned long)(millis() - tc));
+      s_disconnected = false;  // a failed connect may report a disconnect
+      delay(err == 574 ? 120 : 400);
+    }
   }
+  if (!up) return false;
   Serial.printf("[ble] link up in %lu ms, mtu %u\n", (unsigned long)(millis() - tc), unsigned(s_client->getMTU()));
   if (!attach()) {
     s_client->disconnect();
     return false;
   }
   strlcpy(macOut, target.toString().c_str(), macCap);
+  {
+    bool clean = !bestName.empty() && bestName.size() < sizeof name_;
+    for (unsigned char ch : bestName)
+      if (ch < 0x20 || ch >= 0x7F) clean = false;
+    if (clean) {
+      strlcpy(name_, bestName.c_str(), sizeof name_);
+    } else {
+      const std::string a = target.toString();  // "00:11:22:33:44:55"
+      char h4[5] = {0};
+      if (a.size() >= 17) {
+        h4[0] = char(toupper(a[12])); h4[1] = char(toupper(a[13]));
+        h4[2] = char(toupper(a[15])); h4[3] = char(toupper(a[16]));
+      }
+      snprintf(name_, sizeof name_, "xBloom %s", h4);
+    }
+  }
   typeOut = target.getType();
   return s_client->isConnected();
 }

@@ -64,7 +64,11 @@ struct FsmTimings {
   uint32_t sessionStateWaitMs = 1000;
   uint32_t handshakeWaitMs = 500;
   uint32_t settleMs = 2000;
-  uint32_t infoWaitMs = 2000;
+  uint32_t infoWaitMs = 3000;      // load preflight: one resend at infoResendMs (XBRW INFO_ATTEMPTS)
+  uint32_t infoResendMs = 1200;
+  uint32_t sessionInfoGapMs = 1500;   // connect: gap between info requests (XBRW FRAME_GAP_MS-ish)
+  uint8_t sessionInfoAttempts = 3;    // XBRW INFO_ATTEMPTS
+  uint8_t sessionRounds = 2;          // a silent machine gets one more handshake (beeps), XBRW BREW_INFO_ROUNDS
   uint32_t ackFloorMs = 400;      // PLAN §4.5; set floor = ceiling = 2000 for the fixed-gap remedy
   uint32_t ackCeilMs = 2000;
   uint32_t armWaitMs = 10000;
@@ -78,6 +82,11 @@ struct FsmTimings {
 class MachineFsm {
  public:
   explicit MachineFsm(TxGate& gate, const FsmTimings& t = FsmTimings()) : gate_(gate), t_(t) {}
+
+  // Optional human-readable trace of protocol decisions (serial log on the device).
+  using TraceFn = void (*)(void* ctx, const char* msg);
+  void setTrace(TraceFn fn, void* ctx) { trace_ = fn; traceCtx_ = ctx; }
+  uint32_t framesSinceHandshake() const { return rxSinceA4_; }
 
   // `gen` identifies the BLE connection. Frames tagged with another generation (queued before a
   // disconnect and drained after the reconnect) are discarded and never reach the FSM.
@@ -145,6 +154,9 @@ class MachineFsm {
   void checkTracker(uint32_t now);
   void sessionDone();
   void onRxLoss();
+  void startSessionInfo(uint32_t now);
+  void markReady();
+  void tr(const char* fmt, ...);
   bool afterStep(uint32_t now) const { return int32_t(now - stepAt_) > 0; }
   bool loadWriting() const {
     return load_ == LoadState::Handshake || load_ == LoadState::Settle || load_ == LoadState::InfoWait ||
@@ -167,6 +179,14 @@ class MachineFsm {
 
   Sess sess_ = Sess::None;
   uint32_t sessAt_ = 0;
+  uint8_t sessRound_ = 0, sessInfoTries_ = 0;
+  bool sessInfoSeen_ = false;
+  bool readyPushed_ = false;
+  uint32_t rxSinceA4_ = 0;
+  bool infoResent_ = false;
+  bool unknownLoad_ = false;   // this load proceeds without any reported machine state
+  TraceFn trace_ = nullptr;
+  void* traceCtx_ = nullptr;
   Refresh refresh_ = Refresh::None;
   uint32_t refreshAt_ = 0;
 

@@ -1,5 +1,8 @@
 #include "xb_machine_fsm.h"
 
+#include <cstdarg>
+#include <cstdio>
+
 #include "xb_codes.h"
 #include "xb_commands.h"
 
@@ -68,8 +71,47 @@ bool MachineFsm::send(const TxFrame& f) {
   if (ok && f.code() == CMD_HANDSHAKE) {
     handshakeEver_ = true;
     lastHandshakeAt_ = stepAt_;
+    rxSinceA4_ = 0;
   }
   return ok;
+}
+
+void MachineFsm::tr(const char* fmt, ...) {
+  if (!trace_) return;
+  char b[120];
+  va_list ap;
+  va_start(ap, fmt);
+  std::vsnprintf(b, sizeof b, fmt, ap);
+  va_end(ap);
+  trace_(traceCtx_, b);
+}
+
+void MachineFsm::markReady() {
+  if (link_ == LinkState::SessionStart) link_ = LinkState::Ready;
+  if (readyPushed_) return;
+  readyPushed_ = true;
+  push(link_ == LinkState::Ready ? FsmEvt::LinkReady : FsmEvt::LinkUnsupported);
+}
+
+// Connect-time "how are you" (XBRW Machine.connect: handshake, gap, askInfo with retries). The
+// machine has no status-query command: state (0x57 / 8023) is pushed by the machine after the
+// 8100 handshake; 40521 is the only thing that can be asked for, and its answer carries the
+// water level and mode. The link counts as ready while this runs; a load cancels it.
+void MachineFsm::startSessionInfo(uint32_t now) {
+  markReady();
+  updateGate();
+  sess_ = Sess::Info;
+  sessAt_ = now;
+  sessInfoTries_ = 1;
+  sessInfoSeen_ = false;
+  TxFrame f;
+  buildInfoRequest(f);
+  if (!send(f)) {
+    tr("session: info request not sent (phase %u)", unsigned(gate_.phase()));
+    sessionDone();
+    return;
+  }
+  tr("session: asked info (try 1/%u, round %u)", unsigned(t_.sessionInfoAttempts), unsigned(sessRound_));
 }
 
 // ---------------------------------------------------------------- link
@@ -80,18 +122,27 @@ void MachineFsm::onLinkUp(size_t mtu, uint32_t now, uint32_t gen) {
   gate_.forgetState();
   stateKnown_ = false;
   link_ = mtu < kMinUsableMtu ? LinkState::Unsupported : LinkState::SessionStart;
+  readyPushed_ = false;
+  rxSinceA4_ = 0;
   updateGate();
   if (gate_.phase() == GatePhase::Session) {
     TxFrame f;
     buildHandshake(f);
     stepAt_ = now;
     sessAt_ = now;
-    if (send(f)) sess_ = Sess::WaitState;
-    else sessionDone();
+    sessRound_ = 1;
+    if (send(f)) {
+      sess_ = Sess::WaitState;
+      tr("session: 8100 handshake sent, waiting for state");
+    } else {
+      tr("session: handshake NOT sent");
+      sessionDone();
+    }
   } else {
     // Reconnecting into an armed/brewing session we know about: observe only, no handshake.
     sess_ = Sess::Done;
     if (link_ != LinkState::Unsupported) link_ = LinkState::Ready;
+    readyPushed_ = true;
     push(link_ == LinkState::Ready ? FsmEvt::LinkReady : FsmEvt::LinkUnsupported);
   }
 }
@@ -167,8 +218,7 @@ void MachineFsm::onRxLoss() {
 
 void MachineFsm::sessionDone() {
   sess_ = Sess::Done;
-  if (link_ == LinkState::SessionStart) link_ = LinkState::Ready;
-  push(link_ == LinkState::Ready ? FsmEvt::LinkReady : FsmEvt::LinkUnsupported);
+  markReady();
 }
 
 // ---------------------------------------------------------------- receive
@@ -179,6 +229,7 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
     ++staleDropped_;
     return;
   }
+  ++rxSinceA4_;
   const Notification n = parseNotification(f);
   switch (n.kind) {
     case NKind::Ack:
@@ -198,6 +249,7 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
       info_ = decodeInfo(f.body, f.bodyLen);
       infoAt_ = now ? now : 1;
       if (load_ == LoadState::InfoWait) infoSinceRequest_ = true;
+      if (sess_ == Sess::Info) sessInfoSeen_ = true;
       push(FsmEvt::InfoUpdated);
       break;
     case NKind::InfoShort:
@@ -381,7 +433,8 @@ bool MachineFsm::canLoad(LoadFail* why) const {
     return no(LoadFail::NotReady);
   if (load_ != LoadState::None || refresh_ != Refresh::None) return no(LoadFail::Busy);
   if (cancel_ == CancelState::Requested || cancel_ == CancelState::Retrying) return no(LoadFail::Busy);
-  if (!stateKnown_ || !isIdleState(state_)) return no(LoadFail::NotIdle);
+  // Unknown is allowed: the load re-handshakes and re-verifies (fresh info, no activity seen).
+  if (stateKnown_ && !isIdleState(state_)) return no(LoadFail::NotIdle);
   if (tracker_.view(0).active) return no(LoadFail::NotIdle);
   if (why) *why = LoadFail::None;
   return true;
@@ -392,8 +445,12 @@ bool MachineFsm::requestLoad(const Recipe& r, uint32_t now, LoadFail& why) {
   if (!canLoad(&why)) return false;
   if (buildLoadFrames(r, frames_) != BlobErr::Ok) { why = LoadFail::Unsendable; return false; }
   if (frames_.maxLen() + 3 > mtu_) { why = LoadFail::TooLong; return false; }  // never fragmented
+  if (sess_ == Sess::Info) sess_ = Sess::Done;  // the load asks for info itself
   pourCount_ = r.pourCount;
   grind_ = r.grinderOn;
+  unknownLoad_ = false;
+  infoResent_ = false;
+  nonIdleSinceQuery_ = false;
   lastFail_ = LoadFail::None;
   cancel_ = CancelState::None;  // a previous (finished) cancel outcome does not carry over
   doseWritten_ = false;
@@ -451,7 +508,8 @@ bool MachineFsm::requestCancel(uint32_t now) {
 
 bool MachineFsm::requestRefreshInfo(uint32_t now) {
   if (link_ == LinkState::Down || loadWriting() || refresh_ != Refresh::None) return false;
-  if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen || sess_ == Sess::Home) return false;
+  if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen || sess_ == Sess::Home || sess_ == Sess::Info)
+    return false;
   updateGate();
   if (gate_.phase() != GatePhase::Session) return false;
   TxFrame f;
@@ -489,22 +547,53 @@ void MachineFsm::tick(uint32_t now) {
         TxFrame f;
         buildStatusQuery(f);
         if (send(f)) {
+          tr("session: idle 0x%02X seen, 8022 back-to-home sent", unsigned(state_));
           sess_ = Sess::Home;
           sessAt_ = now;
         } else {
-          sessionDone();
+          startSessionInfo(now);
         }
       } else {
-        sessionDone();
+        startSessionInfo(now);
       }
     } else if (sess_ == Sess::WaitState && now - sessAt_ >= t_.sessionStateWaitMs) {
-      sessionDone();  // no state seen: state stays Unknown, 8022 is not sent (R15)
+      // No state seen: state stays Unknown and 8022 is not sent (R15), but 40521 is still asked.
+      tr("session: no state in %u ms (%u frames since 8100)", unsigned(t_.sessionStateWaitMs),
+         unsigned(rxSinceA4_));
+      startSessionInfo(now);
     } else if (sess_ == Sess::Home && now - sessAt_ >= t_.interCmdMs) {
-      updateGate();
-      TxFrame f;
-      buildInfoRequest(f);
-      send(f);
-      sessionDone();
+      startSessionInfo(now);
+    } else if (sess_ == Sess::Info) {
+      if (sessInfoSeen_) {
+        tr("session: info received (%u frames since 8100)", unsigned(rxSinceA4_));
+        sessionDone();
+      } else if (now - sessAt_ >= t_.sessionInfoGapMs) {
+        updateGate();
+        TxFrame f;
+        if (sessInfoTries_ < t_.sessionInfoAttempts) {
+          ++sessInfoTries_;
+          sessAt_ = now;
+          buildInfoRequest(f);
+          if (send(f)) tr("session: asked info (try %u/%u)", unsigned(sessInfoTries_), unsigned(t_.sessionInfoAttempts));
+          else sessionDone();
+        } else if (rxSinceA4_ == 0 && sessRound_ < t_.sessionRounds && gate_.phase() == GatePhase::Session) {
+          // Silence is evidence the session never opened (XBRW: a stale/missed handshake is
+          // answered with silence). One more 8100; it beeps, so it is bounded.
+          ++sessRound_;
+          buildHandshake(f);
+          stepAt_ = now;
+          sessAt_ = now;
+          if (send(f)) {
+            sess_ = Sess::WaitState;
+            tr("session: machine silent, 8100 again (round %u)", unsigned(sessRound_));
+          } else {
+            sessionDone();
+          }
+        } else {
+          tr("session: no info answer (%u frames since 8100) - state stays unknown", unsigned(rxSinceA4_));
+          sessionDone();
+        }
+      }
     }
     if (refresh_ == Refresh::Handshake && now - refreshAt_ >= t_.handshakeWaitMs) {
       refresh_ = Refresh::None;
@@ -531,7 +620,26 @@ void MachineFsm::loadTick(uint32_t now) {
       // load's own A4 (never on cached, arbitrarily old evidence). No such report -> stop, unwritten.
       const uint32_t limit = t_.sessionStateWaitMs > t_.handshakeWaitMs ? t_.sessionStateWaitMs : t_.handshakeWaitMs;
       if (dt > limit || !(idleSinceA4_ && stateKnown_ && isIdleState(state_))) {
-        if (dt >= limit) failLoad(LoadFail::NotIdle);
+        if (dt < limit) break;
+        // No idle report after this load's own 8100. A reported non-idle state already failed
+        // the load in onState. Machine firmware that does not stream state: skip 8022 (sent only
+        // into an observed idle) and decide on a fresh 40521 answer plus no sign of activity.
+        if ((stateKnown_ && !isIdleState(state_)) || tracker_.view(now).active || nonIdleSinceQuery_) {
+          failLoad(LoadFail::NotIdle);
+          break;
+        }
+        tr("load: no state after 8100 (%u frames) - asking info, no 8022", unsigned(rxSinceA4_));
+        unknownLoad_ = true;
+        TxFrame f;
+        buildInfoRequest(f);
+        infoSinceRequest_ = false;
+        infoResent_ = false;
+        stepAt_ = now;
+        load_ = LoadState::InfoWait;
+        step_ = 2;
+        push(FsmEvt::LoadStep, 2);
+        updateGate();
+        if (!send(f)) { failLoad(LoadFail::Preflight); return; }
         break;
       }
       if (dt >= t_.handshakeWaitMs) {
@@ -561,9 +669,20 @@ void MachineFsm::loadTick(uint32_t now) {
       break;
     case LoadState::InfoWait:
       if (dt >= t_.infoWaitMs) {
+        tr("load: no info answer in %u ms (%u frames since 8100)", unsigned(t_.infoWaitMs), unsigned(rxSinceA4_));
         failLoad(LoadFail::Preflight);
+      } else if (!infoSinceRequest_ && !infoResent_ && dt >= t_.infoResendMs) {
+        infoResent_ = true;  // the question can be lost (XBRW INFO_ATTEMPTS); asking again is inert
+        TxFrame f;
+        buildInfoRequest(f);
+        send(f);
+        tr("load: info asked again");
       } else if (infoSinceRequest_) {
-        if (!stateKnown_ || !isIdleState(state_)) { failLoad(LoadFail::NotIdle); return; }
+        if (stateKnown_ && !isIdleState(state_)) { failLoad(LoadFail::NotIdle); return; }
+        if (!stateKnown_ && (!unknownLoad_ || tracker_.view(now).active || nonIdleSinceQuery_)) {
+          failLoad(LoadFail::NotIdle);
+          return;
+        }
         if (!info_.valid || info_.mode == Mode::Unknown) { failLoad(LoadFail::Preflight); return; }
         if (!info_.tapFeed && info_.waterOk == Tri::No) { failLoad(LoadFail::NoWater); return; }
         if (!info_.tapFeed && info_.waterOk == Tri::Unknown) { failLoad(LoadFail::Preflight); return; }
@@ -572,6 +691,10 @@ void MachineFsm::loadTick(uint32_t now) {
         step_ = 3;
         push(FsmEvt::LoadStep, 3);
         updateGate();
+        if (!stateKnown_) {
+          gate_.allowUnknownStaging();
+          tr("load: state unknown, info ok - staging (recipe only; brew needs the machine button)");
+        }
         awaitAck_ = CMD_BYPASS_DOSE;
         ackSeen_ = false;
         stepAt_ = now;
@@ -581,7 +704,7 @@ void MachineFsm::loadTick(uint32_t now) {
       break;
     case LoadState::StageDose:
       if (ackSeen_ && dt >= t_.ackFloorMs) {
-        if (!stateKnown_) { toAmbiguous(); return; }
+        if (!stateKnown_ && !(unknownLoad_ && gate_.unknownStagingOk())) { toAmbiguous(); return; }
         awaitAck_ = CMD_SET_CUP;
         ackSeen_ = false;
         stepAt_ = now;
@@ -593,7 +716,7 @@ void MachineFsm::loadTick(uint32_t now) {
       break;
     case LoadState::StageCup:
       if (ackSeen_ && dt >= t_.ackFloorMs) {
-        if (!stateKnown_) { toAmbiguous(); return; }
+        if (!stateKnown_ && !(unknownLoad_ && gate_.unknownStagingOk())) { toAmbiguous(); return; }
         awaitAck_ = frames_.frames[3].code();
         ackSeen_ = false;
         armedStateSeen_ = false;

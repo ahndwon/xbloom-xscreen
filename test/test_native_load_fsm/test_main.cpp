@@ -2,12 +2,18 @@
 #include <unity.h>
 
 #include "../fixtures/fsm_harness.h"
+#include "xb_commands.h"
 
 using namespace xb;
 using C = std::vector<uint16_t>;
 
 void setUp() {}
 void tearDown() {}
+
+static size_t stagingWritesEarly(const Harness& h) {
+  return h.countCode(CMD_BYPASS_DOSE) + h.countCode(CMD_SET_CUP) + h.countCode(CMD_POURS_GRIND) +
+         h.countCode(CMD_POURS_NO_GRIND);
+}
 
 static void assertCodes(const Harness& h, const C& expect) {
   auto got = h.t.codes();
@@ -47,12 +53,84 @@ static void test_session_start_non_idle_sends_nothing_more() {
   TEST_ASSERT_FALSE(h.fsm.canLoad());
 }
 
+// A machine that streams no state: 8022 is never sent; 40521 is asked (3 tries), and a totally
+// silent machine gets exactly one more handshake round (XBRW INFO_ATTEMPTS / BREW_INFO_ROUNDS).
 static void test_session_start_no_state_never_sends_home() {
   Harness h;
   h.fsm.onLinkUp(247, h.now);
+  h.advance(30000);
+  TEST_ASSERT_EQUAL(0, h.countCode(CMD_STATUS_QUERY));
+  TEST_ASSERT_EQUAL(2, h.countCode(CMD_HANDSHAKE));
+  TEST_ASSERT_EQUAL(6, h.countCode(CMD_INFO_REQUEST));
+  TEST_ASSERT_EQUAL(8, h.t.sent.size());
+  TEST_ASSERT_FALSE(h.anyForbiddenSent());
+  TEST_ASSERT_EQUAL(int(LinkState::Ready), int(h.fsm.link()));
+  TEST_ASSERT_TRUE(h.fsm.canLoad());  // unknown is allowed; the load re-verifies
+}
+
+// Info answered at connect: no second handshake round.
+static void test_session_info_answer_stops_retries() {
+  Harness h;
+  h.fsm.onLinkUp(247, h.now);
+  h.advance(1100);  // no state -> info asked
+  h.info();
+  h.advance(20000);
+  assertCodes(h, {CMD_HANDSHAKE, CMD_INFO_REQUEST});
+  TEST_ASSERT_TRUE(h.fsm.infoFresh(h.now - 19000));
+}
+
+// Unknown state, fresh info, no activity: the recipe is staged (never 8022, never 8002), and the
+// machine still needs its own button to brew.
+static void test_unknown_state_load_stages_after_info() {
+  Harness h;
+  h.fsm.onLinkUp(247, h.now);
+  h.advance(1100);
+  h.info();
+  h.advance(200);
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.advance(1050);  // no state after A4 -> info request
+  h.info();
+  h.advance(50);    // -> A6
+  h.ack(CMD_BYPASS_DOSE);
+  h.advance(400);
+  h.ack(CMD_SET_CUP);
+  h.advance(400);
+  TEST_ASSERT_EQUAL(1, h.countCode(CMD_BYPASS_DOSE));
+  TEST_ASSERT_EQUAL(1, h.countCode(CMD_SET_CUP));
+  TEST_ASSERT_EQUAL(1, h.countCode(CMD_POURS_GRIND));
+  TEST_ASSERT_EQUAL(0, h.countCode(CMD_STATUS_QUERY));
+  TEST_ASSERT_FALSE(h.anyForbiddenSent());
+  h.ack(CMD_POURS_GRIND);
+  h.state(0x1F);
+  h.advance(100);
+  TEST_ASSERT_EQUAL(int(LoadState::Armed), int(h.fsm.loadState()));
+  const size_t n = h.t.sent.size();
+  h.advance(600000, 1000);
+  TEST_ASSERT_EQUAL(n, h.t.sent.size());  // armed: nothing more is written
+}
+
+// Unknown state, but a non-idle state arrives while waiting for info: nothing staged.
+static void test_unknown_state_load_aborts_on_activity() {
+  Harness h;
+  h.fsm.onLinkUp(247, h.now);
+  h.advance(12000);  // both silent session rounds are over
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.advance(1050);
+  h.state(0x22);
+  h.info();
   h.advance(3000);
-  assertCodes(h, {CMD_HANDSHAKE});
-  TEST_ASSERT_FALSE(h.fsm.canLoad());  // state unknown
+  TEST_ASSERT_EQUAL(0, stagingWritesEarly(h));
+  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+  // and no info answer at all -> Preflight, nothing staged
+  Harness h2;
+  h2.fsm.onLinkUp(247, h2.now);
+  h2.advance(12000);
+  TEST_ASSERT_TRUE(h2.fsm.requestLoad(sendable(), h2.now, why));
+  h2.advance(5000);
+  TEST_ASSERT_EQUAL(0, stagingWritesEarly(h2));
+  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h2.fsm.lastLoadFail()));
 }
 
 static void test_mtu_below_78_unsupported() {
@@ -159,7 +237,7 @@ static void test_preflight_no_water_and_stale_info() {
   h2.advance(550);
   h2.state(0x01);
   h2.advance(2000);
-  h2.advance(2100);  // no info reply
+  h2.advance(3100);  // no info reply (one resend at 1.2 s)
   TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h2.fsm.lastLoadFail()));
   TEST_ASSERT_EQUAL(0, h2.countCode(CMD_BYPASS_DOSE));
 }
@@ -353,7 +431,7 @@ static void test_rx_overflow_makes_state_unknown() {
   h.connectIdle();
   h.fsm.onRxOverflow(h.now);
   TEST_ASSERT_FALSE(h.fsm.stateKnown());
-  TEST_ASSERT_FALSE(h.fsm.canLoad());
+  TEST_ASSERT_TRUE(h.fsm.canLoad());  // unknown: a load may start, and re-verifies before staging
   TEST_ASSERT_EQUAL(1, h.fsm.rxOverflows());
 }
 
@@ -429,6 +507,21 @@ static void test_gate_rejects_staging_with_unknown_state() {
   g.forgetState();
   TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(lf.frames[2])));
   TEST_ASSERT_EQUAL(1, t.sent.size());
+  // The one-load unknown-state grant: staging only, cleared by any phase change or RX loss.
+  g.allowUnknownStaging();
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(lf.frames[2])));
+  g.setPhase(GatePhase::Armed);
+  g.setPhase(GatePhase::Staging);
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(lf.frames[3])));
+  g.allowUnknownStaging();
+  g.forgetState();
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(lf.frames[3])));
+  g.allowUnknownStaging();
+  g.setPhase(GatePhase::Session);  // 8022 still needs an observed idle
+  TxFrame home;
+  buildStatusQuery(home);
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(home)));
+  TEST_ASSERT_EQUAL(2, t.sent.size());
   (void)f;
 }
 
@@ -442,10 +535,10 @@ static void test_stale_idle_never_sends_home() {
   LoadFail why;
   TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));  // A4 only: harmless, asks for state
   TEST_ASSERT_EQUAL(n + 1, h.t.sent.size());
-  h.advance(3000);
+  h.advance(5000);  // no state, no info: info asked twice, never 8022
   TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
-  TEST_ASSERT_EQUAL(n + 1, h.t.sent.size());
-  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(n + 3, h.t.sent.size());
+  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h.fsm.lastLoadFail()));
   TEST_ASSERT_EQUAL(0, stagingWrites(h));
 }
 
@@ -459,8 +552,8 @@ static void test_delayed_tick_cannot_send_home() {
   h.state(0x01);
   h.now += 2000;
   h.fsm.tick(h.now);
-  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
-  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));  // too late for 8022: info path instead
+  TEST_ASSERT_EQUAL(int(LoadState::InfoWait), int(h.fsm.loadState()));
 }
 
 static void test_session_idle_queued_before_handshake_does_not_send_home() {
@@ -468,7 +561,7 @@ static void test_session_idle_queued_before_handshake_does_not_send_home() {
   h.fsm.onLinkUp(247, h.now, 7);
   h.feedGen(rxFrame(EVT_STATE, {0x01, 0, 0, 0}), 7, h.now - 1);
   h.advance(1500);
-  assertCodes(h, {CMD_HANDSHAKE});
+  assertCodes(h, {CMD_HANDSHAKE, CMD_INFO_REQUEST});  // no 8022; info is inert
 }
 
 static void test_preflight_reply_queued_before_request_does_not_stage() {
@@ -484,7 +577,7 @@ static void test_preflight_reply_queued_before_request_does_not_stage() {
   h.now -= 10;
   h.info();
   h.now = requestAt;
-  h.advance(2100);
+  h.advance(3100);
   TEST_ASSERT_EQUAL(0, stagingWrites(h));
   TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h.fsm.lastLoadFail()));
 }
@@ -513,9 +606,10 @@ static void test_idle_arrived_before_write_is_not_fresh() {
   TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
   h.feedGen(rxFrame(EVT_STATE, {0x01, 0, 0, 0}), 0, before);
   const size_t homes = h.countCode(CMD_STATUS_QUERY);
-  h.advance(3000);
+  h.advance(5000);
   TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
-  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(0, stagingWrites(h));
+  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h.fsm.lastLoadFail()));  // no info answer
 
   Harness h2;
   h2.connectIdle();
@@ -656,6 +750,9 @@ int main() {
   RUN_TEST(test_session_start_idle);
   RUN_TEST(test_session_start_non_idle_sends_nothing_more);
   RUN_TEST(test_session_start_no_state_never_sends_home);
+  RUN_TEST(test_session_info_answer_stops_retries);
+  RUN_TEST(test_unknown_state_load_stages_after_info);
+  RUN_TEST(test_unknown_state_load_aborts_on_activity);
   RUN_TEST(test_mtu_below_78_unsupported);
   RUN_TEST(test_happy_path_arms_and_writes_nothing_more);
   RUN_TEST(test_ack_pacing_floor);

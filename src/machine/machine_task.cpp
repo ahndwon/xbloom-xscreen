@@ -23,6 +23,31 @@ RxLogEntry s_rxl[kRxLog];
 size_t s_txHead = 0, s_txCount = 0, s_rxHead = 0, s_rxCount = 0;
 portMUX_TYPE s_logMux = portMUX_INITIALIZER_UNLOCKED;
 
+const char* codeName(uint16_t c) {
+  switch (c) {
+    case xb::CMD_HANDSHAKE: return "8100 handshake";
+    case xb::CMD_STATUS_QUERY: return "8022 home";
+    case xb::CMD_INFO_REQUEST: return "40521 info";
+    case xb::CMD_BYPASS_DOSE: return "8102 dose";
+    case xb::CMD_SET_CUP: return "8104 cup";
+    case xb::CMD_POURS_GRIND: return "8001 pours";
+    case xb::CMD_POURS_NO_GRIND: return "8004 pours-no-grind";
+    case xb::CMD_CANCEL: return "40519 cancel";
+    case xb::EVT_STATE: return "8023 state";
+    case xb::EVT_WATER: return "water";
+    case xb::EVT_CUP: return "cup";
+    case xb::EVT_MODE: return "11518 mode";
+    default: return "";
+  }
+}
+
+void hexOut(const uint8_t* d, size_t n, size_t cap) {
+  for (size_t i = 0; i < n && i < cap; ++i) Serial.printf("%02x", d[i]);
+  if (n > cap) Serial.printf("..(+%u)", unsigned(n - cap));
+}
+
+void fsmTrace(void*, const char* m) { Serial.printf("[ble] fsm: %s\n", m); }
+
 void logTx(void*, const uint8_t* d, size_t n, xb::TxResult r) {
   TxLogEntry e = {millis(), uint16_t(n >= 5 ? d[3] | (d[4] << 8) : 0), uint8_t(n > 255 ? 255 : n), uint8_t(r)};
   portENTER_CRITICAL(&s_logMux);
@@ -30,9 +55,51 @@ void logTx(void*, const uint8_t* d, size_t n, xb::TxResult r) {
   s_txHead = (s_txHead + 1) % kTxLog;
   if (s_txCount < kTxLog) ++s_txCount;
   portEXIT_CRITICAL(&s_logMux);
-#ifdef XB_BENCH
-  Serial.printf("[tx] %08lu code=0x%04X len=%u %s\n", (unsigned long)e.ms, e.code, e.len, xb::txResultName(r));
-#endif
+  // Every outbound frame (no secrets travel over BLE: recipe parameters only).
+  Serial.printf("[ble] tx 0x%04X %s len %u -> %s : ", e.code, codeName(e.code), unsigned(n), xb::txResultName(r));
+  hexOut(d, n, 48);
+  Serial.println();
+}
+
+// Raw RX log. Weight streams (~10/s each, also at idle) are summarised every 10 s after the first
+// few; every other frame is printed in full. The serial number in an info frame is masked.
+uint32_t s_rxFrames = 0;
+void logRxRaw(uint8_t chan, const uint8_t* v, size_t n) {
+  static uint32_t weightCount = 0, weightShown = 0, lastSummary = 0;
+  const bool isWeight = n >= 5 && v[0] == 0x58 && (v[3] == 0x4B || v[3] == 0x15) &&
+                        (uint16_t(v[3] | (v[4] << 8)) != xb::EVT_AWAKE);
+  const uint32_t now = millis();
+  if (isWeight) {
+    ++weightCount;
+    if (weightShown >= 4) {
+      if (now - lastSummary >= 10000) {
+        lastSummary = now;
+        Serial.printf("[ble] rx weight stream: %lu frames so far\n", (unsigned long)weightCount);
+      }
+      return;
+    }
+    ++weightShown;
+  }
+  uint8_t tmp[96];
+  const size_t c = n < sizeof tmp ? n : sizeof tmp;
+  memcpy(tmp, v, c);
+  if (c >= 23 && tmp[0] == 0x58 && uint16_t(tmp[3] | (tmp[4] << 8)) == xb::EVT_INFO)
+    for (size_t i = 10; i < 23; ++i) tmp[i] = '*';  // serial
+  Serial.printf("[ble] rx ffe%u len %u: ", unsigned(chan), unsigned(n));
+  hexOut(tmp, c, sizeof tmp);
+  if (n > c) Serial.printf("..(+%u)", unsigned(n - c));
+  Serial.println();
+}
+
+void logRxParsed(const xb::RxFrame& f) {
+  if (f.code == xb::EVT_WATER || f.code == xb::EVT_CUP) return;
+  if (f.code == xb::EVT_STATE && f.bodyLen >= 1) {
+    const char* nm = xb::stateName(f.body[0]);
+    Serial.printf("[ble] rx state 0x%02X %s\n", f.body[0], nm ? nm : "(unknown)");
+  } else {
+    Serial.printf("[ble] rx code 0x%04X %s status 0x%02X body %u\n", f.code, codeName(f.code), f.status,
+                  unsigned(f.bodyLen));
+  }
 }
 
 void logRx(const xb::RxFrame& f) {
@@ -79,6 +146,7 @@ void task(void*) {
   static xb::TxGate gate(s_link.gateTransport());
   gate.setLogger(logTx, nullptr);
   static xb::MachineFsm fsm(gate);
+  fsm.setTrace(fsmTrace, nullptr);
   s_link.begin(g_q.bleRx);
 
   bool want = true;
@@ -101,21 +169,29 @@ void task(void*) {
       }
       if (n > kRxRecordHeader) {
         const uint32_t gen = xb::rdU32(rec), at = xb::rdU32(rec + 4);
+        const uint8_t chan = rec[8];
         const uint8_t* v = rec + kRxRecordHeader;
         const size_t vn = n - kRxRecordHeader;
+        logRxRaw(chan, v, vn);
         size_t off = 0;
         xb::RxFrame f;
         xb::RxResult r;
         while ((r = xb::nextRxFrame(v, vn, off, f)) == xb::RxResult::Ok) {
+          ++s_rxFrames;
           logRx(f);
+          logRxParsed(f);
           fsm.onFrame(f, at, gen);
           if (fsm.takeMachineBrewStarted()) {
             radio::noteMachineActivity();
             cloud::abort();
           }
         }
-        if (r != xb::RxResult::End && gen == fsm.generation() && fsm.link() != xb::LinkState::Down)
-          fsm.onBadFrame();
+        if (r != xb::RxResult::End) {
+          Serial.printf("[ble] rx ffe%u unparsed at %u/%u (result %u)%s\n", unsigned(chan), unsigned(off),
+                        unsigned(vn), unsigned(r), chan == 3 ? " - ffe3 ignored" : "");
+          // ffe3 content is unknown (XBRW): never let it invalidate the ffe2 control state.
+          if (chan == 2 && gen == fsm.generation() && fsm.link() != xb::LinkState::Down) fsm.onBadFrame();
+        }
       }
       wait = 0;
     }
@@ -160,6 +236,7 @@ void task(void*) {
           failures = 0;
           backoff = 2000;
           s_linkUi = LinkUi::Connecting;
+          s_rxFrames = 0;
           fsm.onLinkUp(s_link.mtu(), now, s_link.generation());
         } else {
           const AttachFail af = s_link.lastAttachFail();
@@ -241,9 +318,13 @@ void task(void*) {
             break;
           }
           xb::LoadFail why;
+          Serial.printf("[machine] load %u requested: link %u, state %s0x%02X, %lu frames on this link\n",
+                        unsigned(r.id), unsigned(fsm.link()), fsm.stateKnown() ? "" : "unknown/last ",
+                        unsigned(fsm.state()), (unsigned long)s_rxFrames);
           if (fsm.requestLoad(r, now, why)) {
             s_loadedId = r.id;
           } else {
+            Serial.printf("[machine] load refused: %s\n", xb::loadFailText(why));
             radio::release(radio::Owner::Machine);
             postAppEvent(AppEvtType::LoadFailed, uint8_t(why));
           }
@@ -309,9 +390,19 @@ void task(void*) {
       s.txRejected = gate.rejectedCount();
       s.txSent = gate.sentCount();
       s.nowMs = now;
+      s.rxFrames = s_rxFrames;
+      strlcpy(s.machineName, s_link.displayName(), sizeof s.machineName);
       xQueueOverwrite(g_q.machineSnap, &s);
     }
-    for (size_t i = 0; i < nev; ++i) translate(evs[i]);
+    for (size_t i = 0; i < nev; ++i) {
+      if (evs[i].type == xb::FsmEvt::LoadFailed)
+        Serial.printf("[machine] load failed: %s\n", xb::loadFailText(xb::LoadFail(evs[i].arg)));
+      else if (evs[i].type == xb::FsmEvt::StateChanged)
+        Serial.printf("[machine] state -> 0x%02X\n", unsigned(evs[i].arg));
+      else if (evs[i].type == xb::FsmEvt::LoadArmed)
+        Serial.println("[machine] recipe armed - press the button on the machine to brew");
+      translate(evs[i]);
+    }
   }
 }
 }  // namespace

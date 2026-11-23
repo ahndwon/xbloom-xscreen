@@ -92,7 +92,8 @@ TxResult TxGate::check(const uint8_t* data, size_t len, uint16_t& code) {
   if (code == CMD_STATUS_QUERY && phase_ != GatePhase::Cancelling &&
       !(stateKnown_ && isIdleState(lastState_)))
     return TxResult::WrongPhase;
-  if (rule->needKnown && !stateKnown_) return TxResult::WrongPhase;
+  if (rule->needKnown && !stateKnown_ && !(unknownStagingOk_ && phase_ == GatePhase::Staging))
+    return TxResult::WrongPhase;
   if (rule->needIdle && !(stateKnown_ && isIdleState(lastState_))) return TxResult::WrongPhase;
   if (rule->needToken && !cancelToken_) return TxResult::NoToken;
   if (len + 3 > mtu_) return TxResult::TooLong;
