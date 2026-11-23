@@ -11,6 +11,7 @@ void statusUpdate();
 void statusEvent(const AppEvent&);
 void settingsBuild(lv_obj_t*);
 void settingsEvent(const AppEvent&);
+void settingsUpdate();
 void recipesBuild(lv_obj_t*);
 void recipesUpdate();
 void detailBuild(lv_obj_t*);
@@ -42,7 +43,7 @@ const ScreenOps& ops(Scr s) {
       /* Brew     */ {brewBuild, brewUpdate, nullptr, nullptr, false},  // only the explicit Cancel control
       /* Done     */ {doneBuild, doneUpdate, nullptr, nullptr, true},
       /* Status   */ {statusBuild, statusUpdate, statusEvent, nullptr, true},
-      /* Settings */ {settingsBuild, nullptr, settingsEvent, nullptr, true},
+      /* Settings */ {settingsBuild, settingsUpdate, settingsEvent, nullptr, true},
   };
   return kOps[int(s)];
 }

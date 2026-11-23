@@ -11,7 +11,7 @@ namespace ui {
 
 // ======================================================================== Recipe list
 namespace list {
-constexpr int kMaxCards = 60;  // built per visit; the store may hold more (see README "Known gaps")
+constexpr int kMaxCards = 60;  // rendered per page; PREVIOUS / NEXT pages through the whole store
 lv_obj_t *s_cont, *s_rim;
 uint32_t s_cardIds[kMaxCards];
 lv_color_t s_cardColor[kMaxCards];
@@ -104,6 +104,20 @@ void onScroll(lv_event_t*) {
   }
 }
 
+size_t s_page = 0;
+void fill();
+void fillAsync(void*) { fill(); }
+// Page buttons live inside s_cont, which fill() cleans: rebuild asynchronously, never from
+// inside the clicked object's own event.
+void pagePrev(lv_event_t*) {
+  if (s_page) --s_page;
+  lv_async_call(fillAsync, nullptr);
+}
+void pageNext(lv_event_t*) {
+  ++s_page;
+  lv_async_call(fillAsync, nullptr);
+}
+
 void fill() {
   lv_obj_clean(s_cont);
   s_cards = 0;
@@ -113,19 +127,28 @@ void fill() {
                                theme::dim(), 220, 56, sync, nullptr);
   (void)head;
   const size_t n = store::count(orig);
+  const size_t pages = n ? (n + kMaxCards - 1) / kMaxCards : 1;
+  if (s_page >= pages) s_page = pages - 1;
+  const size_t first = s_page * kMaxCards;
+  char m[48];
+  if (s_page > 0) {
+    snprintf(m, sizeof m, "PREVIOUS %u-%u", unsigned(first - kMaxCards + 1), unsigned(first));
+    outlinePill(s_cont, m, theme::dim(), 240, 56, pagePrev, nullptr);
+  }
   xb::Recipe r;
-  for (size_t i = 0; i < n && s_cards < kMaxCards; ++i)
+  for (size_t i = first; i < n && s_cards < kMaxCards; ++i)
     if (store::at(i, orig, r)) card(r);
   if (n == 0) label(s_cont, "No recipes yet", theme::sans20(), theme::dim());
-  if (n > size_t(kMaxCards)) {
-    char m[48];
-    snprintf(m, sizeof m, "+%u more (filter in Settings)", unsigned(n - kMaxCards));
-    label(s_cont, m, theme::sans20(), theme::dim());
+  if (s_page + 1 < pages) {
+    const size_t nf = first + kMaxCards;
+    snprintf(m, sizeof m, "NEXT %u-%u OF %u", unsigned(nf + 1), unsigned(nf + kMaxCards < n ? nf + kMaxCards : n),
+             unsigned(n));
+    outlinePill(s_cont, m, theme::dim(), 240, 56, pageNext, nullptr);
   }
   box(s_cont, 10, 150);
   s_version = store::version();
   lv_obj_update_layout(s_cont);
-  if (s_cards) lv_obj_scroll_to_view(lv_obj_get_child(s_cont, 2), LV_ANIM_OFF);
+  if (s_cards) lv_obj_scroll_to_view(lv_obj_get_child(s_cont, s_page > 0 ? 3 : 2), LV_ANIM_OFF);
   onScroll(nullptr);
 }
 

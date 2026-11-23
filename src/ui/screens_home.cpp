@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <time.h>
 
+#include "lvgl_port.h"
 #include "app/settings.h"
 #include "board.h"
 #include "machine/machine_task.h"
@@ -224,6 +225,7 @@ void fill() {
 
 void build(lv_obj_t* scr) {
   s_list = lv_obj_create(scr);
+  lv_obj_add_event_cb(s_list, [](lv_event_t*) { s_list = nullptr; }, LV_EVENT_DELETE, nullptr);
   lv_obj_remove_style_all(s_list);
   lv_obj_set_size(s_list, 340, 400);
   lv_obj_center(s_list);
@@ -253,6 +255,25 @@ void event(const AppEvent& e) {
 // ======================================================================== Settings
 namespace setts {
 lv_obj_t* s_list;
+// Values the last rebuild rendered; a change (web setup on/off, PIN exchanged or expired, Wi-Fi,
+// account) rebuilds in place keeping the scroll position (review #23).
+struct Shown {
+  bool webSetup, loggedIn, syncing;
+  WifiUi wifi;
+  char pin[7], ip[16];
+} s_shown;
+void remember() {
+  s_shown.webSetup = g.n.webSetup;
+  s_shown.loggedIn = g.n.loggedIn;
+  s_shown.syncing = g.n.syncing;
+  s_shown.wifi = g.n.wifi;
+  strlcpy(s_shown.pin, g.n.webPin, sizeof s_shown.pin);
+  strlcpy(s_shown.ip, g.n.staIp, sizeof s_shown.ip);
+}
+bool changed() {
+  return s_shown.webSetup != g.n.webSetup || s_shown.loggedIn != g.n.loggedIn || s_shown.syncing != g.n.syncing ||
+         s_shown.wifi != g.n.wifi || strcmp(s_shown.pin, g.n.webPin) || strcmp(s_shown.ip, g.n.staIp);
+}
 
 void section(const char* t) {
   lv_obj_t* l = micro(s_list, t, theme::dim());
@@ -338,6 +359,7 @@ void forgetAllFire(void*) {
 }
 
 void rebuild() {
+  remember();
   lv_obj_clean(s_list);
   const settings::Ui u = settings::ui();
   char v[96];
@@ -402,6 +424,7 @@ void rebuild() {
 
 void build(lv_obj_t* scr) {
   s_list = lv_obj_create(scr);
+  lv_obj_add_event_cb(s_list, [](lv_event_t*) { s_list = nullptr; }, LV_EVENT_DELETE, nullptr);
   lv_obj_remove_style_all(s_list);
   lv_obj_set_size(s_list, 340, 420);
   lv_obj_center(s_list);
@@ -413,11 +436,25 @@ void build(lv_obj_t* scr) {
   rebuild();
 }
 
+void rebuildKeepScroll() {
+  const lv_coord_t y = lv_obj_get_scroll_y(s_list);
+  rebuild();
+  lv_obj_update_layout(s_list);
+  lv_obj_scroll_to_y(s_list, y, LV_ANIM_OFF);
+}
+
 void event(const AppEvent& e) {
   if (e.type == AppEvtType::LoginOk || e.type == AppEvtType::RecipesChanged || e.type == AppEvtType::SyncDone ||
       e.type == AppEvtType::SyncFailed || e.type == AppEvtType::WifiUp || e.type == AppEvtType::WifiDown) {
-    if (lv_obj_get_scroll_y(s_list) < 5) rebuild();
+    if (!lv_obj_is_scrolling(s_list)) rebuildKeepScroll();
   }
+}
+
+void update() {
+  // A pressed control (e.g. a hold button) is never deleted under the finger.
+  lv_indev_t* in = hal::lvglTouchIndev();
+  const bool touching = in && in->proc.state == LV_INDEV_STATE_PRESSED;
+  if (!touching && !lv_obj_is_scrolling(s_list) && changed()) rebuildKeepScroll();
 }
 }  // namespace setts
 
@@ -430,5 +467,6 @@ void statusUpdate() { status::update(); }
 void statusEvent(const AppEvent& e) { status::event(e); }
 void settingsBuild(lv_obj_t* s) { setts::build(s); }
 void settingsEvent(const AppEvent& e) { setts::event(e); }
+void settingsUpdate() { setts::update(); }
 
 }  // namespace ui

@@ -1,5 +1,7 @@
 #include "widgets.h"
 
+#include "lvgl_port.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -385,10 +387,29 @@ void holdStop(HoldData* d) {
   lv_obj_set_width(d->bar, 0);
 }
 
+// The hold stays armed only while the finger is down *on* the visible control of the active
+// screen. PRESS_LOCK is cleared on the button, and this is re-checked on every tick, so sliding
+// off and keeping contact elsewhere disarms it (review #5).
+bool holdStillOn(lv_obj_t* btn) {
+  if (lv_obj_has_flag(btn, LV_OBJ_FLAG_HIDDEN) || !lv_obj_is_visible(btn)) return false;
+  if (lv_obj_get_screen(btn) != lv_scr_act()) return false;  // navigation began
+  lv_indev_t* in = hal::lvglTouchIndev();
+  if (!in || in->proc.state != LV_INDEV_STATE_PRESSED) return false;
+  lv_point_t pt;
+  lv_indev_get_point(in, &pt);
+  lv_area_t a;
+  lv_obj_get_coords(btn, &a);
+  return _lv_area_is_point_on(&a, &pt, 0);
+}
+
 void holdTick(lv_timer_t* t) {
   auto* d = static_cast<HoldData*>(t->user_data);
   const uint32_t el = lv_tick_elaps(d->t0);
   lv_obj_t* btn = lv_obj_get_parent(d->bar);
+  if (!holdStillOn(btn)) {
+    holdStop(d);
+    return;
+  }
   const int w = lv_obj_get_width(btn);
   lv_obj_set_width(d->bar, int(int64_t(w) * (el > d->holdMs ? d->holdMs : el) / d->holdMs));
   if (el >= d->holdMs && !d->fired) {
@@ -408,6 +429,7 @@ void holdEvent(lv_event_t* e) {
       break;
     case LV_EVENT_PRESS_LOST:  // finger slid off: abort
     case LV_EVENT_RELEASED:    // lifted early: abort
+    case LV_EVENT_SCROLL_BEGIN:
       holdStop(d);
       break;
     case LV_EVENT_DELETE:
@@ -428,7 +450,8 @@ lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire,
   lv_obj_set_style_border_color(b, theme::danger(), 0);
   lv_obj_set_style_border_width(b, 2, 0);
   lv_obj_set_style_clip_corner(b, true, 0);
-  lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+  // No PRESS_LOCK: LVGL then re-targets the pointer and sends PRESS_LOST when it leaves.
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_PRESS_LOCK);
   lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
   auto* d = static_cast<HoldData*>(lv_mem_alloc(sizeof(HoldData)));
   memset(d, 0, sizeof *d);
