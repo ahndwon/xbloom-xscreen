@@ -19,7 +19,7 @@ lv_obj_t* screenBase() {
 lv_obj_t* box(lv_obj_t* p, int w, int h) {
   lv_obj_t* b = lv_obj_create(p);
   lv_obj_remove_style_all(b);
-  lv_obj_set_size(b, w, LV_MAX(h, theme::kMinTouch));
+  lv_obj_set_size(b, w, h);
   lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
   return b;
 }
@@ -40,7 +40,7 @@ lv_obj_t* micro(lv_obj_t* p, const char* txt, lv_color_t c) {
 
 static lv_obj_t* pillBase(lv_obj_t* p, int w, int h, lv_event_cb_t cb, void* ud) {
   lv_obj_t* b = lv_btn_create(p);
-  lv_obj_set_size(b, w, h);
+  lv_obj_set_size(b, LV_MAX(w, theme::kMinTouch), LV_MAX(h, theme::kMinTouch));
   lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_shadow_width(b, 0, 0);
   lv_obj_set_style_transform_width(b, -4, LV_STATE_PRESSED);  // 120 ms feedback

@@ -52,6 +52,7 @@ constexpr esp_lcd_rgb_timing_t panelTimings() {
 }
 constexpr auto kTimings = panelTimings();
 static_assert(kTimings.pclk_hz > 0, "XB_RGB_PCLK_HZ must be positive");
+static_assert(XB_TRGB_INIT_I2C_HZ > 0, "XB_TRGB_INIT_I2C_HZ must be positive");
 
 #if XB_RGB_SYNC_LAST_FLUSH
 DRAM_ATTR StaticSemaphore_t s_frameSemaphoreStorage;
@@ -79,25 +80,34 @@ bool writeInit(TrgbExpander& io, const PanelCommand (&table)[N]) {
     for (uint8_t i = 0; i < entry.size; ++i) {
       if (!io.transfer9(0x100 | entry.data[i])) return false;
     }
-    if (entry.delayMs) delay(entry.delayMs);
+    // Let the idle task run during the several-second expander transfer.
+    delay(entry.delayMs ? entry.delayMs : 1);
   }
   return true;
 }
 
-bool initRegisters(TrgbExpander& io, bool use28InchPanel) {
-  if (!io.reset(XB_IO_LCD_RST, 20, 10) || !Wire.setClock(1000000)) return false;
-
-  const bool spiReady = io.setLevel(XB_IO_LCD_CS, true) && io.setMode(XB_IO_LCD_CS, true) &&
-                        io.setLevel(XB_IO_LCD_SCK, true) && io.setMode(XB_IO_LCD_SCK, true) &&
-                        io.setMode(XB_IO_LCD_MOSI, true);
+bool writePanelTable(TrgbExpander& io, bool use28InchPanel) {
+  if (!io.reset(XB_IO_LCD_RST, 20, 10) ||
+      !io.setLevel(XB_IO_LCD_CS, true) || !io.setMode(XB_IO_LCD_CS, true) ||
+      !io.setLevel(XB_IO_LCD_SCK, true) || !io.setMode(XB_IO_LCD_SCK, true) ||
+      !io.setMode(XB_IO_LCD_MOSI, true)) return false;
 #ifdef XB_TRGB_PANEL_REV2
-  const bool ok = spiReady && writeInit(io, kInit21Rev2);
   (void)use28InchPanel;
+  return writeInit(io, kInit21Rev2);
 #else
-  const bool ok = spiReady && (use28InchPanel ? writeInit(io, kInit28) : writeInit(io, kInit21));
+  return use28InchPanel ? writeInit(io, kInit28) : writeInit(io, kInit21);
 #endif
-  // Touch and Grove share this bus. Restore the normal clock even if a write failed.
-  return Wire.setClock(400000) && ok;
+}
+
+bool initRegisters(TrgbExpander& io, bool use28InchPanel) {
+  Serial.printf("[lcd] initializing ST7701S over %u Hz I2C (backlight off)\n",
+                unsigned(XB_TRGB_INIT_I2C_HZ));
+  const bool ok = Wire.setClock(XB_TRGB_INIT_I2C_HZ) && writePanelTable(io, use28InchPanel);
+  // Touch and Grove share this bus. The retry also uses the normal clock.
+  if (!Wire.setClock(kTrgbI2cHz)) return false;
+  if (ok) return true;
+  Serial.println("[lcd] init transfer failed; resetting panel and retrying at 400 kHz");
+  return writePanelTable(io, use28InchPanel);
 }
 }  // namespace
 

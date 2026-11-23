@@ -125,7 +125,7 @@ void fill() {
   const bool orig = settings::ui().showOriginal;
   box(s_cont, 10, 150);  // lets the first card reach the centre
   lv_obj_t* head = outlinePill(s_cont, g.n.loggedIn ? (g.n.syncing ? "SYNCING..." : "SYNC") : "LOG IN / SET UP",
-                               theme::dim(), 220, 56, sync, nullptr);
+                               theme::dim(), 220, theme::kMinTouch, sync, nullptr);
   (void)head;
   const size_t n = store::count(orig);
   const size_t pages = n ? (n + kMaxCards - 1) / kMaxCards : 1;
@@ -134,7 +134,7 @@ void fill() {
   char m[48];
   if (s_page > 0) {
     snprintf(m, sizeof m, "PREVIOUS %u-%u", unsigned(first - kMaxCards + 1), unsigned(first));
-    outlinePill(s_cont, m, theme::dim(), 240, 56, pagePrev, nullptr);
+    outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pagePrev, nullptr);
   }
   xb::Recipe r;
   for (size_t i = first; i < n && s_cards < kMaxCards; ++i)
@@ -144,7 +144,7 @@ void fill() {
     const size_t nf = first + kMaxCards;
     snprintf(m, sizeof m, "NEXT %u-%u OF %u", unsigned(nf + 1), unsigned(nf + kMaxCards < n ? nf + kMaxCards : n),
              unsigned(n));
-    outlinePill(s_cont, m, theme::dim(), 240, 56, pageNext, nullptr);
+    outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pageNext, nullptr);
   }
   box(s_cont, 10, 150);
   s_version = store::version();

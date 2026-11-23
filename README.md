@@ -25,6 +25,9 @@ Design and rationale in [`PLAN.md`](PLAN.md) (revision 2.2) and [`REVIEW.md`](RE
 | T-RGB 2.8" full circle, 480×480 ST7701S | GT911 (0x5D or 0x14) | `t_rgb_21` selects the 2.8" init table when GT911 is detected |
 | T-Display-S3 AMOLED 1.75", 466×466 CO5300 H0175Y003AM | CST9217 (0x5A) | `tdisplay_amoled_175` |
 
+A T-RGB 2.8" board with missing or nonfunctional touch is unsupported because the firmware uses GT911
+detection to select its panel initialization table.
+
 The boards use an ESP32-S3R8 with 16 MB QIO flash and 8 MB octal PSRAM (`qio_opi`). The firmware supports
 the xBloom Studio and was implemented from protocol observations of machine firmware V12.0D.500.
 
@@ -40,10 +43,11 @@ the xBloom Studio and was implemented from protocol observations of machine firm
 | AW9364 backlight | GPIO 46 |
 | XL9535 (0x20) touch reset / power enable | IO1 / IO2 (drive power enable high) |
 | XL9535 LCD CS / MOSI / SCK / reset | IO3 / IO4 / IO5 / IO6 |
-| XL9535 SD chip select | IO7 (left as input) |
+| XL9535 SD chip select | IO7 (preserved, input at expander power-on) |
 
-Power comes through a TP4065 charger and RT9080 LDO. Settings → About shows the raw battery sense voltage
-when available. Measure on battery power with USB disconnected because the charger skews the ADC reading.
+Power comes through a TP4065 charger and RT9080 LDO. Settings → About shows the raw battery sense voltage,
+sampled on demand at most once every 10 seconds. Measure on battery power with USB disconnected because
+the charger skews the ADC reading.
 The Home battery icon stays neutral because the board has no VBUS or charge-state telemetry. TLS uses SNTP
 to obtain time after a cold boot. Cached and built-in recipes remain accessible offline.
 
@@ -53,7 +57,7 @@ PCF8563 RTC and the No-Battery Mode setting.
 
 **BOOT (GPIO 0):** short press wakes the screen or goes back. Hold for three seconds from Home or a
 screen with back navigation to open Settings. The serial log and Settings → About show the detected
-touch model. BOOT wake and back work when touch is absent.
+touch model. BOOT wake and back work on supported boards without touch.
 
 ## Build
 
@@ -82,6 +86,7 @@ Compile-time switches (all default to the safe setting):
 | `XB_CENTER_POUR_QUALIFIED` | `0` | Centre pours stay unsendable until their `00 00` encoding is qualified on a water-only run (PLAN R14). |
 | `XB_QUALIFIED_CUP_MASK` | `1<<2` | Vessel types whose A8 values (110, 90) are qualified; only xDripper/Omni (cupType 2) by default (PLAN R4). |
 | `XB_QSPI_HZ` | 40 MHz | AMOLED panel clock. LilyGO's example uses 8 MHz. |
+| `XB_TRGB_INIT_I2C_HZ` | `400000` | T-RGB panel initialization clock. Set to `1000000` to try LilyGO's speed, which exceeds the XL9535's 400 kHz rating. |
 | `XB_RGB_PCLK_HZ` | 8 MHz / 10 MHz | T-RGB pixel clock in Hz. The V2 default is 10 MHz. |
 | `XB_RGB_SYNC_LAST_FLUSH` | `1` | T-RGB waits up to one frame before copying the last LVGL flush. Set to `0` to disable the wait. |
 | `XB_TOUCH_SWAP_XY`, `XB_TOUCH_MIRROR_X`, `XB_TOUCH_MIRROR_Y` | `0` | T-RGB touch orientation. Swapping is applied before mirroring and clamping to 0…479. |
@@ -95,12 +100,16 @@ pause / resume code literal appears anywhere in `src/` or our libraries outside
 
 ### T-RGB display bandwidth
 
-The ST7701S is initialized with 9-bit SPI via the expander at 1 MHz I²C. The bus returns to 400 kHz for
-touch and Grove. The RGB peripheral reads one 460,800-byte PSRAM framebuffer, at 16 MB/s during active
-pixels on the 8 MHz panel (about 27 fps) and 20 MB/s on the 10 MHz V2 panel (about 34 fps). LVGL uses two
-24-row buffers in internal DMA-capable SRAM (46,080 bytes total) to reduce PSRAM traffic and leave room
-for radio and TLS allocations. If internal allocation fails, the firmware logs and allocates the pair in
-PSRAM. `esp_lcd_panel_draw_bitmap` copies each rectangle to the framebuffer and writes back its cache lines.
+The ST7701S is initialized with 9-bit SPI via the expander at 400 kHz I²C by default. LilyGO measured
+about 6 seconds at this speed. Expect the backlight to stay off until initialization completes and the
+boot screen is drawn. A failed init transfer returns the bus to 400 kHz, resets the panel, and retries
+the full table once. Touch and Grove run at 400 kHz.
+
+The RGB peripheral reads one 460,800-byte PSRAM framebuffer, at 16 MB/s during active pixels on the 8 MHz
+panel (about 27 fps) and 20 MB/s on the 10 MHz V2 panel (about 34 fps). LVGL uses one 24-row draw buffer
+(23,040 bytes) in internal DMA-capable SRAM, with a logged PSRAM fallback. The firmware logs free internal
+heap and the largest free block after LVGL initializes. `esp_lcd_panel_draw_bitmap` copies each rectangle
+to the framebuffer and writes back its cache lines before the draw buffer is reused.
 
 The pinned Arduino SDK uses 80 MHz octal PSRAM and has `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` enabled and
 `CONFIG_LCD_RGB_ISR_IRAM_SAFE` disabled. ESP-IDF 4.4.6 exposes a single framebuffer with continuous scanout
@@ -223,11 +232,13 @@ Firmware builds and host tests do not qualify the display or other peripherals o
   updates. Check that the rim is centered without clipping. Garbled or shifted colours from power-up
   on a V2 panel call for `t_rgb_21_rev2`.
 - **Scanout under load:** Watch for image shifting, flicker or persistent tearing during BLE plus Wi-Fi
-  activity, full-screen transitions and NVS/LittleFS writes. Check the heap thresholds in PLAN §3 and
-  confirm a transient shift clears promptly.
+  activity, full-screen transitions and NVS/LittleFS writes. Check minimum free internal heap and the
+  largest free block during a BLE-connected TLS handshake and redraw against PLAN §3. Confirm a transient
+  shift clears promptly.
 - **Touch:** Test the center and all four cardinal directions, drags, releases and wake. Check FT3267
   on the half-circle variant, CST820 on the full-circle variant, and GT911 on the 2.8" variant. Adjust
-  `XB_TOUCH_*` flags for the panel orientation if needed. Confirm BOOT back and wake with touch absent.
+  `XB_TOUCH_*` flags for the panel orientation if needed. Confirm BOOT back and wake on a 2.1" board with
+  touch absent.
 - **Backlight:** Check low, mid and high, idle dimming, screen off and wake. Sweep all 16 nonzero pulse
   steps on the bench, including increases that wrap the step counter. [AW9364 datasheet](https://doc.awinic.com/doc/20230609wm/9f53ac5f-650f-41d3-9787-4aabfabd27cc.pdf)
 - **Battery:** With USB unplugged, compare Settings → About battery sense against a multimeter across

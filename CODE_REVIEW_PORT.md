@@ -34,3 +34,18 @@ Reviewed `223e742..7d5952c` against LilyGO T-RGB `359c03f`, the installed Arduin
 - The forbidden-opcode check passed in each release build. Resolved PlatformIO configuration also includes the pre-script in `dev`. The unchanged eight-entry TX allowlist excludes start, pause and resume, and the only product GATT write remains in `BleLink::send`. The new LilyGO MIT file matches upstream byte for byte. The revision, date, table provenance and touch-driver inventory in `THIRD_PARTY.md:16` agree with the checked sources.
 
 **Verdict — Request changes.** Address the expander clock and GT911 reset/report handling before release. The builds and host tests passed. Physical cold boot, touch continuity, scanout under load, backlight and battery measurements, and peak radio/TLS heap use remain unverified.
+
+## Fix log
+
+1. **Expander clock.** The 9-bit panel init defaults to 400 kHz. `XB_TRGB_INIT_I2C_HZ=1000000` opts into LilyGO's speed. A failed transfer restores 400 kHz, resets the panel, and retries the whole table once. The table loop yields between commands, and the backlight stays off until the boot screen is drawn.
+2. **GT911 detection.** After CST820 and FT3267 fail, SensorLib runs the INT/reset address-selection sequence at `0x5D`, then `0x14` if needed. The `t_rgb_21` environment selects the 2.8-inch table only after GT911 is detected. The README documents the touch requirement for the 2.8-inch board.
+3. **GT911 polling.** The HAL checks the `0x814E` ready bit, reads the first contact before acknowledging the report, and releases on a ready report with zero contacts. It holds the previous coordinates for one missed LVGL poll. Native tests cover a missed report, a fresh release, and expiry after a second miss.
+4. **LVGL draw buffer.** T-RGB uses one 24-row internal SRAM buffer with a PSRAM fallback. The boot log reports free internal heap and the largest free block after LVGL initialization. AMOLED retains its two PSRAM buffers.
+5. **Control sizes.** `box()` honors the requested height. Interactive pills enforce a 64 px minimum, including recipe sync, paging, and Stop sync and send. The approval screen separates Stop sync and send from Home and Hold to cancel.
+6. **Setup hit targets.** The keyboard and Skip buttons have separate hit rectangles. Skip uses a 64 × 64 px target on both the setup and keyboard screens.
+7. **Setup address.** The SSID and passphrase each use one line, and `http://192.168.4.1` has its own centered line. Setup errors use the existing toast so they can wrap without competing for space with the buttons.
+8. **Battery ADC.** Home skips the T-RGB ADC. Settings → About requests a sample on demand and reuses it for 10 seconds.
+9. **No-Battery Mode.** The AMOLED selector saves the new setting only after successful SY6970 readback. A failure keeps the existing setting and shows an error toast.
+10. **SD chip select.** The README and HAL comment describe IO7 as preserved and an input at expander power-on.
+
+All three requested firmware environments built and passed the forbidden-opcode check. All 133 native tests passed. A host LVGL run at 480 and 466 px verified that the address fits on a centered line and that a tap at the bottom center of the keyboard button opens the keyboard. A separate tap activated Skip on both sizes. Cold boot, I²C retry, physical touch continuity, PMIC failure handling, and heap headroom during a BLE-connected TLS handshake still need hardware verification.

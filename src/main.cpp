@@ -75,6 +75,9 @@ void setup() {
   if (!bs.psram) haltDiagnostic("PSRAM not found", false);   // LVGL buffers and caches live there
   if (!bs.display) haltDiagnostic(bs.power ? "display init failed" : hal::powerFailureReason(u.noBattery), false);
   if (!hal::lvglPortBegin()) haltDiagnostic("LVGL buffers failed", false);
+#if defined(XB_BOARD_TRGB21)
+  heapReport("LVGL init");
+#endif
   if (!bs.power) haltDiagnostic(hal::powerFailureReason(u.noBattery), true);
   theme::apply();
   lv_obj_t* scr = ui::screenBase();

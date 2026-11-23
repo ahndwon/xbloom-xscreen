@@ -33,7 +33,7 @@ bool writeRegister(uint8_t reg, uint8_t value) {
 }  // namespace
 
 bool TrgbExpander::begin() {
-  // Preserve the other GPIOs, including the SD chip select (IO7, input at reset).
+  // Preserve the other GPIOs, including the SD chip select (IO7, input at expander power-on).
   return readRegister(kOutputReg, outputs_) && readRegister(kDirectionReg, directions_);
 }
 

@@ -38,7 +38,7 @@ bool Display::pushPixels(int x1, int y1, int x2, int y2, const uint16_t* pixels,
   return s_display.pushPixels(x1, y1, x2, y2, pixels);
 }
 
-PowerStatus powerStatus() { return s_power.status(); }
+PowerStatus powerStatus(bool) { return s_power.status(); }
 bool supportsBatteryDisconnect() { return true; }
 bool setBatteryDisconnected(bool disconnected) { return s_power.setBatfetDisabled(disconnected); }
 const char* powerFailureReason(bool noBattery) {

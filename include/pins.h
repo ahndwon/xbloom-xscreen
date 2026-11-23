@@ -29,6 +29,10 @@
 #define XB_IO_LCD_SCK 5
 #define XB_IO_LCD_RST 6
 
+#ifndef XB_TRGB_INIT_I2C_HZ
+#define XB_TRGB_INIT_I2C_HZ 400000
+#endif
+
 // ESP-IDF 4.4 data_gpio_nums order, D0 to D15.
 #ifdef XB_TRGB_PANEL_REV2
 #define XB_RGB_DATA_PINS {43, 7, 6, 5, 3, 14, 13, 12, 11, 10, 9, 44, 21, 18, 17, 16}

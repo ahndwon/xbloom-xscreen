@@ -29,11 +29,16 @@ struct DrawBuffers {
 DrawBuffers allocateDrawBuffers(uint32_t caps) {
   constexpr size_t bytes = kDrawPixels * sizeof(lv_color_t);
   auto* first = static_cast<lv_color_t*>(heap_caps_malloc(bytes, caps));
+#if defined(XB_BOARD_TRGB21)
+  // The RGB flush copies synchronously into the scanout framebuffer.
+  return {first, nullptr};
+#else
   if (!first) return {};
   auto* second = static_cast<lv_color_t*>(heap_caps_malloc(bytes, caps));
   if (second) return {first, second};
   heap_caps_free(first);
   return {};
+#endif
 }
 
 void flushCb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
@@ -71,7 +76,7 @@ bool lvglPortBegin() {
   DrawBuffers buffers = {};
 #if defined(XB_BOARD_TRGB21)
   buffers = allocateDrawBuffers(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
-  if (!buffers.first) Serial.println("[lcd] internal LVGL buffers unavailable; using PSRAM");
+  if (!buffers.first) Serial.println("[lcd] internal LVGL buffer unavailable; using PSRAM");
 #endif
   if (!buffers.first) buffers = allocateDrawBuffers(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!buffers.first) return false;
@@ -88,7 +93,7 @@ bool lvglPortBegin() {
   s_dispDrv.full_refresh = 0;
   if (!lv_disp_drv_register(&s_dispDrv)) {
     heap_caps_free(buffers.first);
-    heap_caps_free(buffers.second);
+    if (buffers.second) heap_caps_free(buffers.second);
     return false;
   }
 

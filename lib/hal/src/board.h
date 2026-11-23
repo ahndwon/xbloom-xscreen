@@ -33,7 +33,8 @@ struct BoardStatus {
 
 BoardStatus boardBegin(bool noBattery);
 Display& display();
-PowerStatus powerStatus();
+// Pass false to skip an on-demand battery ADC sample on boards without VBUS telemetry.
+PowerStatus powerStatus(bool sampleBattery = true);
 bool supportsBatteryDisconnect();
 bool setBatteryDisconnected(bool disconnected);
 const char* powerFailureReason(bool noBattery);

@@ -9,19 +9,30 @@
 #include "ui.h"
 
 namespace ui {
+namespace {
+void skipButton(lv_obj_t* scr, lv_event_cb_t cb) {
+  lv_obj_t* sk = box(scr, theme::kMinTouch, theme::kMinTouch);
+  lv_obj_add_flag(sk, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(sk, cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_align(sk, LV_ALIGN_CENTER, 0, 199);
+  lv_obj_center(label(sk, "skip", theme::sans20(), theme::dim()));
+}
+}  // namespace
 
 // ======================================================================== Setup
 namespace setup {
-lv_obj_t *s_qr, *s_ssid, *s_pass, *s_url, *s_msg;
+lv_obj_t *s_qr, *s_ssid, *s_pass;
 char s_shown[64] = "";
+char s_lastError[sizeof g.n.lastErrText] = "";
 
 void toKeyboard(lv_event_t*) { replace(Scr::Keyboard); }
 void skip(lv_event_t*) { home(); }
 
 void build(lv_obj_t* scr) {
   s_shown[0] = 0;
+  s_lastError[0] = 0;
   postNet(NetCmdType::StartPortal);
-  lv_obj_t* t = micro(scr, "SET UP WITH YOUR PHONE", theme::text());
+  lv_obj_t* t = label(scr, "Set up with your phone", theme::sans20(), theme::text());
   lv_obj_align(t, LV_ALIGN_CENTER, 0, -185);
   lv_obj_t* sq = lv_obj_create(scr);
   lv_obj_remove_style_all(sq);
@@ -29,7 +40,7 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_bg_color(sq, theme::raised(), 0);
   lv_obj_set_style_bg_opa(sq, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(sq, 20, 0);
-  lv_obj_align(sq, LV_ALIGN_CENTER, 0, -80);
+  lv_obj_align(sq, LV_ALIGN_CENTER, 0, -87);
   lv_obj_clear_flag(sq, LV_OBJ_FLAG_SCROLLABLE);
   // white modules on a dark square would not scan; the QR itself is dark-on-white with a quiet zone
   s_qr = lv_qrcode_create(sq, 140, theme::base(), theme::text());
@@ -37,26 +48,17 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_border_width(s_qr, 8, 0);  // 4-module quiet zone at this size
   lv_obj_center(s_qr);
   lv_obj_t* grid = box(scr, theme::kSafe, LV_SIZE_CONTENT);
-  lv_obj_align(grid, LV_ALIGN_CENTER, 0, 40);
+  lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, theme::kCenter + 4);
   lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  micro(grid, "SSID", theme::dim());
-  s_ssid = label(grid, "...", theme::sans20(), theme::text());
-  micro(grid, "PASS", theme::dim());
-  s_pass = label(grid, "...", theme::sans20(), theme::text());
-  s_url = micro(grid, "THEN OPEN HTTP://192.168.4.1", theme::dim());
-  s_msg = label(scr, "", theme::sans20(), theme::danger());
-  lv_obj_set_width(s_msg, theme::scale(300));
-  lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(s_msg, LV_ALIGN_CENTER, 0, 108);
-  lv_obj_t* kb = pill(scr, "USE KEYBOARD INSTEAD", theme::text(), theme::onAccent(), theme::scale(260),
+  s_ssid = label(grid, "SSID  ...", theme::sans20(), theme::text());
+  s_pass = label(grid, "PASS  ...", theme::sans20(), theme::text());
+  micro(grid, "THEN OPEN", theme::dim());
+  label(grid, "http://192.168.4.1", theme::sans20(), theme::text());
+  lv_obj_t* kb = pill(scr, "USE KEYBOARD INSTEAD", theme::text(), theme::onAccent(), theme::scale(286),
                       theme::kMinTouch, toKeyboard, nullptr);
-  lv_obj_align(kb, LV_ALIGN_CENTER, 0, 150);
-  lv_obj_t* sk = label(scr, "skip", theme::sans20(), theme::dim());
-  lv_obj_add_flag(sk, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_ext_click_area(sk, 24);
-  lv_obj_add_event_cb(sk, skip, LV_EVENT_CLICKED, nullptr);
-  lv_obj_align(sk, LV_ALIGN_CENTER, 0, 198);
+  lv_obj_align(kb, LV_ALIGN_CENTER, 0, 132);
+  skipButton(scr, skip);
 }
 
 void update() {
@@ -66,10 +68,13 @@ void update() {
     lv_qrcode_update(s_qr, q, strlen(q));
     creds::zero(q, sizeof q);
     strlcpy(s_shown, g.n.portalSsid, sizeof s_shown);
-    lv_label_set_text(s_ssid, g.n.portalSsid);
-    lv_label_set_text(s_pass, g.n.portalPass);
+    lv_label_set_text_fmt(s_ssid, "SSID  %s", g.n.portalSsid);
+    lv_label_set_text_fmt(s_pass, "PASS  %s", g.n.portalPass);
   }
-  lv_label_set_text(s_msg, g.n.lastErrText);
+  if (strcmp(s_lastError, g.n.lastErrText) != 0) {
+    strlcpy(s_lastError, g.n.lastErrText, sizeof s_lastError);
+    toast(s_lastError);
+  }
 }
 
 void event(const AppEvent& e) {
@@ -237,11 +242,7 @@ void build(lv_obj_t* scr) {
   static const char* ctlMap[] = {"s-z", "SPACE", "DEL", "OK", ""};
   lv_btnmatrix_set_map(s_ctl, ctlMap);
   lv_obj_add_event_cb(s_ctl, ctlCb, LV_EVENT_VALUE_CHANGED, nullptr);
-  lv_obj_t* sk = label(scr, "skip", theme::sans20(), theme::dim());
-  lv_obj_add_flag(sk, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_ext_click_area(sk, 24);
-  lv_obj_add_event_cb(sk, skipCb, LV_EVENT_CLICKED, nullptr);
-  lv_obj_align(sk, LV_ALIGN_CENTER, 0, 190);
+  skipButton(scr, skipCb);
   prompt();
 }
 

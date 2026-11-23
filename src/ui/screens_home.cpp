@@ -124,7 +124,7 @@ void update() {
   dotIconSet(s_wifi, Icon::Wifi, g.n.wifi == WifiUi::Up || g.n.wifi == WifiUi::Portal ? theme::text()
                                  : g.n.haveWifiCreds ? theme::dim() : theme::muted());
   dotIconSet(s_user, Icon::User, g.n.loggedIn ? (g.n.sessionSuspect ? theme::warn() : theme::text()) : theme::muted());
-  const hal::PowerStatus ps = hal::powerStatus();
+  const hal::PowerStatus ps = hal::powerStatus(/*sampleBattery=*/false);
   lv_color_t battery = theme::muted();
   if (ps.present && ps.vbusKnown && ps.battMv) battery = ps.battMv > 3500 ? theme::text() : theme::warn();
   dotIconSet(s_batt, Icon::Battery, battery);
@@ -323,9 +323,13 @@ void onSleep(lv_event_t* e) {
 }
 void onBattery(lv_event_t* e) {
   settings::Ui u = settings::ui();
-  u.noBattery = intptr_t(lv_event_get_user_data(e)) == 1;
+  const bool disconnected = intptr_t(lv_event_get_user_data(e)) == 1;
+  if (!hal::setBatteryDisconnected(disconnected)) {
+    toast("No-Battery Mode readback failed");
+    return;
+  }
+  u.noBattery = disconnected;
   settings::setUi(u);
-  hal::setBatteryDisconnected(u.noBattery);
   rebuild();
 }
 void onOriginal(lv_event_t* e) {

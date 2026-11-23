@@ -4,6 +4,8 @@
 
 namespace hal {
 
+inline constexpr uint32_t kTrgbI2cHz = 400000;
+
 class TrgbExpander {
  public:
   bool begin();

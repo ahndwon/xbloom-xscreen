@@ -109,13 +109,14 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_text_align(s_cancelMsg, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_cancelMsg, LV_ALIGN_CENTER, 0, 100);
   s_cancel = holdButton(scr, "HOLD TO CANCEL", 1500, cancelFire, nullptr);
-  lv_obj_set_size(s_cancel, 200, 64);
-  lv_obj_align(s_cancel, LV_ALIGN_CENTER, 0, 150);
-  s_back = pill(scr, "HOME", theme::text(), theme::onAccent(), 200, 64, backCb, nullptr);
-  lv_obj_align(s_back, LV_ALIGN_CENTER, 0, 150);
+  lv_obj_set_size(s_cancel, 200, theme::kMinTouch);
+  lv_obj_align(s_cancel, LV_ALIGN_CENTER, 0, 184);
+  s_back = pill(scr, "HOME", theme::text(), theme::onAccent(), 200, theme::kMinTouch, backCb, nullptr);
+  lv_obj_align(s_back, LV_ALIGN_CENTER, 0, 184);
   lv_obj_add_flag(s_back, LV_OBJ_FLAG_HIDDEN);
-  s_stopSync = pill(scr, "STOP SYNC AND SEND", theme::text(), theme::onAccent(), 240, 56, stopSyncCb, nullptr);
-  lv_obj_align(s_stopSync, LV_ALIGN_CENTER, 0, 92);
+  s_stopSync = pill(scr, "STOP SYNC AND SEND", theme::text(), theme::onAccent(), 268, theme::kMinTouch,
+                    stopSyncCb, nullptr);
+  lv_obj_align(s_stopSync, LV_ALIGN_CENTER, 0, 114);
   lv_obj_add_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);
   s_override[0] = 0;
   s_retry = false;
