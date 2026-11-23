@@ -39,6 +39,23 @@ void load(Scr s) {
   lv_obj_t* scr = screenBase();
   lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, nullptr);
   ops(s).build(scr);
+  // LVGL 8.3 crashes (NULL deref in lv_scr_load_anim) when a new load starts while a
+  // previous fade is still running, e.g. home() then go(Setup) back-to-back at boot.
+  // Finish the pending load ourselves first.
+  if (lv_disp_t* d = lv_disp_get_default()) {
+    if (lv_obj_t* pending = d->scr_to_load) {
+      lv_obj_t* old = lv_scr_act();
+      const bool delOld = d->del_prev;
+      lv_anim_del(pending, nullptr);
+      lv_obj_set_pos(pending, 0, 0);
+      lv_obj_remove_local_style_prop(pending, LV_STYLE_OPA, 0);
+      d->scr_to_load = nullptr;
+      d->del_prev = false;
+      d->prev_scr = nullptr;
+      lv_scr_load(pending);
+      if (delOld && old && old != pending) lv_obj_del(old);
+    }
+  }
   lv_scr_load_anim(scr, LV_SCR_LOAD_ANIM_FADE_ON, theme::kTransitionMs, 0, true);  // old screen deleted
 }
 
