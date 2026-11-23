@@ -35,6 +35,7 @@ enum class LoadState : uint8_t {
 enum class LoadFail : uint8_t {
   None, NotReady, Busy, MtuTooSmall, TooLong, Unsendable, NotIdle, Preflight, NoWater,
   StageDose, StageCup, LinkLost, NotLoaded,
+  RxLost,   // a notification was lost before any staging frame: nothing staged, try again
 };
 const char* loadFailText(LoadFail f);
 
@@ -50,6 +51,14 @@ enum class FsmEvt : uint8_t {
 struct FsmEvent {
   FsmEvt type;
   uint8_t arg;   // LoadFail, BrewPhase, step number, state byte
+};
+
+// Immutable record of the latest brew outcome, captured when the tracker reports it. `seq`
+// increments per outcome (0 = none yet) so a consumer can reconcile even if the event is lost.
+struct TerminalResult {
+  uint32_t seq = 0;
+  BrewPhase phase = BrewPhase::Idle;
+  BrewView view;
 };
 
 struct FsmTimings {
@@ -71,16 +80,21 @@ class MachineFsm {
  public:
   explicit MachineFsm(TxGate& gate, const FsmTimings& t = FsmTimings()) : gate_(gate), t_(t) {}
 
-  void onLinkUp(size_t mtu, uint32_t now);
+  // `gen` identifies the BLE connection. Frames tagged with another generation (queued before a
+  // disconnect and drained after the reconnect) are discarded and never reach the FSM.
+  void onLinkUp(size_t mtu, uint32_t now, uint32_t gen = 0);
   void onLinkDown(uint32_t now);
   void onRxOverflow(uint32_t now);
+  // `now` is the frame's arrival time (it may precede the latest tick). Evidence is accepted only
+  // if it arrived after the write it answers.
   void onFrame(const RxFrame& f, uint32_t now);
+  void onFrame(const RxFrame& f, uint32_t now, uint32_t gen);
   void tick(uint32_t now);
 
   bool requestLoad(const Recipe& r, uint32_t now, LoadFail& why);
   bool requestCancel(uint32_t now);
   bool requestRefreshInfo(uint32_t now);
-  bool canLoad(LoadFail* why = nullptr) const;
+  bool canLoad(LoadFail* why = nullptr) const;  // cached view for the UI; the load re-verifies
   bool canCancel() const;
   void acknowledgeOutcome();  // UI left the result screen: clear terminal load state
 
@@ -98,14 +112,19 @@ class MachineFsm {
   LoadFail lastLoadFail() const { return lastFail_; }
   int loadStep() const { return step_; }
   CancelState cancelState() const { return cancel_; }
+  const TerminalResult& terminal() const { return terminal_; }
   const BrewTracker& tracker() const { return tracker_; }
   BrewTracker& tracker() { return tracker_; }
   uint32_t rxOverflows() const { return rxOverflow_; }
   uint32_t rxBadFrames() const { return rxBad_; }
+  uint32_t staleFramesDropped() const { return staleDropped_; }
+  uint32_t generation() const { return gen_; }
   void countBadFrame() { ++rxBad_; }
 
  private:
-  enum class Sess : uint8_t { None, WaitState, Home, Info, Done };
+  // WaitState: A4 sent, waiting for the first state. IdleSeen: that state was idle; 8022 is sent
+  // from tick(), i.e. only after every frame already queued has been consumed.
+  enum class Sess : uint8_t { None, WaitState, IdleSeen, Home, Info, Done };
   enum class Refresh : uint8_t { None, Handshake, Info };
 
   void push(FsmEvt t, uint8_t arg = 0);
@@ -120,6 +139,8 @@ class MachineFsm {
   void loadTick(uint32_t now);
   void cancelTick(uint32_t now);
   void checkTracker(uint32_t now);
+  void sessionDone();
+  bool afterStep(uint32_t now) const { return int32_t(now - stepAt_) >= 0; }
   bool loadWriting() const {
     return load_ == LoadState::Handshake || load_ == LoadState::Settle || load_ == LoadState::InfoWait ||
            load_ == LoadState::StageDose || load_ == LoadState::StageCup;
@@ -151,6 +172,7 @@ class MachineFsm {
   bool ackSeen_ = false;
   uint16_t awaitAck_ = 0;
   bool freshIdle_ = false;
+  bool idleSinceA4_ = false;   // idle observed after the load's own A4 (bounded-age evidence)
   bool nonIdleSinceQuery_ = false;
   bool infoSinceRequest_ = false;
   bool armedStateSeen_ = false;
@@ -164,8 +186,10 @@ class MachineFsm {
   bool cancelAck_ = false;
 
   BrewTracker tracker_;
+  TerminalResult terminal_;
   bool brewReported_ = false;
-  uint32_t rxOverflow_ = 0, rxBad_ = 0;
+  uint32_t rxOverflow_ = 0, rxBad_ = 0, staleDropped_ = 0;
+  uint32_t gen_ = 0;
 
   FsmEvent evq_[24];
   uint8_t evHead_ = 0, evCount_ = 0;

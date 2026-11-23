@@ -35,6 +35,12 @@ struct Harness {
     xb::RxFrame f;
     while (xb::nextRxFrame(v.data(), v.size(), off, f) == xb::RxResult::Ok) fsm.onFrame(f, now);
   }
+  void feedGen(const std::vector<uint8_t>& v, uint32_t gen, uint32_t at) {
+    size_t off = 0;
+    xb::RxFrame f;
+    while (xb::nextRxFrame(v.data(), v.size(), off, f) == xb::RxResult::Ok) fsm.onFrame(f, at, gen);
+  }
+  void stateGen(uint8_t s, uint32_t gen) { feedGen(rxFrame(xb::EVT_STATE, {s, 0, 0, 0}), gen, now); }
   void state(uint8_t s) { feed(rxFrame(xb::EVT_STATE, {s, 0, 0, 0})); }
   void ack(uint16_t code) { feed(rxFrame(code, {})); }
   void evt(uint16_t code, uint8_t arg = 0) { feed(rxFrame(code, {arg, 0, 0, 0})); }

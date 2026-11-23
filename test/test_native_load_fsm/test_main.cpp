@@ -22,6 +22,7 @@ static const C kSession = {CMD_HANDSHAKE, CMD_STATUS_QUERY, CMD_INFO_REQUEST};
 static void loadToDose(Harness& h) {
   LoadFail why;
   TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.state(0x01);           // idle reported after the load's own A4
   h.advance(550);          // A4 wait -> 8022
   h.state(0x01);           // fresh idle after the query
   h.advance(2000);         // settle -> info request
@@ -116,6 +117,7 @@ static void test_no_fresh_idle_zero_staging_writes() {
   h.connectIdle();
   LoadFail why;
   TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.state(0x01);
   h.advance(550);
   h.advance(2100);  // no state frame after the query
   TEST_ASSERT_TRUE(h.popUntil(FsmEvt::LoadFailed));
@@ -128,6 +130,7 @@ static void test_non_idle_before_staging_aborts() {
   h.connectIdle();
   LoadFail why;
   h.fsm.requestLoad(sendable(), h.now, why);
+  h.state(0x01);
   h.advance(550);
   h.state(0x01);
   h.state(0x22);  // machine-side start during settle
@@ -140,6 +143,7 @@ static void test_preflight_no_water_and_stale_info() {
   h.connectIdle();
   LoadFail why;
   h.fsm.requestLoad(sendable(), h.now, why);
+  h.state(0x01);
   h.advance(550);
   h.state(0x01);
   h.advance(2000);
@@ -151,6 +155,7 @@ static void test_preflight_no_water_and_stale_info() {
   Harness h2;
   h2.connectIdle();
   h2.fsm.requestLoad(sendable(), h2.now, why);
+  h2.state(0x01);
   h2.advance(550);
   h2.state(0x01);
   h2.advance(2000);
@@ -232,6 +237,7 @@ static void test_disconnect_at_every_step() {
     h.connectIdle();
     LoadFail why;
     h.fsm.requestLoad(sendable(), h.now, why);
+    h.state(0x01);
     if (step >= 1) { h.advance(550); h.state(0x01); }
     if (step >= 2) { h.advance(2000); h.info(); h.advance(50); }
     if (step >= 3) { h.ack(CMD_BYPASS_DOSE); h.advance(400); }
@@ -369,6 +375,211 @@ static void test_too_long_for_mtu_fails_before_staging() {
   TEST_ASSERT_EQUAL(n, h.t.sent.size());
 }
 
+// ---- review fixes: lost control traffic, stale idle, reconnect replay, pre-blob 0x1F ----
+
+static size_t stagingWrites(const Harness& h) {
+  return h.countCode(CMD_BYPASS_DOSE) + h.countCode(CMD_SET_CUP) + h.countCode(CMD_POURS_GRIND) +
+         h.countCode(CMD_POURS_NO_GRIND);
+}
+
+// Overflow injected immediately before each write of the load: the write never happens.
+static void test_overflow_before_each_write() {
+  for (int k = 0; k < 5; ++k) {
+    Harness h;
+    h.connectIdle();
+    LoadFail why;
+    TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+    h.state(0x01);
+    if (k >= 1) { h.advance(550); h.state(0x01); }      // 8022 written, fresh idle
+    if (k >= 2) { h.advance(2000); h.info(); }            // info written and answered
+    if (k >= 3) { h.advance(50); h.ack(CMD_BYPASS_DOSE); } // A6 written and ACKed
+    if (k >= 4) { h.advance(400); h.ack(CMD_SET_CUP); }    // A8 written and ACKed
+    const size_t n = h.t.sent.size();
+    const size_t homes = h.countCode(CMD_STATUS_QUERY);
+    h.fsm.onRxOverflow(h.now);
+    h.advance(30000, 50);
+    TEST_ASSERT_EQUAL_MESSAGE(n, h.t.sent.size(), "no write after the overflow");
+    TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
+    TEST_ASSERT_EQUAL(size_t(k >= 3 ? 1 : 0) + size_t(k >= 4 ? 1 : 0), stagingWrites(h));
+    if (k <= 2) {
+      TEST_ASSERT_EQUAL(int(LoadState::None), int(h.fsm.loadState()));
+      TEST_ASSERT_EQUAL(int(LoadFail::RxLost), int(h.fsm.lastLoadFail()));
+    } else {
+      TEST_ASSERT_EQUAL(int(LoadState::Ambiguous), int(h.fsm.loadState()));
+    }
+    TEST_ASSERT_FALSE(h.anyForbiddenSent());
+  }
+}
+
+// The gate itself refuses staging frames while the state is unknown (defence in depth).
+static void test_gate_rejects_staging_with_unknown_state() {
+  RecTransport t;
+  TxGate g(t);
+  g.setMtu(247);
+  g.setPhase(GatePhase::Staging);
+  TxFrame f;
+  RecipeInput in = baseInput();
+  Recipe r;
+  TEST_ASSERT_TRUE(buildRecipe(in, r));
+  LoadFrames lf;
+  TEST_ASSERT_TRUE(buildLoadFrames(r, lf) == BlobErr::Ok);
+  for (int i = 1; i <= 3; ++i) TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(lf.frames[i])));
+  g.observeState(0x01);
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(lf.frames[1])));
+  g.forgetState();
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(lf.frames[2])));
+  TEST_ASSERT_EQUAL(1, t.sent.size());
+  (void)f;
+}
+
+// Ten minutes of silence: the cached idle no longer authorises Back to Home.
+static void test_stale_idle_never_sends_home() {
+  Harness h;
+  h.connectIdle();
+  h.advance(600000, 1000);
+  const size_t homes = h.countCode(CMD_STATUS_QUERY);
+  const size_t n = h.t.sent.size();
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));  // A4 only: harmless, asks for state
+  TEST_ASSERT_EQUAL(n + 1, h.t.sent.size());
+  h.advance(3000);
+  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
+  TEST_ASSERT_EQUAL(n + 1, h.t.sent.size());
+  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(0, stagingWrites(h));
+}
+
+// An idle that arrived before the A4 (but is processed after it) is not fresh evidence; nor is
+// an idle that arrived before the 8022 but is processed during settle.
+static void test_idle_arrived_before_write_is_not_fresh() {
+  Harness h;
+  h.connectIdle();
+  const uint32_t before = h.now - 5;
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.feedGen(rxFrame(EVT_STATE, {0x01, 0, 0, 0}), 0, before);
+  const size_t homes = h.countCode(CMD_STATUS_QUERY);
+  h.advance(3000);
+  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
+  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+
+  Harness h2;
+  h2.connectIdle();
+  TEST_ASSERT_TRUE(h2.fsm.requestLoad(sendable(), h2.now, why));
+  h2.state(0x01);
+  h2.advance(550);  // 8022 written now
+  h2.feedGen(rxFrame(EVT_STATE, {0x01, 0, 0, 0}), 0, h2.now - 100);
+  h2.advance(2500);
+  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h2.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(0, h2.countCode(CMD_INFO_REQUEST) - 1);  // only the session info request
+  TEST_ASSERT_EQUAL(0, stagingWrites(h2));
+}
+
+// Idle queued just before a disconnect is drained after the reconnect, while the machine is
+// now brewing from another client: it is discarded and 8022 is never sent into the brew.
+static void test_reconnect_with_queued_prior_generation_idle() {
+  Harness h;
+  h.fsm.onLinkUp(247, h.now, 1);
+  h.advance(100);
+  h.stateGen(0x01, 1);
+  h.advance(500);
+  h.info();
+  h.advance(100);
+  const auto queued = rxFrame(EVT_STATE, {0x01, 0, 0, 0});  // arrived on gen 1, not yet drained
+  h.fsm.onLinkDown(h.now);
+  h.advance(1000);
+  h.fsm.onLinkUp(247, h.now, 2);
+  const size_t homes = h.countCode(CMD_STATUS_QUERY);
+  h.feedGen(queued, 1, h.now - 1000);   // prior generation: dropped
+  TEST_ASSERT_EQUAL(1, h.fsm.staleFramesDropped());
+  h.advance(50);
+  h.stateGen(0x22, 2);                  // the peer is brewing
+  h.advance(3000);
+  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
+  TEST_ASSERT_FALSE(h.fsm.canLoad());
+  TEST_ASSERT_FALSE(h.anyForbiddenSent());
+}
+
+// Same generation, one batch [idle, brewing]: the deferred 8022 sees the later active state.
+static void test_session_home_deferred_until_batch_consumed() {
+  Harness h;
+  h.fsm.onLinkUp(247, h.now, 7);
+  auto batch = rxFrame(EVT_STATE, {0x01, 0, 0, 0});
+  auto b2 = rxFrame(EVT_STATE, {0x22, 0, 0, 0});
+  batch.insert(batch.end(), b2.begin(), b2.end());
+  h.feedGen(batch, 7, h.now);
+  h.advance(3000);
+  assertCodes(h, {CMD_HANDSHAKE});
+}
+
+// 0x1F before this attempt wrote any blob: the machine armed/paused independently.
+static void test_pre_blob_armed_state_drops_pending_write() {
+  // StageDose: 0x1F then the A6 ACK
+  {
+    Harness h;
+    h.connectIdle();
+    loadToDose(h);
+    h.state(0x1F);
+    h.ack(CMD_BYPASS_DOSE);
+    h.advance(5000);
+    TEST_ASSERT_EQUAL(1, stagingWrites(h));
+    TEST_ASSERT_EQUAL(int(LoadState::Ambiguous), int(h.fsm.loadState()));
+  }
+  // StageCup, order 1: 0x1F then the A8 ACK
+  {
+    Harness h;
+    h.connectIdle();
+    loadToDose(h);
+    h.ack(CMD_BYPASS_DOSE); h.advance(400);
+    h.state(0x1F);
+    h.ack(CMD_SET_CUP);
+    h.advance(5000);
+    TEST_ASSERT_EQUAL(2, stagingWrites(h));
+    TEST_ASSERT_EQUAL(0, h.countCode(CMD_POURS_GRIND));
+    TEST_ASSERT_EQUAL(int(LoadState::Ambiguous), int(h.fsm.loadState()));
+  }
+  // StageCup, order 2: the A8 ACK, then 0x1F before the pacing floor elapses
+  {
+    Harness h;
+    h.connectIdle();
+    loadToDose(h);
+    h.ack(CMD_BYPASS_DOSE); h.advance(400);
+    h.ack(CMD_SET_CUP);
+    h.advance(100);
+    h.state(0x1F);
+    h.advance(5000);
+    TEST_ASSERT_EQUAL(0, h.countCode(CMD_POURS_GRIND));
+    TEST_ASSERT_EQUAL(int(LoadState::Ambiguous), int(h.fsm.loadState()));
+    h.state(0x01);  // later idle: not loaded
+    TEST_ASSERT_EQUAL(int(LoadState::None), int(h.fsm.loadState()));
+  }
+}
+
+// The terminal result is frozen with the outcome; later frames/acknowledge do not change it.
+static void test_terminal_result_is_frozen_with_seq() {
+  Harness h;
+  armHarness(h);
+  TEST_ASSERT_EQUAL(0, h.fsm.terminal().seq);
+  h.state(0x22);
+  h.evt(EVT_BREW_START);
+  h.advance(2000);
+  h.evt(EVT_POUR_START, 0);
+  h.water(42);
+  h.advance(1000);
+  h.evt(EVT_ERR_GEAR);
+  TEST_ASSERT_EQUAL(1, h.fsm.terminal().seq);
+  TEST_ASSERT_EQUAL(int(BrewPhase::Failed), int(h.fsm.terminal().phase));
+  TEST_ASSERT_EQUAL(int(BrewFail::Gear), int(h.fsm.terminal().view.fail));
+  const uint32_t el = h.fsm.terminal().view.elapsedMs;
+  h.water(99);
+  h.advance(5000);
+  h.fsm.acknowledgeOutcome();
+  TEST_ASSERT_EQUAL(1, h.fsm.terminal().seq);
+  TEST_ASSERT_EQUAL(int(BrewFail::Gear), int(h.fsm.terminal().view.fail));
+  TEST_ASSERT_EQUAL(el, h.fsm.terminal().view.elapsedMs);
+  TEST_ASSERT_TRUE(h.fsm.terminal().view.waterG < 50);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_session_start_idle);
@@ -393,5 +604,13 @@ int main() {
   RUN_TEST(test_refresh_info_rehandshakes_when_stale);
   RUN_TEST(test_rx_overflow_makes_state_unknown);
   RUN_TEST(test_too_long_for_mtu_fails_before_staging);
+  RUN_TEST(test_overflow_before_each_write);
+  RUN_TEST(test_gate_rejects_staging_with_unknown_state);
+  RUN_TEST(test_stale_idle_never_sends_home);
+  RUN_TEST(test_idle_arrived_before_write_is_not_fresh);
+  RUN_TEST(test_reconnect_with_queued_prior_generation_idle);
+  RUN_TEST(test_session_home_deferred_until_batch_consumed);
+  RUN_TEST(test_pre_blob_armed_state_drops_pending_write);
+  RUN_TEST(test_terminal_result_is_frozen_with_seq);
   return UNITY_END();
 }

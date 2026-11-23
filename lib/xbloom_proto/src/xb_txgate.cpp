@@ -14,15 +14,16 @@ constexpr uint8_t C = phaseBit(GatePhase::Cancelling);
 
 // PLAN.md §0 table. constexpr so the static_assert below can inspect it.
 constexpr AllowRule kRules[] = {
-    // code               phases   needIdle needNotActive needToken
-    {CMD_HANDSHAKE,      S | L,    false,   true,         false},  // 8100
-    {CMD_INFO_REQUEST,   S | L,    false,   true,         false},  // 40521
-    {CMD_STATUS_QUERY,   S | L | C, false,  false,        false},  // 8022 (idle rule below)
-    {CMD_BYPASS_DOSE,    G,        false,   false,        false},  // 8102 staging
-    {CMD_SET_CUP,        G,        false,   false,        false},  // 8104 staging
-    {CMD_POURS_GRIND,    G,        false,   false,        false},  // 8001 staging
-    {CMD_POURS_NO_GRIND, G,        false,   false,        false},  // 8004 staging
-    {CMD_CANCEL,         A | C,    false,   false,        true},   // 40519 user-initiated
+    // code               phases   needIdle needNotActive needToken needKnown
+    {CMD_HANDSHAKE,      S | L,    false,   true,         false,    false},  // 8100
+    {CMD_INFO_REQUEST,   S | L,    false,   true,         false,    false},  // 40521
+    {CMD_STATUS_QUERY,   S | L | C, false,  false,        false,    false},  // 8022 (idle rule below)
+    // Staging frames require a known state: an RX loss or reconnect (forgetState) blocks them.
+    {CMD_BYPASS_DOSE,    G,        false,   false,        false,    true},   // 8102 staging
+    {CMD_SET_CUP,        G,        false,   false,        false,    true},   // 8104 staging
+    {CMD_POURS_GRIND,    G,        false,   false,        false,    true},   // 8001 staging
+    {CMD_POURS_NO_GRIND, G,        false,   false,        false,    true},   // 8004 staging
+    {CMD_CANCEL,         A | C,    false,   false,        true,     false},  // 40519 user-initiated
 };
 
 constexpr bool listContains(uint16_t code) {
@@ -91,6 +92,7 @@ TxResult TxGate::check(const uint8_t* data, size_t len, uint16_t& code) {
   if (code == CMD_STATUS_QUERY && phase_ != GatePhase::Cancelling &&
       !(stateKnown_ && isIdleState(lastState_)))
     return TxResult::WrongPhase;
+  if (rule->needKnown && !stateKnown_) return TxResult::WrongPhase;
   if (rule->needIdle && !(stateKnown_ && isIdleState(lastState_))) return TxResult::WrongPhase;
   if (rule->needToken && !cancelToken_) return TxResult::NoToken;
   if (len + 3 > mtu_) return TxResult::TooLong;

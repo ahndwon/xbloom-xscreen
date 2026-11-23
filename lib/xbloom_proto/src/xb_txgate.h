@@ -30,6 +30,7 @@ struct AllowRule {
   bool needIdle;       // last observed state must be idle (0x01/0x41)
   bool needNotActive;  // last observed state must not be armed/brewing (unknown is ok)
   bool needToken;      // one-shot user-initiated token (cancel)
+  bool needKnown;      // a machine state must have been observed since the last loss/reconnect
 };
 
 extern const AllowRule kAllowlist[];
@@ -38,9 +39,16 @@ extern const size_t kAllowlistSize;
 // Machine states during which home/handshake/info must never be sent.
 bool stateIsActive(uint8_t s);
 
+class TxGate;
+
+// The raw radio write. send() is private: only TxGate (its friend) can call it through a
+// Transport reference, so holding the reference does not bypass the allowlist or the TX log.
 class Transport {
  public:
   virtual ~Transport() = default;
+
+ private:
+  friend class TxGate;
   virtual bool send(const uint8_t* data, size_t len) = 0;
 };
 

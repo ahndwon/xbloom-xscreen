@@ -112,6 +112,7 @@ static void test_mtu_never_fragmented() {
   TxGate g(t);
   g.setMtu(23);
   g.setPhase(GatePhase::Staging);
+  g.observeState(0x01);  // staging frames need a known state
   TxFrame dose;
   buildBypassDose(dose, 16);  // 24 bytes > 20
   TEST_ASSERT_EQUAL(int(TxResult::TooLong), int(g.write(dose)));

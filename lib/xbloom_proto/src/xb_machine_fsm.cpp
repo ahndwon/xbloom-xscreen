@@ -20,6 +20,7 @@ const char* loadFailText(LoadFail f) {
     case LoadFail::StageCup: return "NO REPLY (CUP)";
     case LoadFail::LinkLost: return "LINK LOST";
     case LoadFail::NotLoaded: return "NOT LOADED";
+    case LoadFail::RxLost: return "DATA LOST - TRY AGAIN";
   }
   return "?";
 }
@@ -72,7 +73,8 @@ bool MachineFsm::send(const TxFrame& f) {
 }
 
 // ---------------------------------------------------------------- link
-void MachineFsm::onLinkUp(size_t mtu, uint32_t now) {
+void MachineFsm::onLinkUp(size_t mtu, uint32_t now, uint32_t gen) {
+  gen_ = gen;
   mtu_ = mtu;
   gate_.setMtu(mtu);
   gate_.forgetState();
@@ -130,19 +132,49 @@ void MachineFsm::onRxOverflow(uint32_t now) {
   stateKnown_ = false;  // a control frame may have been lost: state Unknown until re-read
   gate_.forgetState();
   tracker_.onGap();
-  if (load_ == LoadState::Settle) {
-    freshIdle_ = false;
-    nonIdleSinceQuery_ = true;
+  // Any evidence gathered so far may be contradicted by the lost record: discard all of it.
+  ackSeen_ = false;
+  infoSinceRequest_ = false;
+  freshIdle_ = false;
+  idleSinceA4_ = false;
+  armedStateSeen_ = false;
+  nonIdleSinceQuery_ = true;
+  switch (load_) {
+    case LoadState::Handshake:
+    case LoadState::Settle:
+    case LoadState::InfoWait:
+      failLoad(LoadFail::RxLost);  // nothing staged yet: abort before the next write
+      break;
+    case LoadState::StageDose:
+    case LoadState::StageCup:
+    case LoadState::ArmWait:
+      toAmbiguous();  // partially staged: stop writing, reconcile passively
+      break;
+    default:
+      break;
   }
+  if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen || sess_ == Sess::Home) sessionDone();
   updateGate();
 }
 
+void MachineFsm::sessionDone() {
+  sess_ = Sess::Done;
+  if (link_ == LinkState::SessionStart) link_ = LinkState::Ready;
+  push(link_ == LinkState::Ready ? FsmEvt::LinkReady : FsmEvt::LinkUnsupported);
+}
+
 // ---------------------------------------------------------------- receive
-void MachineFsm::onFrame(const RxFrame& f, uint32_t now) {
+void MachineFsm::onFrame(const RxFrame& f, uint32_t now) { onFrame(f, now, gen_); }
+
+void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
+  if (link_ == LinkState::Down || gen != gen_) {  // queued from a previous connection
+    ++staleDropped_;
+    return;
+  }
   const Notification n = parseNotification(f);
   switch (n.kind) {
     case NKind::Ack:
-      if (awaitAck_ && n.code == awaitAck_ &&
+      if (awaitAck_ && n.code == awaitAck_ && afterStep(now) &&
           (load_ == LoadState::StageDose || load_ == LoadState::StageCup || load_ == LoadState::ArmWait)) {
         ackSeen_ = true;
         ackAt_ = now;
@@ -194,12 +226,15 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
 
   switch (load_) {
     case LoadState::Handshake:
+      if (!idle) failLoad(LoadFail::NotIdle);  // nothing staged
+      else if (afterStep(now)) idleSinceA4_ = true;
+      break;
     case LoadState::InfoWait:
       if (!idle) failLoad(LoadFail::NotIdle);  // nothing staged
       break;
     case LoadState::Settle:
       if (idle) {
-        if (!nonIdleSinceQuery_) freshIdle_ = true;
+        if (!nonIdleSinceQuery_ && afterStep(now)) freshIdle_ = true;
       } else {
         nonIdleSinceQuery_ = true;
         freshIdle_ = false;
@@ -208,7 +243,10 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
       break;
     case LoadState::StageDose:
     case LoadState::StageCup:
-      if (!idle && s != ST_LOADING && s != ST_ARMED) handover();
+      // No blob has been written by this attempt yet, so 0x1F here is not our arming: the machine
+      // was armed or paused independently. Drop the pending write and observe passively.
+      if (s == ST_ARMED) toAmbiguous();
+      else if (!idle && s != ST_LOADING) handover();
       break;
     case LoadState::ArmWait:
       if (s == ST_ARMED) armedStateSeen_ = true;
@@ -249,19 +287,13 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
 
   if (!wasActive && stateIsActive(s) && load_ == LoadState::None) push(FsmEvt::MachineBrewStarted, s);
 
-  // Session start: the first state after A4 decides whether 8022 may be sent.
-  if (sess_ == Sess::WaitState) {
+  // Session start: the first state after A4 decides whether 8022 may be sent. The write itself
+  // is deferred to tick(), after every queued frame has been consumed.
+  if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen) {
     if (idle) {
-      updateGate();
-      TxFrame f;
-      buildStatusQuery(f);
-      send(f);
-      sess_ = Sess::Home;
-      sessAt_ = now;
+      if (sess_ == Sess::WaitState) sess_ = Sess::IdleSeen;
     } else {
-      sess_ = Sess::Done;  // non-idle: send nothing more, track passively
-      if (link_ == LinkState::SessionStart) link_ = LinkState::Ready;
-      push(link_ == LinkState::Ready ? FsmEvt::LinkReady : FsmEvt::LinkUnsupported);
+      sessionDone();  // non-idle: send nothing more, track passively
     }
   }
 }
@@ -313,6 +345,10 @@ void MachineFsm::armedNow(uint32_t now) {
 void MachineFsm::checkTracker(uint32_t now) {
   BrewPhase p;
   if (tracker_.takeTerminal(p)) {
+    terminal_.seq++;
+    if (!terminal_.seq) terminal_.seq = 1;
+    terminal_.phase = p;
+    terminal_.view = tracker_.view(now);  // frozen copy: later frames cannot change it
     push(FsmEvt::BrewTerminal, uint8_t(p));
     if (load_ == LoadState::Armed || load_ == LoadState::Brewing) load_ = LoadState::None;
     brewReported_ = false;
@@ -331,7 +367,8 @@ bool MachineFsm::canLoad(LoadFail* why) const {
     return false;
   };
   if (link_ == LinkState::Unsupported) return no(LoadFail::MtuTooSmall);
-  if (link_ != LinkState::Ready || sess_ == Sess::WaitState || sess_ == Sess::Home) return no(LoadFail::NotReady);
+  if (link_ != LinkState::Ready || sess_ == Sess::WaitState || sess_ == Sess::IdleSeen || sess_ == Sess::Home)
+    return no(LoadFail::NotReady);
   if (load_ != LoadState::None || refresh_ != Refresh::None) return no(LoadFail::Busy);
   if (cancel_ == CancelState::Requested || cancel_ == CancelState::Retrying) return no(LoadFail::Busy);
   if (!stateKnown_ || !isIdleState(state_)) return no(LoadFail::NotIdle);
@@ -352,6 +389,11 @@ bool MachineFsm::requestLoad(const Recipe& r, uint32_t now, LoadFail& why) {
   tracker_.reset();
   brewReported_ = false;
   load_ = LoadState::Handshake;
+  idleSinceA4_ = false;
+  freshIdle_ = false;
+  ackSeen_ = false;
+  infoSinceRequest_ = false;
+  armedStateSeen_ = false;
   step_ = 1;
   push(FsmEvt::LoadStep, 1);
   updateGate();
@@ -398,7 +440,7 @@ bool MachineFsm::requestCancel(uint32_t now) {
 
 bool MachineFsm::requestRefreshInfo(uint32_t now) {
   if (link_ == LinkState::Down || loadWriting() || refresh_ != Refresh::None) return false;
-  if (sess_ == Sess::WaitState || sess_ == Sess::Home) return false;
+  if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen || sess_ == Sess::Home) return false;
   updateGate();
   if (gate_.phase() != GatePhase::Session) return false;
   TxFrame f;
@@ -429,18 +471,26 @@ void MachineFsm::acknowledgeOutcome() {
 // ---------------------------------------------------------------- time
 void MachineFsm::tick(uint32_t now) {
   if (link_ != LinkState::Down) {
-    if (sess_ == Sess::WaitState && now - sessAt_ >= t_.sessionStateWaitMs) {
-      sess_ = Sess::Done;  // no state seen: state stays Unknown, 8022 is not sent (R15)
-      if (link_ == LinkState::SessionStart) link_ = LinkState::Ready;
-      push(link_ == LinkState::Ready ? FsmEvt::LinkReady : FsmEvt::LinkUnsupported);
+    if (sess_ == Sess::IdleSeen) {
+      // Every frame queued so far has been consumed and the latest state is still idle.
+      updateGate();
+      if (stateKnown_ && isIdleState(state_)) {
+        TxFrame f;
+        buildStatusQuery(f);
+        send(f);
+        sess_ = Sess::Home;
+        sessAt_ = now;
+      } else {
+        sessionDone();
+      }
+    } else if (sess_ == Sess::WaitState && now - sessAt_ >= t_.sessionStateWaitMs) {
+      sessionDone();  // no state seen: state stays Unknown, 8022 is not sent (R15)
     } else if (sess_ == Sess::Home && now - sessAt_ >= t_.interCmdMs) {
       updateGate();
       TxFrame f;
       buildInfoRequest(f);
       send(f);
-      sess_ = Sess::Done;
-      if (link_ == LinkState::SessionStart) link_ = LinkState::Ready;
-      push(link_ == LinkState::Ready ? FsmEvt::LinkReady : FsmEvt::LinkUnsupported);
+      sessionDone();
     }
     if (refresh_ == Refresh::Handshake && now - refreshAt_ >= t_.handshakeWaitMs) {
       refresh_ = Refresh::None;
@@ -463,6 +513,13 @@ void MachineFsm::loadTick(uint32_t now) {
   const uint32_t dt = now - stepAt_;
   switch (load_) {
     case LoadState::Handshake:
+      // 8022 means "back to home": send it only on an idle report that arrived after this
+      // load's own A4 (never on cached, arbitrarily old evidence). No such report -> stop, unwritten.
+      if (dt >= t_.handshakeWaitMs && !(idleSinceA4_ && stateKnown_ && isIdleState(state_))) {
+        const uint32_t limit = t_.sessionStateWaitMs > t_.handshakeWaitMs ? t_.sessionStateWaitMs : t_.handshakeWaitMs;
+        if (dt >= limit) failLoad(LoadFail::NotIdle);
+        break;
+      }
       if (dt >= t_.handshakeWaitMs) {
         TxFrame f;
         buildStatusQuery(f);
@@ -489,6 +546,7 @@ void MachineFsm::loadTick(uint32_t now) {
       break;
     case LoadState::InfoWait:
       if (infoSinceRequest_) {
+        if (!stateKnown_ || !isIdleState(state_)) { failLoad(LoadFail::NotIdle); return; }
         if (!info_.valid || info_.mode == Mode::Unknown) { failLoad(LoadFail::Preflight); return; }
         if (!info_.tapFeed && info_.waterOk == Tri::No) { failLoad(LoadFail::NoWater); return; }
         if (!info_.tapFeed && info_.waterOk == Tri::Unknown) { failLoad(LoadFail::Preflight); return; }
@@ -508,6 +566,7 @@ void MachineFsm::loadTick(uint32_t now) {
       break;
     case LoadState::StageDose:
       if (ackSeen_ && dt >= t_.ackFloorMs) {
+        if (!stateKnown_) { toAmbiguous(); return; }
         awaitAck_ = CMD_SET_CUP;
         ackSeen_ = false;
         stepAt_ = now;
@@ -519,6 +578,7 @@ void MachineFsm::loadTick(uint32_t now) {
       break;
     case LoadState::StageCup:
       if (ackSeen_ && dt >= t_.ackFloorMs) {
+        if (!stateKnown_) { toAmbiguous(); return; }
         awaitAck_ = frames_.frames[3].code();
         ackSeen_ = false;
         armedStateSeen_ = false;
