@@ -28,11 +28,13 @@ void wrF32(uint8_t* p, float f) {
 }
 
 bool buildFrame(uint16_t code, uint8_t fn, const uint8_t* body, size_t n, TxFrame& out) {
-  const size_t total = kFrameOverhead + n;
-  if (total > kMaxTxFrame || (fn != 1 && fn != 2)) {
+  // Check n against the remaining capacity before any addition (no unsigned wrap), and never
+  // copy from a null body.
+  if (n > kMaxTxFrame - kFrameOverhead || (n && !body) || (fn != 1 && fn != 2)) {
     out.len = 0;
     return false;
   }
+  const size_t total = kFrameOverhead + n;
   uint8_t* b = out.bytes;
   b[0] = 0x58; b[1] = 0x01; b[2] = fn;
   b[3] = uint8_t(code); b[4] = uint8_t(code >> 8);

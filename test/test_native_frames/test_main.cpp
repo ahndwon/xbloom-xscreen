@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <unity.h>
 
 #include "../fixtures/test_util.h"
@@ -103,6 +104,23 @@ static void test_rx_16bit_dispatch() {
   TEST_ASSERT_EQUAL_HEX16(0x1F4B, fr.code);
 }
 
+static void test_build_frame_boundaries_and_args() {
+  static uint8_t body[kMaxTxFrame] = {0};
+  TxFrame f;
+  const size_t maxBody = kMaxTxFrame - kFrameOverhead;
+  TEST_ASSERT_TRUE(buildFrame(0x1234, 1, body, maxBody, f));          // exact fit
+  TEST_ASSERT_EQUAL(kMaxTxFrame, f.len);
+  TEST_ASSERT_TRUE(txFrameWellFormed(f.bytes, f.len, nullptr));
+  TEST_ASSERT_FALSE(buildFrame(0x1234, 1, body, maxBody + 1, f));     // one over
+  TEST_ASSERT_EQUAL(0, f.len);
+  TEST_ASSERT_FALSE(buildFrame(0x1234, 1, body, SIZE_MAX, f));        // would wrap n + overhead
+  TEST_ASSERT_FALSE(buildFrame(0x1234, 1, body, SIZE_MAX - kFrameOverhead + 1, f));
+  TEST_ASSERT_FALSE(buildFrame(0x1234, 1, nullptr, 4, f));            // null body, n > 0
+  TEST_ASSERT_TRUE(buildFrame(0x1234, 1, nullptr, 0, f));             // empty body is fine
+  TEST_ASSERT_EQUAL(kFrameOverhead, f.len);
+  TEST_ASSERT_FALSE(buildFrame(0x1234, 3, body, 1, f));               // bad frame type
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_command_vectors);
@@ -112,5 +130,6 @@ int main() {
   RUN_TEST(test_rx_rejections);
   RUN_TEST(test_rx_corrupt_len_in_first_of_two);
   RUN_TEST(test_rx_16bit_dispatch);
+  RUN_TEST(test_build_frame_boundaries_and_args);
   return UNITY_END();
 }
