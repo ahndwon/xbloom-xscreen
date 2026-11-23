@@ -349,7 +349,15 @@
 #define LV_ATTRIBUTE_LARGE_RAM_ARRAY
 
 /*Place performance critical functions into a faster memory (e.g RAM)*/
+/* ESP32-S3, opt-in (-D XB_LV_IRAM=1): the per-pixel blend/mask/fill loops run from IRAM instead of
+ * through the 16 KB instruction cache. Costs ~14 KB of internal SRAM, which Wi-Fi + TLS + BLE need,
+ * so it is off by default. */
+#if defined(ESP_PLATFORM) && defined(XB_LV_IRAM) && XB_LV_IRAM
+#include "esp_attr.h"
+#define LV_ATTRIBUTE_FAST_MEM IRAM_ATTR
+#else
 #define LV_ATTRIBUTE_FAST_MEM
+#endif
 
 /*Prefix variables that are used in GPU accelerated operations, often these need to be placed in RAM sections that are DMA accessible*/
 #define LV_ATTRIBUTE_DMA

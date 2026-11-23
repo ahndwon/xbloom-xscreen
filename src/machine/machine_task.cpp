@@ -134,7 +134,19 @@ void task(void*) {
       if (s_link.takeDisconnected()) fsm.onLinkDown(now);
       // No BLE scan/connect while the setup portal is up: the scan starves the SoftAP (coex) and
       // phones then report "not connected to the internet" for 192.168.4.1.
-      if (want && int32_t(now - nextAttempt) >= 0 && !radio::tlsActive() && !radio::portalUp()) {
+      const bool due = int32_t(now - nextAttempt) >= 0;
+      if (!(want && due && !radio::tlsActive() && !radio::portalUp())) {
+        // Why no attempt right now (once per 5 s at most, and only when the reason changes or repeats).
+        static uint32_t lastWhy = 0;
+        if (now - lastWhy >= 5000) {
+          lastWhy = now;
+          if (!want) Serial.println("[ble] idle: disconnected on request (Connect to resume)");
+          else if (radio::portalUp()) Serial.println("[ble] waiting: setup portal is open");
+          else if (radio::tlsActive()) Serial.println("[ble] waiting: cloud request in progress");
+          else Serial.printf("[ble] waiting: retry in %lu ms (failures %d)\n", (unsigned long)(nextAttempt - now), failures);
+        }
+      }
+      if (want && due && !radio::tlsActive() && !radio::portalUp()) {
         s_linkUi = LinkUi::Scanning;
         char mac[24] = {0}, got[24] = {0};
         uint8_t type = 0, gotType = 0;
@@ -144,6 +156,7 @@ void task(void*) {
         now = millis();
         if (ok) {
           if (strcmp(mac, got) != 0) settings::setMachine(got, gotType);
+          Serial.printf("[ble] machine ready to talk: %s\n", got);
           failures = 0;
           backoff = 2000;
           s_linkUi = LinkUi::Connecting;
@@ -154,9 +167,15 @@ void task(void*) {
                                 af == AttachFail::SubscribeRejected || af == AttachFail::NoCommandChar;
           // phone app may hold the link; a failed subscription is reported as such
           s_linkUi = noStatus ? LinkUi::NoStatus : (found ? LinkUi::Connecting : LinkUi::NotFound);
+          Serial.printf("[ble] attempt %d failed: %s, attach=%u, next in %lu ms\n", failures + 1,
+                        found ? "machine seen" : "no xBloom advertising", unsigned(af), (unsigned long)backoff);
           nextAttempt = now + backoff;
-          backoff = backoff < 60000 ? backoff * 2 : 60000;
-          if (++failures % 3 == 0) s_link.restartStack();  // never a silent reboot mid-brew
+          // Not advertising (off, or the phone app holds it): keep looking every <= 8 s so the
+          // screen attaches soon after the phone lets go. Seen but refusing: back off to 30 s.
+          const uint32_t cap = found ? 30000 : 8000;
+          backoff = backoff * 2 < cap ? backoff * 2 : cap;
+          ++failures;
+          if (found && failures % 3 == 0) s_link.restartStack();  // never a silent reboot mid-brew
         }
       } else if (!want) {
         s_linkUi = LinkUi::Off;

@@ -66,14 +66,14 @@ void stopSyncCb(lv_event_t*) {
   cloud::abort();
   s_retry = true;
   s_retryAt = millis();
-  lv_obj_add_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);
+  setHidden(s_stopSync, true);
   snprintf(s_override, sizeof s_override, "STOPPING SYNC");
 }
 
 void event(const AppEvent& e) {
   if (e.type == AppEvtType::Busy) {
     snprintf(s_override, sizeof s_override, "%s", e.text);
-    if (e.arg == 2) lv_obj_clear_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);
+    if (e.arg == 2) setHidden(s_stopSync, false);
   } else if (e.type == AppEvtType::LoadFailed) {
     snprintf(s_override, sizeof s_override, "%s", xb::loadFailText(xb::LoadFail(e.arg)));
   }
@@ -118,11 +118,11 @@ void build(lv_obj_t* scr) {
   lv_obj_align(s_cancel, LV_ALIGN_CENTER, 0, 184);
   s_back = pill(scr, "HOME", theme::text(), theme::onAccent(), 200, theme::kMinTouch, backCb, nullptr);
   lv_obj_align(s_back, LV_ALIGN_CENTER, 0, 184);
-  lv_obj_add_flag(s_back, LV_OBJ_FLAG_HIDDEN);
+  setHidden(s_back, true);
   s_stopSync = pill(scr, "STOP SYNC AND SEND", theme::text(), theme::onAccent(), 268, theme::kMinTouch,
                     stopSyncCb, nullptr);
   lv_obj_align(s_stopSync, LV_ALIGN_CENTER, 0, 114);
-  lv_obj_add_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);
+  setHidden(s_stopSync, true);
   s_override[0] = 0;
   s_retry = false;
 }
@@ -157,7 +157,7 @@ void update() {
       col = theme::warn();
       dotRingSet(s_ring, 1.0f, theme::warn());
       dotIconSet(s_icon, Icon::Error, theme::warn());
-      lv_label_set_text(s_meta, "IT MAY BE SHOWING THIS RECIPE");
+      setText(s_meta, "IT MAY BE SHOWING THIS RECIPE");
       break;
     case xb::LoadState::Brewing: txt = "BREWING"; break;
     case xb::LoadState::None:
@@ -185,19 +185,19 @@ void update() {
   lv_color_t cc;
   const char* ct = cancelText(m.cancel, cc);
   if (ct) {
-    lv_label_set_text(s_cancelMsg, ct);
-    lv_obj_set_style_text_color(s_cancelMsg, cc, 0);
+    setText(s_cancelMsg, ct);
+    setTextColor(s_cancelMsg, cc);
     if (m.cancel == xb::CancelState::Confirmed) { stopBreath(); txt = "CANCELLED"; col = theme::success(); }
   } else {
-    lv_label_set_text(s_cancelMsg, "");
+    setText(s_cancelMsg, "");
   }
   if (m.cancel == xb::CancelState::Confirmed || m.cancel == xb::CancelState::LinkLost) showBack = true;
-  lv_label_set_text(s_step, txt);
-  lv_obj_set_style_text_color(s_step, col, 0);
-  if (showCancel && !showBack) lv_obj_clear_flag(s_cancel, LV_OBJ_FLAG_HIDDEN);
-  else lv_obj_add_flag(s_cancel, LV_OBJ_FLAG_HIDDEN);
-  if (showBack) lv_obj_clear_flag(s_back, LV_OBJ_FLAG_HIDDEN);
-  else lv_obj_add_flag(s_back, LV_OBJ_FLAG_HIDDEN);
+  setText(s_step, txt);
+  setTextColor(s_step, col);
+  if (showCancel && !showBack) setHidden(s_cancel, false);
+  else setHidden(s_cancel, true);
+  if (showBack) setHidden(s_back, false);
+  else setHidden(s_back, true);
 }
 }  // namespace approve
 
@@ -242,11 +242,11 @@ void build(lv_obj_t* scr) {
   lv_obj_align(s_est, LV_ALIGN_CENTER, 0, -175);
   s_warn = chip(scr, "", theme::warn());
   lv_obj_align(s_warn, LV_ALIGN_CENTER, 0, -112);
-  lv_obj_add_flag(s_warn, LV_OBJ_FLAG_HIDDEN);
+  setHidden(s_warn, true);
   // NO GRIND shares the warning chip's slot; WATER LOW wins while it is shown.
   s_noGrindChip = chip(scr, "NO GRIND", theme::text());
   lv_obj_align(s_noGrindChip, LV_ALIGN_CENTER, 0, -112);
-  if (!(ours && !g.m.brew.grind)) lv_obj_add_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
+  if (!(ours && !g.m.brew.grind)) setHidden(s_noGrindChip, true);
   s_cancelMsg = micro(scr, "", theme::warn());
   lv_obj_set_width(s_cancelMsg, theme::scale(300));
   lv_label_set_long_mode(s_cancelMsg, LV_LABEL_LONG_WRAP);
@@ -275,20 +275,20 @@ void update() {
   rimSet(s_rim, segs, n, fill, b.pourIndex, tick, theme::cupLineFor(ac));
   char v[32];
   const bool cup = s_showCup;
-  lv_label_set_text(s_lbl, cup ? "CUP" : "WATER");
+  setText(s_lbl, cup ? "CUP" : "WATER");
   const bool valid = cup ? b.cupValid : b.waterValid;
   if (valid) snprintf(v, sizeof v, "%d", int(cup ? b.cupG : b.waterG));
   else snprintf(v, sizeof v, "\xE2\x80\x93");
-  lv_label_set_text(s_num, v);
-  lv_obj_set_style_text_color(s_num, cup ? theme::text() : ac, 0);
+  setText(s_num, v);
+  setTextColor(s_num, cup ? theme::text() : ac);
   lv_obj_align_to(s_unit, s_num, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -8);
   fmtTime(v, sizeof v, b.elapsedMs, b.timeValid);
-  lv_label_set_text(s_time, v);
+  setText(s_time, v);
   if (b.pourIndex >= 0 && b.pourCount) snprintf(v, sizeof v, "%d/%d", b.pourIndex + 1, b.pourCount);
   else if (b.pourIndex >= 0) snprintf(v, sizeof v, "%d", b.pourIndex + 1);
   else if (b.pourCount) snprintf(v, sizeof v, "\xE2\x80\x93/%d", b.pourCount);
   else snprintf(v, sizeof v, "\xE2\x80\x93");
-  lv_label_set_text(s_pours, v);
+  setText(s_pours, v);
   // status line
   char st[64];
   lv_color_t sc = ac;
@@ -313,8 +313,8 @@ void update() {
   } else {
     snprintf(st, sizeof st, "%s", xb::brewPhaseName(b));
   }
-  lv_label_set_text(s_status, st);
-  lv_obj_set_style_text_color(s_status, sc, 0);
+  setText(s_status, st);
+  setTextColor(s_status, sc);
   // remaining-time estimate from the recipe, clearly marked "~"
   if (ours && b.timeValid && !b.gap) {
     uint32_t est = 0;
@@ -324,25 +324,25 @@ void update() {
     char t[16];
     fmtTime(t, sizeof t, left, true);
     snprintf(v, sizeof v, "~%s LEFT (EST.)", t);
-    lv_label_set_text(s_est, v);
+    setText(s_est, v);
   } else {
-    lv_label_set_text(s_est, "");
+    setText(s_est, "");
   }
   if (b.waterLowWarn) {
-    lv_label_set_text(lv_obj_get_child(s_warn, 0), "WATER LOW");
-    lv_obj_clear_flag(s_warn, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
+    setText(lv_obj_get_child(s_warn, 0), "WATER LOW");
+    setHidden(s_warn, false);
+    setHidden(s_noGrindChip, true);
   } else {
-    lv_obj_add_flag(s_warn, LV_OBJ_FLAG_HIDDEN);
-    if (ours && !b.grind) lv_obj_clear_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(s_noGrindChip, LV_OBJ_FLAG_HIDDEN);
+    setHidden(s_warn, true);
+    if (ours && !b.grind) setHidden(s_noGrindChip, false);
+    else setHidden(s_noGrindChip, true);
   }
   lv_color_t cc;
   const char* ct = cancelText(g.m.cancel, cc);
-  lv_label_set_text(s_cancelMsg, ct ? ct : "");
-  if (ct) lv_obj_set_style_text_color(s_cancelMsg, cc, 0);
-  if (g.m.canCancel) lv_obj_clear_flag(s_cancel, LV_OBJ_FLAG_HIDDEN);
-  else lv_obj_add_flag(s_cancel, LV_OBJ_FLAG_HIDDEN);
+  setText(s_cancelMsg, ct ? ct : "");
+  if (ct) setTextColor(s_cancelMsg, cc);
+  if (g.m.canCancel) setHidden(s_cancel, false);
+  else setHidden(s_cancel, true);
 }
 }  // namespace brew
 

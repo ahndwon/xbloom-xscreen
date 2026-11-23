@@ -33,7 +33,7 @@ void build(lv_obj_t* scr) {
 void bootStep(int step, const char* lbl) {
   if (!boot::s_ring) return;
   dotRingSet(boot::s_ring, step / 4.0f, theme::text());
-  lv_label_set_text(boot::s_step, lbl);
+  setText(boot::s_step, lbl);
   lv_timer_handler();
 }
 
@@ -79,21 +79,21 @@ void build(lv_obj_t* scr) {
   s_banner = outlinePill(scr, "", theme::success(), theme::scale(260), theme::kMinTouch, banner, nullptr);
   s_bannerLbl = lv_obj_get_child(s_banner, 0);
   lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 68);
-  lv_obj_add_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+  setHidden(s_banner, true);
   // bottom chord: RECIPES (primary) + status + settings
   lv_obj_t* p = pill(scr, "RECIPES", theme::text(), theme::onAccent(), 220, 68, toRecipes, nullptr);
   lv_obj_align(p, LV_ALIGN_CENTER, 0, 135);
   lv_obj_t* st = lv_btn_create(scr);
   lv_obj_set_size(st, theme::kMinTouch, theme::kMinTouch);
   lv_obj_set_style_radius(st, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_bg_color(st, theme::raised(), 0);
+  setBgColor(st, theme::raised());
   lv_obj_align(st, LV_ALIGN_CENTER, -40, 190);
   lv_obj_add_event_cb(st, toStatus, LV_EVENT_CLICKED, nullptr);
   lv_obj_center(dotIcon(st, Icon::Status, 4, theme::text()));
   lv_obj_t* se = lv_btn_create(scr);
   lv_obj_set_size(se, theme::kMinTouch, theme::kMinTouch);
   lv_obj_set_style_radius(se, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_bg_color(se, theme::raised(), 0);
+  setBgColor(se, theme::raised());
   lv_obj_align(se, LV_ALIGN_CENTER, 40, 190);
   lv_obj_add_event_cb(se, toSettings, LV_EVENT_CLICKED, nullptr);
   lv_obj_center(dotIcon(se, Icon::Settings, 4, theme::text()));
@@ -112,7 +112,7 @@ void update() {
   dotIconSet(s_icon, Icon::Machine, c);
   const bool active = g.m.brew.active || g.m.load != xb::LoadState::None;
   stateRingSet(s_ring, active ? theme::success() : (g.m.link == LinkUi::Ready ? theme::line() : c));
-  lv_label_set_text(s_word, g.m.stateKnown && g.m.state == xb::ST_NO_WATER ? "NO WATER" : stateWord());
+  setText(s_word, g.m.stateKnown && g.m.state == xb::ST_NO_WATER ? "NO WATER" : stateWord());
   char sub[64] = "";
   if (g.m.info.valid) {
     snprintf(sub, sizeof sub, "%s  %s", g.m.info.model[0] ? g.m.info.model : "Studio",
@@ -120,7 +120,7 @@ void update() {
   } else if (g.m.link == LinkUi::NotFound) {
     snprintf(sub, sizeof sub, "Close the xBloom app on your phone");
   }
-  lv_label_set_text(s_sub, sub);
+  setText(s_sub, sub);
   dotIconSet(s_wifi, Icon::Wifi, g.n.wifi == WifiUi::Up || g.n.wifi == WifiUi::Portal ? theme::text()
                                  : g.n.haveWifiCreds ? theme::dim() : theme::muted());
   dotIconSet(s_user, Icon::User, g.n.loggedIn ? (g.n.sessionSuspect ? theme::warn() : theme::text()) : theme::muted());
@@ -129,16 +129,16 @@ void update() {
   if (ps.present && ps.vbusKnown && ps.battMv) battery = ps.battMv > 3500 ? theme::text() : theme::warn();
   dotIconSet(s_batt, Icon::Battery, battery);
   if (g.m.brew.active) {
-    lv_label_set_text(s_bannerLbl, "BREWING  >");
-    lv_obj_clear_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+    setText(s_bannerLbl, "BREWING  >");
+    setHidden(s_banner, false);
   } else if (g.m.load == xb::LoadState::Armed) {
-    lv_label_set_text(s_bannerLbl, "APPROVE ON MACHINE  >");
-    lv_obj_clear_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+    setText(s_bannerLbl, "APPROVE ON MACHINE  >");
+    setHidden(s_banner, false);
   } else if (g.m.load == xb::LoadState::Ambiguous) {
-    lv_label_set_text(s_bannerLbl, "CHECK THE MACHINE  >");
-    lv_obj_clear_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+    setText(s_bannerLbl, "CHECK THE MACHINE  >");
+    setHidden(s_banner, false);
   } else {
-    lv_obj_add_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+    setHidden(s_banner, true);
   }
 }
 }  // namespace homes
@@ -292,7 +292,7 @@ lv_obj_t* text(const char* t, lv_color_t c) {
 // Segmented pill ([XB-APP] white = selected).
 void segmented(const char* const* names, int n, int sel, lv_event_cb_t cb) {
   lv_obj_t* row = box(s_list, theme::scale(320), theme::kMinTouch);
-  lv_obj_set_style_bg_color(row, theme::raised(), 0);
+  setBgColor(row, theme::raised());
   lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(row, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);

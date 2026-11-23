@@ -18,6 +18,15 @@ lv_obj_t* outlinePill(lv_obj_t* p, const char* txt, lv_color_t c, int w, int h, 
 lv_obj_t* chip(lv_obj_t* p, const char* txt, lv_color_t c);
 void setPillEnabled(lv_obj_t* pill, bool en);
 
+// Change-guarded setters for code that runs on every UI tick (10 Hz). LVGL invalidates (redraws)
+// an object on every lv_label_set_text / lv_obj_set_style_* / add_flag(HIDDEN) call even when the
+// value is unchanged; these only touch the object when something actually changes.
+void setText(lv_obj_t* label, const char* txt);
+void setTextColor(lv_obj_t* o, lv_color_t c);
+void setBgColor(lv_obj_t* o, lv_color_t c);
+void setBorderColor(lv_obj_t* o, lv_color_t c);
+void setHidden(lv_obj_t* o, bool hidden);
+
 struct Figure {
   lv_obj_t* box;
   lv_obj_t* value;

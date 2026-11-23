@@ -269,9 +269,13 @@ void doLogin() {
   postAppEvent(AppEvtType::LoginOk);
   portal::setStatus("Logged in, syncing recipes...");
   doSync();
-  if (portal::mode() == portal::Mode::SoftAp && s_lastErr == xc::CloudErr::None) {
-    portal::setStatus("Done. The setup network closes in 15 s.");
+  // Logged in = Wi-Fi works: the setup network has done its job either way. Close it shortly
+  // (the phone gets the result first); it holds the radio and blocks the machine's BLE link.
+  if (portal::mode() == portal::Mode::SoftAp) {
+    portal::setStatus(s_lastErr == xc::CloudErr::None ? "Done. The setup network closes in 15 s."
+                                                       : "Logged in (recipe sync failed, the device retries). Closing in 15 s.");
     s_portalCloseAt = millis() + 15000;
+    Serial.println("[portal] login done: closing in 15 s");
   }
 }
 
@@ -336,7 +340,28 @@ void startPortal() {
   if (haveSaved) wifi::staConnect(15000, pump);
 }
 
-void stopPortal() {
+const char* cmdName(NetCmdType t) {
+  switch (t) {
+    case NetCmdType::WifiConnect: return "WifiConnect";
+    case NetCmdType::StartPortal: return "StartPortal";
+    case NetCmdType::StopPortal: return "StopPortal";
+    case NetCmdType::Login: return "Login";
+    case NetCmdType::SyncRecipes: return "SyncRecipes";
+    case NetCmdType::ImportShare: return "ImportShare";
+    case NetCmdType::Logout: return "Logout";
+    case NetCmdType::ForgetWifi: return "ForgetWifi";
+    case NetCmdType::ForgetAll: return "ForgetAll";
+    case NetCmdType::WebSetup: return "WebSetup";
+    case NetCmdType::WebSetupOff: return "WebSetupOff";
+    case NetCmdType::WifiScan: return "WifiScan";
+  }
+  return "?";
+}
+
+void stopPortal(const char* why) {
+  if (portal::mode() == portal::Mode::Off && !radio::portalUp()) return;  // already closed
+  Serial.printf("[portal] closing: %s (machine BLE may connect now)\n", why);
+  s_portalCloseAt = 0;
   portal::stop();
   creds::wipe();
   radio::setPortalUp(false);
@@ -345,6 +370,7 @@ void stopPortal() {
   wifi::off();
   s_wifi = WifiUi::Off;
   postAppEvent(AppEvtType::PortalDown);
+  postMachine(MachineCmdType::Connect);  // try the machine now instead of after the BLE back-off
 }
 
 void publish() {
@@ -383,6 +409,8 @@ void task(void*) {
   for (;;) {
     NetCmd c;
     if (xQueueReceive(g_q.netCmd, &c, pdMS_TO_TICKS(portal::mode() != portal::Mode::Off ? 5 : 50)) == pdTRUE) {
+      if (c.type != NetCmdType::WifiScan)
+        Serial.printf("[net] cmd %s (uptime %lu s)\n", cmdName(c.type), (unsigned long)(millis() / 1000));
       switch (c.type) {
         case NetCmdType::WifiConnect:
           s_wifi = WifiUi::Connecting;
@@ -402,7 +430,7 @@ void task(void*) {
           if (!keepWifi()) { wifi::off(); s_wifi = WifiUi::Off; }
           break;
         case NetCmdType::StartPortal: startPortal(); break;
-        case NetCmdType::StopPortal: stopPortal(); break;
+        case NetCmdType::StopPortal: stopPortal("closed on the device (left Setup)"); break;
         case NetCmdType::Login: doLogin(); break;
         case NetCmdType::SyncRecipes: doSync(); break;
         case NetCmdType::ImportShare: doImport(c.arg); break;
@@ -423,7 +451,7 @@ void task(void*) {
             postAppEvent(AppEvtType::Busy, 3, 0, "Busy brewing");
             break;
           }
-          stopPortal();
+          stopPortal("forget all");
           actions::forgetAll();
           delay(300);
           ESP.restart();
@@ -457,8 +485,8 @@ void task(void*) {
     wscan::poll();
     if (portal::mode() == portal::Mode::SoftAp &&
         (portal::idleMs() > kPortalIdleMs || portal::ageMs() > kPortalMaxMs || (s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0))) {
-      s_portalCloseAt = 0;
-      stopPortal();
+      stopPortal(s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0 ? "login + sync done"
+                 : portal::idleMs() > kPortalIdleMs ? "idle timeout" : "max age");
     }
     if (portal::staExpired()) {
       portal::stop();

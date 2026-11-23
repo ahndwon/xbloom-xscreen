@@ -217,7 +217,7 @@ void toast(const char* msg) {
   s_toast = lv_obj_create(lv_layer_top());
   lv_obj_remove_style_all(s_toast);
   lv_obj_set_size(s_toast, 300, LV_SIZE_CONTENT);
-  lv_obj_set_style_bg_color(s_toast, theme::raised(), 0);
+  setBgColor(s_toast, theme::raised());
   lv_obj_set_style_bg_opa(s_toast, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(s_toast, 16, 0);
   lv_obj_set_style_pad_all(s_toast, 10, 0);
@@ -234,7 +234,7 @@ void overlay(const char* headline, const char* body, bool danger) {
   s_overlay = lv_obj_create(lv_layer_top());
   lv_obj_remove_style_all(s_overlay);
   lv_obj_set_size(s_overlay, theme::kSize, theme::kSize);
-  lv_obj_set_style_bg_color(s_overlay, theme::base(), 0);
+  setBgColor(s_overlay, theme::base());
   lv_obj_set_style_bg_opa(s_overlay, 158, 0);  // rgba(0,0,0,0.62)
   lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_t* disc = lv_obj_create(s_overlay);
@@ -242,7 +242,7 @@ void overlay(const char* headline, const char* body, bool danger) {
   lv_obj_set_size(disc, theme::scale(380), theme::scale(380));
   lv_obj_center(disc);
   lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_bg_color(disc, theme::surface(), 0);
+  setBgColor(disc, theme::surface());
   lv_obj_set_style_bg_opa(disc, LV_OPA_COVER, 0);
   lv_obj_clear_flag(disc, LV_OBJ_FLAG_SCROLLABLE);
   const lv_color_t c = danger ? theme::danger() : theme::warn();

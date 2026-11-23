@@ -1,7 +1,9 @@
 #include "ble_link.h"
 
+#include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <string.h>
+#include <strings.h>
 
 #include <atomic>
 
@@ -41,8 +43,24 @@ void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
 }
 
 class ClientCb : public NimBLEClientCallbacks {
-  void onDisconnect(NimBLEClient*) override { s_disconnected = true; }
+  void onConnect(NimBLEClient* c) override {
+    Serial.printf("[ble] connected %s\n", c->getPeerAddress().toString().c_str());
+  }
+  void onDisconnect(NimBLEClient* c) override {
+    s_disconnected = true;
+    Serial.printf("[ble] disconnected %s (last error %d)\n", c->getPeerAddress().toString().c_str(),
+                  c->getLastError());
+  }
 };
+
+// Name match: "XBLOOM..." in any letter case (the adv name), anywhere in the name.
+bool nameLooksLikeXbloom(const std::string& n) {
+  static const char kWord[] = "xbloom";
+  if (n.size() < sizeof kWord - 1) return false;
+  for (size_t i = 0; i + sizeof kWord - 1 <= n.size(); ++i)
+    if (strncasecmp(n.c_str() + i, kWord, sizeof kWord - 1) == 0) return true;
+  return false;
+}
 ClientCb s_cb;
 }  // namespace
 
@@ -51,10 +69,12 @@ bool BleLink::begin(MessageBufferHandle_t rx) {
   NimBLEDevice::init("");
   NimBLEDevice::setMTU(517);
   NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+  Serial.printf("[ble] stack up, own address %s\n", NimBLEDevice::getAddress().toString().c_str());
   return true;
 }
 
 void BleLink::restartStack() {
+  Serial.println("[ble] restarting the BLE stack after repeated failures");
   disconnect();
   NimBLEDevice::deinit(true);
   s_client = nullptr;
@@ -62,6 +82,7 @@ void BleLink::restartStack() {
   delay(200);
   NimBLEDevice::init("");
   NimBLEDevice::setMTU(517);
+  NimBLEDevice::setPower(ESP_PWR_LVL_P9);
 }
 
 bool BleLink::attach() {
@@ -69,20 +90,37 @@ bool BleLink::attach() {
     attachFail_ = f;
     return false;
   };
+  const uint32_t t0 = millis();
   NimBLERemoteService* svc = s_client->getService(kService);
-  if (!svc) return fail(AttachFail::NoService);
+  if (!svc) {
+    Serial.printf("[ble] discovery: service e0ff NOT found (%lu ms, err %d)\n", (unsigned long)(millis() - t0),
+                  s_client->getLastError());
+    std::vector<NimBLERemoteService*>* all = s_client->getServices(false);
+    if (all) for (auto* s : *all) Serial.printf("[ble]   has service %s\n", s->getUUID().toString().c_str());
+    return fail(AttachFail::NoService);
+  }
   NimBLERemoteCharacteristic* cmd = svc->getCharacteristic(kCharCommand);
   NimBLERemoteCharacteristic* st = svc->getCharacteristic(kCharStatus);
+  Serial.printf("[ble] discovery: service ok (%lu ms) ffe1=%s%s ffe2=%s%s\n", (unsigned long)(millis() - t0),
+                cmd ? "yes" : "NO", cmd && cmd->canWriteNoResponse() ? "/wnr" : "",
+                st ? "yes" : "NO", st && st->canNotify() ? "/notify" : "");
   // FFE1 must accept write-without-response (the only write form we use, PLAN.md §4.1).
   if (!cmd || !cmd->canWriteNoResponse()) return fail(AttachFail::NoCommandChar);
   if (!st || !st->canNotify()) return fail(AttachFail::NoStatusChar);
   // NimBLE 1.4.3 subscribe() returns true when the CCCD is missing: require it explicitly.
-  if (!st->getDescriptor(NimBLEUUID(uint16_t(0x2902)))) return fail(AttachFail::NoCccd);
+  if (!st->getDescriptor(NimBLEUUID(uint16_t(0x2902)))) {
+    Serial.println("[ble] discovery: ffe2 has no CCCD");
+    return fail(AttachFail::NoCccd);
+  }
   mtu_ = s_client->getMTU();
   s_maxRecord = mtu_ > 3 ? uint16_t(mtu_ - 3) : 20;
   if (s_maxRecord > 514) s_maxRecord = 514;
   // Acknowledged CCCD write (write request): a rejected subscription fails the connect.
-  if (!st->subscribe(true, onNotify, true)) return fail(AttachFail::SubscribeRejected);
+  if (!st->subscribe(true, onNotify, true)) {
+    Serial.printf("[ble] subscribe ffe2 REJECTED (err %d)\n", s_client->getLastError());
+    return fail(AttachFail::SubscribeRejected);
+  }
+  Serial.printf("[ble] subscribed ffe2, mtu %u\n", unsigned(mtu_));
   s_cmd = cmd;
   attachFail_ = AttachFail::None;
   return true;
@@ -99,32 +137,62 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
   s_disconnected = false;
   NimBLEAddress target;
   bool haveTarget = false;
-  if (rememberedMac && rememberedMac[0]) {
-    target = NimBLEAddress(std::string(rememberedMac), addrType);
-    haveTarget = true;
-  } else {
-    NimBLEScan* scan = NimBLEDevice::getScan();
-    scan->setActiveScan(true);
-    scan->setInterval(100);
-    scan->setWindow(60);
-    NimBLEScanResults res = scan->start(4, false);
-    for (int i = 0; i < res.getCount(); ++i) {
-      NimBLEAdvertisedDevice d = res.getDevice(i);
-      const std::string name = d.getName();
-      if (name.rfind("XBLOOM", 0) == 0 || d.isAdvertisingService(kService)) {
-        target = d.getAddress();
-        haveTarget = true;
-        break;
-      }
+  // Always scan first, also with a remembered address: a direct connect to an address that is not
+  // advertising (machine off, or held by the phone app) only times out and looked like
+  // "CONNECTING" forever. The remembered machine wins when several are in range.
+  const bool remembered = rememberedMac && rememberedMac[0];
+  NimBLEAddress want;
+  if (remembered) want = NimBLEAddress(std::string(rememberedMac), addrType);
+  NimBLEScan* scan = NimBLEDevice::getScan();
+  scan->setActiveScan(true);
+  scan->setInterval(100);
+  scan->setWindow(60);
+  scan->setDuplicateFilter(true);
+  Serial.printf("[ble] scan start (4 s)%s%s\n", remembered ? ", remembered " : "", remembered ? rememberedMac : "");
+  const uint32_t ts = millis();
+  NimBLEScanResults res = scan->start(4, false);
+  int unnamed = 0, matches = 0;
+  int bestRssi = -127;
+  bool lockedWanted = false;
+  for (int i = 0; i < res.getCount(); ++i) {
+    NimBLEAdvertisedDevice d = res.getDevice(i);
+    const std::string name = d.getName();
+    const bool byName = nameLooksLikeXbloom(name);
+    const bool bySvc = d.isAdvertisingService(kService);
+    const bool isWanted = remembered && d.getAddress() == want;
+    const bool match = byName || bySvc || isWanted;
+    if (!name.empty() || match) {
+      Serial.printf("[ble]   '%s' %s rssi %d%s%s%s\n", name.c_str(), d.getAddress().toString().c_str(), d.getRSSI(),
+                    match ? " MATCH" : "", bySvc ? " (service)" : "", isWanted ? " (remembered)" : "");
+    } else {
+      ++unnamed;
     }
-    scan->clearResults();
+    if (!match) continue;
+    ++matches;
+    // remembered address first, otherwise the strongest match
+    if (isWanted || (!lockedWanted && d.getRSSI() > bestRssi)) {
+      target = d.getAddress();
+      bestRssi = d.getRSSI();
+      haveTarget = true;
+      lockedWanted = lockedWanted || isWanted;
+    }
   }
+  Serial.printf("[ble] scan done: %d devices (%d unnamed), %d xBloom match(es), %lu ms\n", res.getCount(), unnamed,
+                matches, (unsigned long)(millis() - ts));
+  scan->clearResults();
   if (!haveTarget) return false;
   found = true;
   attachFail_ = AttachFail::None;
   ++s_gen;  // new generation before any notification of this connection can arrive
   drainedEpoch_ = 1;
-  if (!s_client->connect(target, true)) return false;
+  const uint32_t tc = millis();
+  Serial.printf("[ble] connect %s (type %u)\n", target.toString().c_str(), unsigned(target.getType()));
+  if (!s_client->connect(target, true)) {
+    Serial.printf("[ble] connect FAILED err %d after %lu ms\n", s_client->getLastError(),
+                  (unsigned long)(millis() - tc));
+    return false;
+  }
+  Serial.printf("[ble] link up in %lu ms, mtu %u\n", (unsigned long)(millis() - tc), unsigned(s_client->getMTU()));
   if (!attach()) {
     s_client->disconnect();
     return false;

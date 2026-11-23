@@ -27,7 +27,10 @@ char s_shown[64] = "";
 char s_lastError[sizeof g.n.lastErrText] = "";
 
 void toKeyboard(lv_event_t*) { replace(Scr::Keyboard); }
-void skip(lv_event_t*) { home(); }
+void skip(lv_event_t*) {
+  postNet(NetCmdType::StopPortal);  // explicit; leave() posts it too (closing twice is a no-op)
+  home();
+}
 
 void build(lv_obj_t* scr) {
   s_shown[0] = 0;
@@ -38,7 +41,7 @@ void build(lv_obj_t* scr) {
   lv_obj_t* sq = lv_obj_create(scr);
   lv_obj_remove_style_all(sq);
   lv_obj_set_size(sq, 172, 172);
-  lv_obj_set_style_bg_color(sq, theme::raised(), 0);
+  setBgColor(sq, theme::raised());
   lv_obj_set_style_bg_opa(sq, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(sq, 20, 0);
   lv_obj_align(sq, LV_ALIGN_CENTER, 0, -87);
@@ -140,7 +143,7 @@ void showPicker(bool on) {
 void prompt() {
   static const char* const titles[] = {"WI-FI NETWORK NAME", "WI-FI PASSWORD", "XBLOOM EMAIL", "XBLOOM PASSWORD"};
   const bool picking = s_step == Ssid && !s_manual;
-  lv_label_set_text(s_title, picking ? "CHOOSE WI-FI" : titles[s_step]);
+  setText(s_title, picking ? "CHOOSE WI-FI" : titles[s_step]);
   showPicker(picking);
   lv_textarea_set_password_mode(s_ta, s_step == WifiPass || s_step == Password);
   wipeTa();
@@ -244,7 +247,7 @@ lv_obj_t* pickRow(const char* txt, const lv_font_t* f, lv_color_t c, lv_event_cb
   lv_obj_t* r = lv_obj_create(s_pick);
   lv_obj_remove_style_all(r);
   lv_obj_set_size(r, lv_pct(100), kRowH);
-  lv_obj_set_style_bg_color(r, theme::raised(), 0);
+  setBgColor(r, theme::raised());
   lv_obj_set_style_bg_color(r, theme::control(), LV_STATE_PRESSED);
   lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(r, 16, 0);
@@ -270,7 +273,7 @@ void addBars(lv_obj_t* row, int bars) {
     lv_obj_set_size(b, 5, h);
     lv_obj_set_style_radius(b, 1, 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(b, i < bars ? theme::text() : theme::control(), 0);
+    setBgColor(b, i < bars ? theme::text() : theme::control());
     lv_obj_align(b, LV_ALIGN_RIGHT_MID, -(3 - i) * 8, 10 - h / 2);
   }
 }
@@ -289,7 +292,7 @@ void addLock(lv_obj_t* row) {
   lv_obj_set_size(bd, 13, 10);
   lv_obj_set_style_radius(bd, 2, 0);
   lv_obj_set_style_bg_opa(bd, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(bd, theme::dim(), 0);
+  setBgColor(bd, theme::dim());
   lv_obj_align(bd, LV_ALIGN_RIGHT_MID, -40, 3);
 }
 
@@ -356,8 +359,8 @@ void build(lv_obj_t* scr) {
   lv_textarea_set_one_line(s_ta, true);
   lv_obj_set_size(s_ta, theme::scale(300), 52);
   lv_obj_align(s_ta, LV_ALIGN_CENTER, 0, -140);
-  lv_obj_set_style_bg_color(s_ta, theme::raised(), 0);
-  lv_obj_set_style_text_color(s_ta, theme::text(), 0);
+  setBgColor(s_ta, theme::raised());
+  setTextColor(s_ta, theme::text());
   lv_obj_set_style_text_font(s_ta, theme::sans20(), 0);
   lv_obj_set_style_border_color(s_ta, theme::control(), 0);
   lv_textarea_set_max_length(s_ta, 95);

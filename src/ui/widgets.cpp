@@ -75,7 +75,43 @@ lv_obj_t* outlinePill(lv_obj_t* p, const char* txt, lv_color_t c, int w, int h, 
   return b;
 }
 
+// Compares the object's own (local, default-state) value, not the inherited/theme one, so the
+// result is exactly what the unguarded lv_obj_set_style_*(o, c, 0) would have produced.
+static bool localColorIs(lv_obj_t* o, lv_style_prop_t prop, lv_color_t c) {
+  lv_style_value_t v;
+  return lv_obj_get_local_style_prop(o, prop, &v, 0) == LV_RES_OK && v.color.full == c.full;
+}
+
+void setText(lv_obj_t* l, const char* txt) {
+  if (!l) return;
+  const char* cur = lv_label_get_text(l);
+  if (cur && txt && strcmp(cur, txt) == 0) return;
+  lv_label_set_text(l, txt ? txt : "");
+}
+
+void setTextColor(lv_obj_t* o, lv_color_t c) {
+  if (localColorIs(o, LV_STYLE_TEXT_COLOR, c)) return;
+  lv_obj_set_style_text_color(o, c, 0);
+}
+
+void setBgColor(lv_obj_t* o, lv_color_t c) {
+  if (localColorIs(o, LV_STYLE_BG_COLOR, c)) return;
+  lv_obj_set_style_bg_color(o, c, 0);
+}
+
+void setBorderColor(lv_obj_t* o, lv_color_t c) {
+  if (localColorIs(o, LV_STYLE_BORDER_COLOR, c)) return;
+  lv_obj_set_style_border_color(o, c, 0);
+}
+
+void setHidden(lv_obj_t* o, bool hidden) {
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) == hidden) return;
+  if (hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
 void setPillEnabled(lv_obj_t* b, bool en) {
+  if (lv_obj_has_state(b, LV_STATE_DISABLED) == !en) return;
   if (en) lv_obj_clear_state(b, LV_STATE_DISABLED);
   else lv_obj_add_state(b, LV_STATE_DISABLED);
   lv_obj_t* l = lv_obj_get_child(b, 0);
@@ -205,6 +241,7 @@ void dotIconSet(lv_obj_t* o, Icon ic, lv_color_t c) {
   // user data of the first event callback (the draw callback)
   auto* d = static_cast<IconData*>(lv_obj_get_event_user_data(o, iconDraw));
   if (!d) return;
+  if (d->icon == ic && d->color.full == c.full) return;
   d->icon = ic;
   d->color = c;
   lv_obj_invalidate(o);
@@ -222,24 +259,30 @@ struct RingData {
   lv_color_t on;
   uint8_t opa;
 };
+lv_area_t dotArea(const lv_area_t& a, int i, int dots) {
+  const int cx = a.x1 + theme::kCenter, cy = a.y1 + theme::kCenter;
+  const float ang = (-90.0f + 360.0f * i / dots) * 3.14159265f / 180.0f;
+  const int x = cx + int(lroundf(theme::kDotRingRadius * cosf(ang)));
+  const int y = cy + int(lroundf(theme::kDotRingRadius * sinf(ang)));
+  return {lv_coord_t(x - 5), lv_coord_t(y - 5), lv_coord_t(x + 5), lv_coord_t(y + 5)};
+}
+int litCount(float frac, int dots) { return int(floorf(frac * dots + 1e-4f)); }  // floor rounding (DotBloom)
+
 void ringDraw(lv_event_t* e) {
   lv_obj_t* o = lv_event_get_target(e);
   auto* d = static_cast<RingData*>(lv_event_get_user_data(e));
   lv_draw_ctx_t* ctx = lv_event_get_draw_ctx(e);
   lv_area_t a;
   lv_obj_get_coords(o, &a);
-  const int cx = a.x1 + theme::kCenter, cy = a.y1 + theme::kCenter;
-  const int lit = int(floorf(d->frac * d->dots + 1e-4f));  // floor rounding (DotBloom litCount)
+  const int lit = litCount(d->frac, d->dots);
   lv_draw_rect_dsc_t r;
   lv_draw_rect_dsc_init(&r);
   r.radius = LV_RADIUS_CIRCLE;
   for (int i = 0; i < d->dots; ++i) {
-    const float ang = (-90.0f + 360.0f * i / d->dots) * 3.14159265f / 180.0f;
-    const int x = cx + int(lroundf(theme::kDotRingRadius * cosf(ang)));
-    const int y = cy + int(lroundf(theme::kDotRingRadius * sinf(ang)));
+    const lv_area_t c = dotArea(a, i, d->dots);
+    if (!_lv_area_is_on(&c, ctx->clip_area)) continue;  // most bands of a frame hold no dot
     r.bg_color = i < lit ? d->on : theme::control();
     r.bg_opa = i < lit ? d->opa : LV_OPA_COVER;
-    lv_area_t c = {lv_coord_t(x - 5), lv_coord_t(y - 5), lv_coord_t(x + 5), lv_coord_t(y + 5)};
     lv_draw_rect(ctx, &r, &c);
   }
 }
@@ -262,10 +305,22 @@ lv_obj_t* dotRing(lv_obj_t* p, int dots) {
 void dotRingSet(lv_obj_t* o, float f, lv_color_t on, uint8_t opa) {
   auto* d = static_cast<RingData*>(lv_obj_get_event_user_data(o, ringDraw));
   if (!d) return;
-  d->frac = f < 0 ? 0 : (f > 1 ? 1 : f);
+  const float nf = f < 0 ? 0 : (f > 1 ? 1 : f);
+  const int was = litCount(d->frac, d->dots), now = litCount(nf, d->dots);
+  const bool styleChanged = d->on.full != on.full || d->opa != opa;
+  d->frac = nf;
+  if (was == now && !styleChanged) return;
   d->on = on;
   d->opa = opa;
-  lv_obj_invalidate(o);
+  // The ring object covers the whole screen: invalidate only the dots that changed, never the
+  // full 480x480 area (that was a full-screen redraw on every UI tick).
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  const int lo = styleChanged ? 0 : (was < now ? was : now), hi = was < now ? now : was;
+  for (int i = lo; i < hi && i < d->dots; ++i) {
+    lv_area_t c = dotArea(a, i, d->dots);
+    lv_obj_invalidate_area(o, &c);
+  }
 }
 
 // ---------------------------------------------------------------- rim arc
@@ -344,12 +399,23 @@ lv_obj_t* rimArc(lv_obj_t* p) {
 void rimSet(lv_obj_t* o, const RimSeg* segs, int n, float fill, int highlight, float tick, lv_color_t tickColor) {
   auto* d = static_cast<RimData*>(lv_obj_get_event_user_data(o, rimDraw));
   if (!d) return;
-  d->n = n > kMaxSegs ? kMaxSegs : n;
-  for (int i = 0; i < d->n; ++i) d->segs[i] = segs[i];
-  d->fill = fill < 0 ? 0 : (fill > 1 ? 1 : fill);
-  d->highlight = highlight;
-  d->tick = tick;
-  d->tickColor = tickColor;
+  RimData nd;
+  memset(&nd, 0, sizeof nd);  // padding too: compared with memcmp below
+  nd.n = n > kMaxSegs ? kMaxSegs : n;
+  for (int i = 0; i < nd.n; ++i) {
+    nd.segs[i].weight = segs[i].weight;
+    nd.segs[i].color = segs[i].color;
+    nd.segs[i].dimmed = segs[i].dimmed;
+  }
+  // Quantize the fill to 1/540 of the sweep (half a degree): finer changes are invisible but would
+  // still redraw the whole rim.
+  const float fq = fill < 0 ? 0 : (fill > 1 ? 1 : fill);
+  nd.fill = floorf(fq * 540.0f) / 540.0f;
+  nd.highlight = highlight;
+  nd.tick = tick < 0 ? tick : floorf(tick * 540.0f) / 540.0f;
+  nd.tickColor = tickColor;
+  if (memcmp(&nd, d, sizeof nd) == 0) return;
+  memcpy(d, &nd, sizeof nd);
   lv_obj_invalidate(o);
 }
 
@@ -366,7 +432,7 @@ lv_obj_t* stateRing(lv_obj_t* p, lv_color_t c, int width) {
   return r;
 }
 
-void stateRingSet(lv_obj_t* o, lv_color_t c) { lv_obj_set_style_border_color(o, c, 0); }
+void stateRingSet(lv_obj_t* o, lv_color_t c) { setBorderColor(o, c); }
 
 // ---------------------------------------------------------------- hold button
 namespace {

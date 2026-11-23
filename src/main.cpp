@@ -4,6 +4,7 @@
 // brewing starts only when the user presses the control on the machine. Every outbound BLE byte
 // passes the TxGate allowlist in lib/xbloom_proto/src/xb_txgate.cpp.
 #include <Arduino.h>
+#include <esp_system.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 
@@ -59,8 +60,24 @@ static void heapReport(const char* tag) {
   }
 }
 
+static const char* resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_SW: return "software restart";
+    case ESP_RST_PANIC: return "PANIC (crash)";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    default: return "other";
+  }
+}
+
 void setup() {
   Serial.begin(115200);
+  Serial.printf("[boot] xbloom-screen %s, reset reason: %s (%d)\n", XB_VERSION, resetReasonName(esp_reset_reason()),
+                int(esp_reset_reason()));
   settings::begin();
 #ifdef XB_DEV_SEED
   {
@@ -128,7 +145,10 @@ void setup() {
   } else {
     ui::home();
     // Saved Wi-Fi (NVS) + account: refresh recipes once at boot; Wi-Fi switches off again after.
-    if (haveWifi && loggedIn) postNet(NetCmdType::SyncRecipes);
+    if (haveWifi && loggedIn) {
+      Serial.println("[boot] saved Wi-Fi + account: one recipe sync at boot");
+      postNet(NetCmdType::SyncRecipes);
+    }
   }
   ui::start();
 }

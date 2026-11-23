@@ -42,7 +42,7 @@ void card(const xb::Recipe& r) {
   lv_obj_remove_style_all(c);
   lv_obj_set_size(c, theme::kSafe, 150);
   lv_obj_set_style_radius(c, 28, 0);
-  lv_obj_set_style_bg_color(c, ok ? ac : theme::raised(), 0);
+  setBgColor(c, ok ? ac : theme::raised());
   lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
   // No clip_corner: it forces a masked layer for every redraw of the card while scrolling.
   lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
@@ -115,7 +115,7 @@ void onScroll(lv_event_t*) {
       }
       if (s_cardFade[cardIdx] != fade) {
         s_cardFade[cardIdx] = fade;
-        lv_obj_set_style_bg_color(ch, lv_color_mix(s_cardBg[cardIdx], theme::base(), lv_opa_t(255 - fade * 8)), 0);
+        setBgColor(ch, lv_color_mix(s_cardBg[cardIdx], theme::base(), lv_opa_t(255 - fade * 8)));
       }
     } else {
       lv_obj_set_style_translate_x(ch, shift, 0);
@@ -383,7 +383,7 @@ void update() {
   }
   setPillEnabled(s_send, why == nullptr);
   if (s_noGrind) setPillEnabled(s_noGrind, why == nullptr);
-  lv_label_set_text(s_reason, why ? why : "");
+  setText(s_reason, why ? why : "");
 }
 }  // namespace detail
 
