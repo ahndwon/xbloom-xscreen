@@ -1,0 +1,49 @@
+// Screen table: build / update / event / leave hooks and whether swipe-right / BOOT = back.
+#include "ui.h"
+
+namespace ui {
+
+void bootBuild(lv_obj_t*);
+void homeBuild(lv_obj_t*);
+void homeUpdate();
+void statusBuild(lv_obj_t*);
+void statusUpdate();
+void statusEvent(const AppEvent&);
+void settingsBuild(lv_obj_t*);
+void settingsEvent(const AppEvent&);
+void recipesBuild(lv_obj_t*);
+void recipesUpdate();
+void detailBuild(lv_obj_t*);
+void detailUpdate();
+void approveBuild(lv_obj_t*);
+void approveUpdate();
+void approveLeave();
+void brewBuild(lv_obj_t*);
+void brewUpdate();
+void doneBuild(lv_obj_t*);
+void doneUpdate();
+void setupBuild(lv_obj_t*);
+void setupUpdate();
+void setupEvent(const AppEvent&);
+void setupLeave();
+void keyboardBuild(lv_obj_t*);
+void keyboardLeave();
+
+const ScreenOps& ops(Scr s) {
+  static const ScreenOps kOps[] = {
+      /* Boot     */ {bootBuild, nullptr, nullptr, nullptr, false},
+      /* Setup    */ {setupBuild, setupUpdate, setupEvent, setupLeave, true},
+      /* Keyboard */ {keyboardBuild, nullptr, nullptr, keyboardLeave, true},
+      /* Home     */ {homeBuild, homeUpdate, nullptr, nullptr, false},
+      /* Recipes  */ {recipesBuild, recipesUpdate, nullptr, nullptr, true},
+      /* Detail   */ {detailBuild, detailUpdate, nullptr, nullptr, true},
+      /* Approve  */ {approveBuild, approveUpdate, nullptr, approveLeave, true},
+      /* Brew     */ {brewBuild, brewUpdate, nullptr, nullptr, false},  // only the explicit Cancel control
+      /* Done     */ {doneBuild, doneUpdate, nullptr, nullptr, true},
+      /* Status   */ {statusBuild, statusUpdate, statusEvent, nullptr, true},
+      /* Settings */ {settingsBuild, nullptr, settingsEvent, nullptr, true},
+  };
+  return kOps[int(s)];
+}
+
+}  // namespace ui

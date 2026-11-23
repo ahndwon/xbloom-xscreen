@@ -1,0 +1,27 @@
+#include "theme.h"
+
+namespace theme {
+
+static const uint32_t kAccents[8] = {0x9FC3F0, 0xF0B98E, 0xF0A0AB, 0xB4D6A8, 0x97D8C4, 0xBDB2E8, 0xA6D6E8, 0xE7A9C9};
+static const uint32_t kTea[4] = {0xCFD6A3, 0xDCC194, 0xD9CF9A, 0xE0AEA6};
+
+lv_color_t accent(uint8_t i) { return lv_color_hex(kAccents[i % 8]); }
+lv_color_t teaAccent(uint8_t i) { return lv_color_hex(kTea[i % 4]); }
+
+lv_color_t cupLineFor(lv_color_t a) {
+  // Complementary hue at similar lightness (behaviour of XBRW cupLineFor; own implementation).
+  lv_color_hsv_t h = lv_color_to_hsv(a);
+  h.h = uint16_t((h.h + 180) % 360);
+  if (h.s < 35) h.s = 35;
+  if (h.v < 80) h.v = 80;
+  return lv_color_hsv_to_rgb(h.h, h.s, h.v);
+}
+
+void apply() {
+  lv_disp_t* d = lv_disp_get_default();
+  lv_theme_t* t = lv_theme_default_init(d, accent(0), danger(), true, sans20());
+  lv_disp_set_theme(d, t);
+  lv_obj_set_style_bg_color(lv_scr_act(), base(), 0);
+}
+
+}  // namespace theme

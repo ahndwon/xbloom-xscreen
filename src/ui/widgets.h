@@ -1,0 +1,61 @@
+// widgets.h — reusable LVGL pieces for the round panel: labels in the two type voices, pills,
+// chips, figures, our own 9x9 dot-matrix icons, the dotted ring, the segmented rim arc and the
+// hold-to-confirm button (PLAN.md "Adaptation to the 466x466 round AMOLED").
+#pragma once
+#include <lvgl.h>
+
+#include "theme.h"
+
+namespace ui {
+
+lv_obj_t* screenBase();
+lv_obj_t* box(lv_obj_t* p, int w, int h);  // transparent, no scroll, no border
+lv_obj_t* label(lv_obj_t* p, const char* txt, const lv_font_t* f, lv_color_t c);
+lv_obj_t* micro(lv_obj_t* p, const char* txt, lv_color_t c);  // Doto 20, UPPERCASE, tracking 2
+lv_obj_t* pill(lv_obj_t* p, const char* txt, lv_color_t fill, lv_color_t ink, int w, int h, lv_event_cb_t cb,
+               void* ud);
+lv_obj_t* outlinePill(lv_obj_t* p, const char* txt, lv_color_t c, int w, int h, lv_event_cb_t cb, void* ud);
+lv_obj_t* chip(lv_obj_t* p, const char* txt, lv_color_t c);
+void setPillEnabled(lv_obj_t* pill, bool en);
+
+struct Figure {
+  lv_obj_t* box;
+  lv_obj_t* value;
+};
+Figure figure(lv_obj_t* p, const char* lbl, const char* value, lv_color_t valueColor, const lv_font_t* f, int w);
+
+enum class Icon : uint8_t {
+  Bloom, Machine, Wifi, User, Battery, Back, Close, Refresh, Settings, Check, Error, Status, Brew, Keyboard,
+  PourCenter, PourRing, PourSpiral, Agitate,
+};
+lv_obj_t* dotIcon(lv_obj_t* p, Icon ic, int pitch, lv_color_t c);
+void dotIconSet(lv_obj_t* o, Icon ic, lv_color_t c);
+Icon pourIcon(uint8_t pattern);
+
+// 24-dot ring on the rim (boot/connect/arming). lit dots use floor rounding.
+lv_obj_t* dotRing(lv_obj_t* p, int dots);
+void dotRingSet(lv_obj_t* o, float fraction, lv_color_t on, uint8_t opa = LV_OPA_COVER);
+
+// Segmented rim arc: start 135°, sweep 270°, 3° gaps, length ∝ weight.
+struct RimSeg {
+  float weight;
+  lv_color_t color;   // filled colour
+  bool dimmed;        // pause / estimate: drawn at 40 % opacity
+};
+lv_obj_t* rimArc(lv_obj_t* p);
+// fill: 0..1 of the total weight drawn in seg colours; the rest in `line`. highlight = segment
+// index drawn full-opacity even if not filled (-1 none). tick: 0..1 position of a small marker (-1 none).
+void rimSet(lv_obj_t* o, const RimSeg* segs, int n, float fill, int highlight, float tick, lv_color_t tickColor);
+// Thin full ring in a state colour.
+lv_obj_t* stateRing(lv_obj_t* p, lv_color_t c, int width);
+void stateRingSet(lv_obj_t* o, lv_color_t c);
+
+// Destructive control: outlined danger pill; fires on completion of a hold, aborts if the finger
+// slides off or lifts early (PLAN.md "Touch").
+using HoldFn = void (*)(void* ctx);
+lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire, void* ctx);
+
+// Places a child at polar position (angle deg, 0 = 3 o'clock, clockwise) and radius from centre.
+void polar(lv_obj_t* o, float angleDeg, float radius);
+
+}  // namespace ui

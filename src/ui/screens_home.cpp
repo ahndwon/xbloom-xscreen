@@ -1,0 +1,429 @@
+// Boot, Home, Machine status and Settings screens (PLAN.md §7).
+#include <Arduino.h>
+#include <stdio.h>
+#include <time.h>
+
+#include "app/settings.h"
+#include "board.h"
+#include "machine/machine_task.h"
+#include "net/recipe_store.h"
+#include "ui.h"
+#include "xb_codes.h"
+#include "xc_forms.h"
+
+namespace ui {
+
+// ======================================================================== Boot
+namespace boot {
+lv_obj_t *s_ring, *s_step;
+void build(lv_obj_t* scr) {
+  s_ring = dotRing(scr, 24);
+  lv_obj_t* mark = dotIcon(scr, Icon::Bloom, 6, theme::text());  // our own 9x9 mark — not the xBloom logo
+  lv_obj_align(mark, LV_ALIGN_CENTER, 0, -60);
+  lv_obj_t* w = label(scr, "XBLOOM-SCREEN", theme::dotoValue(), theme::text());
+  lv_obj_align(w, LV_ALIGN_CENTER, 0, 20);
+  s_step = micro(scr, "DISPLAY", theme::dim());
+  lv_obj_align(s_step, LV_ALIGN_CENTER, 0, 70);
+  lv_obj_t* foot = label(scr, "unofficial - not affiliated with xBloom", theme::sans20(), theme::dim());
+  lv_obj_align(foot, LV_ALIGN_CENTER, 0, 130);
+}
+}  // namespace boot
+
+void bootStep(int step, const char* lbl) {
+  if (!boot::s_ring) return;
+  dotRingSet(boot::s_ring, step / 4.0f, theme::text());
+  lv_label_set_text(boot::s_step, lbl);
+  lv_timer_handler();
+}
+
+// ======================================================================== Home
+namespace homes {
+lv_obj_t *s_ring, *s_icon, *s_word, *s_sub, *s_wifi, *s_user, *s_batt, *s_banner, *s_bannerLbl;
+
+void toRecipes(lv_event_t*) { go(Scr::Recipes); }
+void toStatus(lv_event_t*) { go(Scr::Status); }
+void toSettings(lv_event_t*) { go(Scr::Settings); }
+void reconnect(lv_event_t*) {
+  postMachine(MachineCmdType::Connect);
+  toast("Reconnecting...");
+}
+void banner(lv_event_t*) {
+  if (g.m.brew.active) go(Scr::Brew);
+  else if (g.m.load != xb::LoadState::None) go(Scr::Approve);
+}
+
+void build(lv_obj_t* scr) {
+  s_ring = stateRing(scr, theme::line(), 4);
+  // top chord: Wi-Fi · account · battery
+  lv_obj_t* top = box(scr, 200, 40);
+  lv_obj_align(top, LV_ALIGN_CENTER, 0, -165);
+  lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(top, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(top, 22, 0);
+  s_wifi = dotIcon(top, Icon::Wifi, 4, theme::muted());
+  s_user = dotIcon(top, Icon::User, 4, theme::muted());
+  s_batt = dotIcon(top, Icon::Battery, 4, theme::muted());
+  // centre: link glyph, state word, model/mode
+  lv_obj_t* centre = box(scr, 300, 200);
+  lv_obj_align(centre, LV_ALIGN_CENTER, 0, -35);
+  lv_obj_add_flag(centre, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(centre, reconnect, LV_EVENT_LONG_PRESSED, nullptr);
+  s_icon = dotIcon(centre, Icon::Machine, 6, theme::warn());
+  lv_obj_align(s_icon, LV_ALIGN_TOP_MID, 0, 10);
+  s_word = label(centre, "", theme::dotoValue(), theme::text());
+  lv_obj_align(s_word, LV_ALIGN_TOP_MID, 0, 80);
+  s_sub = label(centre, "", theme::sans20(), theme::dim());
+  lv_obj_align(s_sub, LV_ALIGN_TOP_MID, 0, 125);
+  // banner for an armed / running brew
+  s_banner = outlinePill(scr, "", theme::success(), 260, 48, banner, nullptr);
+  s_bannerLbl = lv_obj_get_child(s_banner, 0);
+  lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 80);
+  lv_obj_add_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+  // bottom chord: RECIPES (primary) + status + settings
+  lv_obj_t* p = pill(scr, "RECIPES", theme::text(), theme::onAccent(), 220, 68, toRecipes, nullptr);
+  lv_obj_align(p, LV_ALIGN_CENTER, 0, 135);
+  lv_obj_t* st = lv_btn_create(scr);
+  lv_obj_set_size(st, 64, 64);
+  lv_obj_set_style_radius(st, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(st, theme::raised(), 0);
+  lv_obj_align(st, LV_ALIGN_CENTER, -40, 190);
+  lv_obj_add_event_cb(st, toStatus, LV_EVENT_CLICKED, nullptr);
+  lv_obj_center(dotIcon(st, Icon::Status, 4, theme::text()));
+  lv_obj_t* se = lv_btn_create(scr);
+  lv_obj_set_size(se, 64, 64);
+  lv_obj_set_style_radius(se, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(se, theme::raised(), 0);
+  lv_obj_align(se, LV_ALIGN_CENTER, 40, 190);
+  lv_obj_add_event_cb(se, toSettings, LV_EVENT_CLICKED, nullptr);
+  lv_obj_center(dotIcon(se, Icon::Settings, 4, theme::text()));
+}
+
+void update() {
+  lv_color_t c = theme::warn();
+  switch (g.m.link) {
+    case LinkUi::Ready: c = theme::success(); break;
+    case LinkUi::NotFound: c = theme::dangerFaint(); break;
+    case LinkUi::Unsupported: c = theme::danger(); break;
+    case LinkUi::Off: c = theme::muted(); break;
+    default: break;
+  }
+  dotIconSet(s_icon, Icon::Machine, c);
+  const bool active = g.m.brew.active || g.m.load != xb::LoadState::None;
+  stateRingSet(s_ring, active ? theme::success() : (g.m.link == LinkUi::Ready ? theme::line() : c));
+  lv_label_set_text(s_word, g.m.stateKnown && g.m.state == xb::ST_NO_WATER ? "NO WATER" : stateWord());
+  char sub[64] = "";
+  if (g.m.info.valid) {
+    snprintf(sub, sizeof sub, "%s  %s", g.m.info.model[0] ? g.m.info.model : "Studio",
+             g.m.info.mode == xb::Mode::Easy ? "Auto mode" : g.m.info.mode == xb::Mode::Pro ? "Pro mode" : "");
+  } else if (g.m.link == LinkUi::NotFound) {
+    snprintf(sub, sizeof sub, "Close the xBloom app on your phone");
+  }
+  lv_label_set_text(s_sub, sub);
+  dotIconSet(s_wifi, Icon::Wifi, g.n.wifi == WifiUi::Up || g.n.wifi == WifiUi::Portal ? theme::text()
+                                 : g.n.haveWifiCreds ? theme::dim() : theme::muted());
+  dotIconSet(s_user, Icon::User, g.n.loggedIn ? (g.n.sessionSuspect ? theme::warn() : theme::text()) : theme::muted());
+  const hal::PowerStatus ps = hal::power().status();
+  dotIconSet(s_batt, Icon::Battery, ps.battMv > 3500 ? theme::text() : ps.battMv ? theme::warn() : theme::muted());
+  if (g.m.brew.active) {
+    lv_label_set_text(s_bannerLbl, "BREWING  >");
+    lv_obj_clear_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+  } else if (g.m.load == xb::LoadState::Armed) {
+    lv_label_set_text(s_bannerLbl, "APPROVE ON MACHINE  >");
+    lv_obj_clear_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+  } else if (g.m.load == xb::LoadState::Ambiguous) {
+    lv_label_set_text(s_bannerLbl, "CHECK THE MACHINE  >");
+    lv_obj_clear_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+}  // namespace homes
+
+// ======================================================================== Status
+namespace status {
+lv_obj_t* s_list;
+uint32_t s_built = 0;
+
+void row(const char* k, const char* v, lv_color_t c) {
+  lv_obj_t* r = box(s_list, 320, LV_SIZE_CONTENT);
+  lv_obj_set_style_pad_ver(r, 8, 0);
+  lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
+  lv_obj_set_style_border_width(r, 1, 0);
+  lv_obj_set_style_border_color(r, theme::line(), 0);
+  lv_obj_t* kl = micro(r, k, theme::dim());
+  lv_obj_align(kl, LV_ALIGN_LEFT_MID, 0, 0);
+  lv_obj_t* vl = label(r, v, theme::sans20(), c);
+  lv_obj_set_width(vl, 190);
+  lv_label_set_long_mode(vl, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(vl, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_align(vl, LV_ALIGN_RIGHT_MID, 0, 0);
+}
+
+void refresh(lv_event_t*) {
+  postMachine(MachineCmdType::RefreshInfo);
+  toast("Refreshing (the machine beeps)");
+}
+
+void fill() {
+  lv_obj_clean(s_list);
+  char v[96];
+  lv_obj_t* t = micro(s_list, "MACHINE STATUS", theme::text());
+  (void)t;
+  snprintf(v, sizeof v, "%s  RSSI %d  MTU %u", g.m.link == LinkUi::Ready ? "Ready" : stateWord(), g.m.rssi, g.m.mtu);
+  row("LINK", v, g.m.link == LinkUi::Ready ? theme::success() : theme::warn());
+  const char* sn = g.m.stateKnown ? xb::stateName(g.m.state) : nullptr;
+  if (g.m.stateKnown && !sn) snprintf(v, sizeof v, "unknown_0x%02X", g.m.state);
+  else snprintf(v, sizeof v, "%s", sn ? sn : "UNKNOWN");
+  row("STATE", v, theme::text());
+  const xb::MachineInfo& mi = g.m.info;
+  if (mi.valid) {
+    const bool knownFw = strcmp(mi.firmware, "V12.0D.500") == 0;
+    snprintf(v, sizeof v, "%s%s", mi.firmware, knownFw ? "" : " (untested firmware)");
+    row("FIRMWARE", v, knownFw ? theme::text() : theme::warn());
+    row("MODEL", mi.model, theme::text());
+    row("SERIAL", mi.serialMasked, theme::dim());
+    row("MODE", mi.mode == xb::Mode::Easy ? "[AUTO]  pro" : mi.mode == xb::Mode::Pro ? "auto  [PRO]" : "unknown",
+        theme::text());
+    if (mi.tapFeed) row("WATER", "tap feed", theme::text());
+    else row("WATER", mi.waterOk == xb::Tri::Yes ? "OK (tank)" : mi.waterOk == xb::Tri::No ? "LOW (tank)" : "unknown",
+             mi.waterOk == xb::Tri::No ? theme::warn() : theme::text());
+    snprintf(v, sizeof v, "%d", mi.grinderDial);
+    row("GRINDER DIAL", v, theme::text());
+    snprintf(v, sizeof v, "%s / %s", mi.tempUnit ? "F" : "C", mi.weightUnit ? "oz" : "g");
+    row("UNITS", v, theme::text());
+    row("INFO", g.m.infoFresh ? "fresh" : "older than 20 s", theme::dim());
+  } else {
+    row("INFO", "not read yet - tap REFRESH", theme::dim());
+  }
+  if (g.m.lastFail != xb::LoadFail::None) row("LAST ERROR", xb::loadFailText(g.m.lastFail), theme::danger());
+  snprintf(v, sizeof v, "rx overflow %lu  bad %lu", (unsigned long)g.m.rxOverflow, (unsigned long)g.m.rxBad);
+  row("RX", v, g.m.rxOverflow ? theme::warn() : theme::dim());
+  snprintf(v, sizeof v, "sent %lu  refused %lu", (unsigned long)g.m.txSent, (unsigned long)g.m.txRejected);
+  row("TX GATE", v, g.m.txRejected ? theme::warn() : theme::dim());
+  machine::TxLogEntry tx[8];
+  const size_t nt = machine::txLog(tx, 8);
+  for (size_t i = 0; i < nt; ++i) {
+    snprintf(v, sizeof v, "0x%04X %s", tx[i].code, xb::txResultName(xb::TxResult(tx[i].result)));
+    row(i == 0 ? "WRITES" : "", v, tx[i].result == 0 ? theme::dim() : theme::danger());
+  }
+  machine::RxLogEntry rx[4];
+  const size_t nr = machine::rxLog(rx, 4);
+  for (size_t i = 0; i < nr; ++i) {
+    char hex[40] = "";
+    for (int b = 0; b < rx[i].len && b < 8; ++b) snprintf(hex + strlen(hex), sizeof hex - strlen(hex), "%02x", rx[i].bytes[b]);
+    snprintf(v, sizeof v, "0x%04X %s", rx[i].code, hex);
+    row(i == 0 ? "FRAMES" : "", v, theme::dim());
+  }
+  lv_obj_t* p = pill(s_list, "REFRESH", theme::text(), theme::onAccent(), 200, 64, refresh, nullptr);
+  (void)p;
+  lv_obj_t* cap = label(s_list, "reads machine info; the machine beeps", theme::sans20(), theme::dim());
+  (void)cap;
+  box(s_list, 10, 80);
+}
+
+void build(lv_obj_t* scr) {
+  s_list = lv_obj_create(scr);
+  lv_obj_remove_style_all(s_list);
+  lv_obj_set_size(s_list, 340, 400);
+  lv_obj_center(s_list);
+  lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(s_list, 4, 0);
+  lv_obj_set_style_pad_top(s_list, 40, 0);
+  lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+  fill();
+  s_built = millis();
+}
+
+void update() {
+  if (millis() - s_built > 3000 && !lv_obj_is_scrolling(s_list) && lv_obj_get_scroll_y(s_list) < 5) {
+    fill();
+    s_built = millis();
+  }
+}
+void event(const AppEvent& e) {
+  if (e.type == AppEvtType::InfoUpdated) {
+    fill();
+    s_built = millis();
+  }
+}
+}  // namespace status
+
+// ======================================================================== Settings
+namespace setts {
+lv_obj_t* s_list;
+
+void section(const char* t) {
+  lv_obj_t* l = micro(s_list, t, theme::dim());
+  lv_obj_set_style_pad_top(l, 16, 0);
+}
+lv_obj_t* text(const char* t, lv_color_t c) {
+  lv_obj_t* l = label(s_list, t, theme::sans20(), c);
+  lv_obj_set_width(l, 300);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+  return l;
+}
+
+// Segmented pill ([XB-APP] white = selected).
+void segmented(const char* const* names, int n, int sel, lv_event_cb_t cb) {
+  lv_obj_t* row = box(s_list, 320, 56);
+  lv_obj_set_style_bg_color(row, theme::raised(), 0);
+  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(row, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  for (int i = 0; i < n; ++i) {
+    lv_obj_t* b = pill(row, names[i], i == sel ? theme::text() : theme::raised(), i == sel ? theme::onAccent() : theme::dim(),
+                       300 / n, 48, cb, reinterpret_cast<void*>(intptr_t(i)));
+    (void)b;
+  }
+}
+
+void rebuild();
+
+void onBright(lv_event_t* e) {
+  static const uint8_t v[3] = {80, 170, 255};
+  settings::Ui u = settings::ui();
+  u.brightness = v[intptr_t(lv_event_get_user_data(e))];
+  settings::setUi(u);
+  hal::display().setBrightness(u.brightness);
+  rebuild();
+}
+void onSleep(lv_event_t* e) {
+  static const uint16_t v[3] = {60, 300, 600};
+  settings::Ui u = settings::ui();
+  u.offAfterS = v[intptr_t(lv_event_get_user_data(e))];
+  settings::setUi(u);
+  rebuild();
+}
+void onBattery(lv_event_t* e) {
+  settings::Ui u = settings::ui();
+  u.noBattery = intptr_t(lv_event_get_user_data(e)) == 1;
+  settings::setUi(u);
+  hal::power().setBatfetDisabled(u.noBattery);
+  rebuild();
+}
+void onOriginal(lv_event_t* e) {
+  settings::Ui u = settings::ui();
+  u.showOriginal = intptr_t(lv_event_get_user_data(e)) == 1;
+  settings::setUi(u);
+  rebuild();
+}
+void onWebSetup(lv_event_t* e) {
+  postNet(intptr_t(lv_event_get_user_data(e)) == 1 ? NetCmdType::WebSetup : NetCmdType::WebSetupOff);
+}
+void toSetup(lv_event_t*) { go(Scr::Setup); }
+void toKeyboard(lv_event_t*) { go(Scr::Keyboard); }
+void sync(lv_event_t*) {
+  postNet(NetCmdType::SyncRecipes);
+  toast("Syncing...");
+}
+void logoutFire(void*) {
+  postNet(NetCmdType::Logout);
+  toast("Logged out");
+}
+void forgetWifiFire(void*) {
+  postNet(NetCmdType::ForgetWifi);
+  toast("Wi-Fi forgotten");
+}
+void forgetMachineFire(void*) {
+  postMachine(MachineCmdType::Forget);
+  toast("Searching for a machine...");
+}
+void forgetAllFire(void*) {
+  postNet(NetCmdType::ForgetAll);
+  toast("Erasing...");
+}
+
+void rebuild() {
+  lv_obj_clean(s_list);
+  const settings::Ui u = settings::ui();
+  char v[96];
+  micro(s_list, "SETTINGS", theme::text());
+  section("WI-FI");
+  snprintf(v, sizeof v, "%s", g.n.wifi == WifiUi::Up ? "connected" : g.n.haveWifiCreds ? "saved (off when idle)" : "not set up");
+  text(v, theme::text());
+  pill(s_list, "SET UP WITH PHONE", theme::text(), theme::onAccent(), 260, 64, toSetup, nullptr);
+  outlinePill(s_list, "USE KEYBOARD", theme::dim(), 260, 64, toKeyboard, nullptr);
+  if (g.n.haveWifiCreds) holdButton(s_list, "FORGET WI-FI", 1500, forgetWifiFire, nullptr);
+  section("ACCOUNT");
+  if (g.n.loggedIn) {
+    text(g.n.emailMasked, theme::text());
+    if (g.n.sessionSuspect) text("Session may have expired - log in again", theme::warn());
+    if (g.n.lastSyncEpoch) {
+      time_t t = time_t(g.n.lastSyncEpoch);
+      struct tm tm;
+      gmtime_r(&t, &tm);
+      strftime(v, sizeof v, "last sync %Y-%m-%d %H:%M UTC", &tm);
+      text(v, theme::dim());
+    }
+    if (g.n.lastErrText[0]) text(g.n.lastErrText, theme::danger());
+    pill(s_list, g.n.syncing ? "SYNCING..." : "SYNC NOW", theme::text(), theme::onAccent(), 260, 64, sync, nullptr);
+    holdButton(s_list, "LOG OUT", 1500, logoutFire, nullptr);
+  } else {
+    text("Not logged in. Built-in samples, share links and recipe JSON still work.", theme::dim());
+  }
+  text("Unofficial API. Token stored on this device.", theme::dim());
+  section("WEB SETUP (SHARE LINKS, RECIPE JSON)");
+  if (g.n.webSetup) {
+    snprintf(v, sizeof v, "http://%s/?pin=%s  (or xbloom-screen.local)  PIN %s", g.n.staIp, g.n.webPin, g.n.webPin);
+    text(v, theme::text());
+  }
+  static const char* const onoff[2] = {"OFF", "ON"};
+  segmented(onoff, 2, g.n.webSetup ? 1 : 0, onWebSetup);
+  section("MACHINE");
+  holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr);
+  section("DISPLAY");
+  static const char* const br[3] = {"LOW", "MID", "HIGH"};
+  segmented(br, 3, u.brightness < 120 ? 0 : u.brightness < 220 ? 1 : 2, onBright);
+  static const char* const sl[3] = {"1 MIN", "5 MIN", "10 MIN"};
+  segmented(sl, 3, u.offAfterS <= 60 ? 0 : u.offAfterS <= 300 ? 1 : 2, onSleep);
+  section("NO-BATTERY MODE (USB ONLY)");
+  segmented(onoff, 2, u.noBattery ? 1 : 0, onBattery);
+  section("SHOW ORIGINAL-MODEL RECIPES (VIEW ONLY)");
+  segmented(onoff, 2, u.showOriginal ? 1 : 0, onOriginal);
+  section("DANGER");
+  holdButton(s_list, "FORGET EVERYTHING", 3000, forgetAllFire, nullptr);
+  section("ABOUT");
+  text("xbloom-screen " XB_VERSION, theme::text());
+  text("Unofficial - not affiliated with xBloom. It never starts a brew: you approve on the machine.", theme::dim());
+  text("MIT. LVGL (MIT), NimBLE-Arduino (Apache-2.0), ArduinoJson (MIT), SensorLib (MIT), "
+       "xbloom-ble protocol (MIT), Doto + Montserrat fonts (SIL OFL 1.1), Arduino-ESP32 (LGPL-2.1). "
+       "See THIRD_PARTY.md.",
+       theme::dim());
+  box(s_list, 10, 90);
+}
+
+void build(lv_obj_t* scr) {
+  s_list = lv_obj_create(scr);
+  lv_obj_remove_style_all(s_list);
+  lv_obj_set_size(s_list, 340, 420);
+  lv_obj_center(s_list);
+  lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(s_list, 8, 0);
+  lv_obj_set_style_pad_top(s_list, 50, 0);
+  lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+  rebuild();
+}
+
+void event(const AppEvent& e) {
+  if (e.type == AppEvtType::LoginOk || e.type == AppEvtType::RecipesChanged || e.type == AppEvtType::SyncDone ||
+      e.type == AppEvtType::SyncFailed || e.type == AppEvtType::WifiUp || e.type == AppEvtType::WifiDown) {
+    if (lv_obj_get_scroll_y(s_list) < 5) rebuild();
+  }
+}
+}  // namespace setts
+
+// Exposed to screens_ops.cpp
+void bootBuild(lv_obj_t* s) { boot::build(s); }
+void homeBuild(lv_obj_t* s) { homes::build(s); }
+void homeUpdate() { homes::update(); }
+void statusBuild(lv_obj_t* s) { status::build(s); }
+void statusUpdate() { status::update(); }
+void statusEvent(const AppEvent& e) { status::event(e); }
+void settingsBuild(lv_obj_t* s) { setts::build(s); }
+void settingsEvent(const AppEvent& e) { setts::event(e); }
+
+}  // namespace ui
