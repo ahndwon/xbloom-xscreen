@@ -1,0 +1,210 @@
+#include "xb_recipe.h"
+
+#include <cmath>
+#include <cstring>
+
+#include "xb_blob.h"
+
+namespace xb {
+
+const char* unsendableText(Unsendable u) {
+  switch (u) {
+    case Unsendable::None: return "";
+    case Unsendable::NotFinite: return "INVALID NUMBER";
+    case Unsendable::PourCount: return "POUR COUNT";
+    case Unsendable::PourVolume: return "POUR VOLUME";
+    case Unsendable::PourTemp: return "TEMPERATURE";
+    case Unsendable::Flow: return "FLOW RATE";
+    case Unsendable::Pause: return "PAUSE";
+    case Unsendable::Pattern: return "UNKNOWN PATTERN";
+    case Unsendable::Dose: return "DOSE";
+    case Unsendable::Grinder: return "GRINDER";
+    case Unsendable::Rpm: return "RPM";
+    case Unsendable::Ratio: return "RATIO > 25.5";
+    case Unsendable::SegmentBytes: return "TOO LONG";
+    case Unsendable::Bypass: return "BYPASS: VIEW ONLY";
+    case Unsendable::BypassImplausible: return "BYPASS VOLUME";
+    case Unsendable::Tea: return "TEA: VIEW ONLY";
+    case Unsendable::OriginalModel: return "ORIGINAL: VIEW ONLY";
+    case Unsendable::CenterPourUnqualified: return "CENTRE POUR";
+    case Unsendable::VesselUnqualified: return "VESSEL";
+    case Unsendable::Unreadable: return "UNREADABLE";
+  }
+  return "?";
+}
+
+bool recipeSendable(const Recipe& r) { return r.unsendable == Unsendable::None; }
+
+uint32_t totalPourMl(const Recipe& r) {
+  uint32_t t = 0;
+  for (size_t i = 0; i < r.pourCount && i < kMaxPours; ++i) t += r.pours[i].ml;
+  return t;
+}
+
+void copyUtf8Trunc(char* dst, size_t maxBytes, const char* src) {
+  if (!src) src = "";
+  size_t n = std::strlen(src);
+  if (n > maxBytes) {
+    n = maxBytes;
+    // Step back over continuation bytes so we never split a code point.
+    while (n > 0 && (uint8_t(src[n]) & 0xC0) == 0x80) --n;
+  }
+  std::memcpy(dst, src, n);
+  dst[n] = '\0';
+}
+
+namespace {
+
+bool fin(double v) { return std::isfinite(v); }
+
+bool isInt(double v) { return fin(v) && std::fabs(v - std::round(v)) < 1e-9; }
+
+// "Integer after rounding" (PLAN.md §4.4): values such as 18.00 arrive as decimals.
+long rnd(double v) { return std::lround(v); }
+
+}  // namespace
+
+bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
+  std::memset(&r, 0, sizeof r);
+  r.id = in.id;
+  copyUtf8Trunc(r.name, kNameBytes, in.name);
+  copyUtf8Trunc(r.shareId, kShareIdBytes, in.shareId);
+  r.source = uint8_t(in.source);
+  r.model = uint8_t(in.model >= 0 && in.model <= 2 ? in.model : 0);
+  r.cupType = uint8_t(in.cupType >= 0 && in.cupType <= 4 ? in.cupType : 0);
+  r.accent = uint8_t(in.accent >= 0 ? in.accent % 8 : in.id % 8);
+  r.ratioDisplayX10 = (fin(in.ratioDisplay) && in.ratioDisplay > 0 && in.ratioDisplay < 100)
+                          ? uint16_t(std::lround(in.ratioDisplay * 10))
+                          : 0;
+
+  auto fail = [&](Unsendable u) {
+    if (r.unsendable == Unsendable::None) r.unsendable = u;
+    return false;
+  };
+
+  // Copy displayable values even for unsendable recipes (detail screen shows them), but only
+  // values that already passed their own check; validation order follows PLAN.md §4.4.
+  // 1. every numeric finite
+  if (in.anyNonFinite || !fin(in.dose) || !fin(in.grind) || (in.rpmPresent && !fin(in.rpm)) ||
+      (in.bypassFlag && (!fin(in.bypassMl) || !fin(in.bypassTemp))))
+    fail(Unsendable::NotFinite);
+  const size_t nParsed = in.pourCount;
+  for (size_t i = 0; i < nParsed && i < kMaxPours; ++i) {
+    const PourInput& p = in.pours[i];
+    if (!p.present || !fin(p.ml) || !fin(p.tempC) || !fin(p.flow) || !fin(p.pauseS))
+      fail(Unsendable::NotFinite);
+  }
+  // 2. pour count 1..12 — never truncated
+  if (nParsed < 1 || nParsed > kMaxPours) fail(Unsendable::PourCount);
+
+  const size_t n = nParsed > kMaxPours ? kMaxPours : nParsed;
+  r.pourCount = uint8_t(n);
+  for (size_t i = 0; i < n; ++i) {
+    const PourInput& p = in.pours[i];
+    Pour& o = r.pours[i];
+    // 3. ml integer after rounding, 1..1016
+    if (fin(p.ml)) {
+      const long ml = rnd(p.ml);
+      if (ml < 1 || ml > 1016) fail(Unsendable::PourVolume);
+      o.ml = uint16_t(ml < 0 ? 0 : (ml > 65535 ? 65535 : ml));
+    }
+    // 4. temperature 40..95, BP -> 95 is the only remap (flagged)
+    if (p.tempIsBP) {
+      o.tempC = 95;
+      r.bpRemapped = true;
+    } else if (fin(p.tempC)) {
+      const long t = rnd(p.tempC);
+      if (t < 40 || t > 95) fail(Unsendable::PourTemp);
+      o.tempC = uint8_t(t < 0 ? 0 : (t > 255 ? 255 : t));
+    }
+    // 5. flow 3.0..3.5, converted to tenths once
+    if (fin(p.flow)) {
+      const long f10 = std::lround(p.flow * 10.0);
+      if (f10 < 30 || f10 > 35) fail(Unsendable::Flow);
+      o.flow10 = uint8_t(f10 < 0 ? 0 : (f10 > 255 ? 255 : f10));
+    }
+    // 6. pause 0..255 s
+    if (fin(p.pauseS)) {
+      const long ps = rnd(p.pauseS);
+      if (ps < 0 || ps > 255) fail(Unsendable::Pause);
+      o.pauseS = uint8_t(ps < 0 ? 0 : (ps > 255 ? 255 : ps));
+    }
+    // 7. pattern 0/1/2 after mapping
+    if (p.pattern < 0 || p.pattern > 2) fail(Unsendable::Pattern);
+    o.pattern = uint8_t(p.pattern < 0 || p.pattern > 2 ? 0 : p.pattern);
+    if (o.pattern == uint8_t(Pattern::Center) && p.pattern == 0 && !opt.centerPourQualified)
+      fail(Unsendable::CenterPourUnqualified);
+    o.vib = uint8_t((p.vibBefore ? 1 : 0) | (p.vibAfter ? 2 : 0));
+  }
+
+  // 8. dose 1..18 g after rounding
+  if (fin(in.dose)) {
+    const long d = rnd(in.dose);
+    if (d < 1 || d > 18) fail(Unsendable::Dose);
+    r.doseG = uint8_t(d < 0 ? 0 : (d > 255 ? 255 : d));
+  }
+
+  // 9. grinder: already normalised (off / on / invalid); on requires integer 1..80
+  switch (in.grinder) {
+    case GrinderInput::Off:
+      r.grinderOn = false;
+      r.grind = 0;
+      break;
+    case GrinderInput::On:
+      if (!isInt(in.grind) || in.grind < 1 || in.grind > 80) {
+        fail(Unsendable::Grinder);
+      } else {
+        r.grinderOn = true;
+        r.grind = uint8_t(rnd(in.grind));
+      }
+      break;
+    case GrinderInput::Invalid:
+      fail(Unsendable::Grinder);
+      break;
+  }
+
+  // 10. rpm 60..120 with grinder on; missing -> 120 (chip); 0 with grinder off
+  if (r.grinderOn) {
+    if (!in.rpmPresent) {
+      r.rpm = 120;
+      r.rpmDefaulted = true;
+    } else if (fin(in.rpm)) {
+      const long rp = rnd(in.rpm);
+      if (rp < 60 || rp > 120) fail(Unsendable::Rpm);
+      else r.rpm = uint8_t(rp);
+    }
+  } else {
+    r.rpm = 0;
+  }
+
+  // 11/12. ratio byte <= 255 (ceiling), segment bytes <= 255
+  if (r.unsendable == Unsendable::None) {
+    const int ratio = ratioByteCeil(totalPourMl(r), r.doseG);
+    if (ratio < 0) fail(Unsendable::Ratio);
+    else r.ratioByte = uint8_t(ratio);
+    const size_t seg = segmentBytesFor(r.pours, r.pourCount);
+    r.segmentBytes = uint16_t(seg);
+    if (seg > kMaxBlobSegmentBytes) fail(Unsendable::SegmentBytes);
+  }
+
+  // Product-level gates (view-only categories), after the numeric rules.
+  if (in.bypassFlag) {
+    if (!(in.bypassMl >= 1 && in.bypassMl <= 500)) {
+      fail(Unsendable::BypassImplausible);
+    } else {
+      r.bypassMl = uint16_t(rnd(in.bypassMl));
+      r.bypassTempC = uint8_t(fin(in.bypassTemp) && in.bypassTemp > 0 && in.bypassTemp < 255
+                                  ? rnd(in.bypassTemp) : 0);
+      if (opt.allowBypassAck) r.needsBypassAck = true;
+      else fail(Unsendable::Bypass);
+    }
+  }
+  if (r.cupType == 4) fail(Unsendable::Tea);
+  if (r.model == 2) fail(Unsendable::OriginalModel);
+  if (r.cupType != 4 && !(opt.qualifiedCupMask & (1u << r.cupType)))
+    fail(Unsendable::VesselUnqualified);
+
+  return r.unsendable == Unsendable::None;
+}
+
+}  // namespace xb

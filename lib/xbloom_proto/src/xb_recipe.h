@@ -1,0 +1,138 @@
+// xb_recipe.h — the fixed-size Recipe POD, its wide-valued input form and validation
+// (PLAN.md §3 "Recipes", §4.4 validation table, §5.4 mapping rules that are not JSON-specific).
+//
+// Validation happens on the wide (double) values before any narrowing, splitting or copying.
+// The first failure makes the recipe unsendable; nothing is truncated or silently altered.
+// The only remap is cloud "BP" 99.4 °C -> 95 °C, which is flagged for display.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+#ifndef XB_ALLOW_BYPASS_ACK
+#define XB_ALLOW_BYPASS_ACK 0   // Q5 decision: bypass recipes are view-only unless built with 1
+#endif
+#ifndef XB_CENTER_POUR_QUALIFIED
+#define XB_CENTER_POUR_QUALIFIED 0  // R14: centre pours stay unsendable until qualified on hardware
+#endif
+#ifndef XB_QUALIFIED_CUP_MASK
+#define XB_QUALIFIED_CUP_MASK (1u << 2)  // R4: A8 (110,90) captured with xDripper/Omni (cupType 2) only
+#endif
+
+namespace xb {
+
+constexpr size_t kMaxPours = 12;
+constexpr size_t kNameBytes = 48;
+constexpr size_t kShareIdBytes = 64;
+
+enum class Pattern : uint8_t { Center = 0, Ring = 1, Spiral = 2 };
+
+struct Pour {
+  uint16_t ml;       // 1..1016
+  uint8_t tempC;     // 40..95
+  uint8_t pattern;   // Pattern
+  uint8_t vib;       // bit0 agitate before, bit1 after
+  uint8_t pauseS;    // 0..255
+  uint8_t flow10;    // 30..35
+};
+
+enum class Unsendable : uint8_t {
+  None = 0,
+  NotFinite,
+  PourCount,
+  PourVolume,
+  PourTemp,
+  Flow,
+  Pause,
+  Pattern,
+  Dose,
+  Grinder,
+  Rpm,
+  Ratio,
+  SegmentBytes,
+  Bypass,          // bypass recipe, product build cannot send bypass (Q5)
+  BypassImplausible,
+  Tea,
+  OriginalModel,
+  CenterPourUnqualified,
+  VesselUnqualified,
+  Unreadable,
+};
+const char* unsendableText(Unsendable u);   // short UPPERCASE reason for chips
+
+enum class Source : uint8_t { Cloud = 0, Share = 1, Manual = 2, Sample = 3 };
+
+// Fixed-size POD: copied by value between tasks; no pointers cross tasks.
+struct Recipe {
+  uint32_t id;                 // cloud tableId, or a local id
+  char name[kNameBytes + 1];   // UTF-8, truncated on a code-point boundary (display only)
+  char shareId[kShareIdBytes + 1];
+  uint8_t source;              // Source
+  uint8_t model;               // 1 Studio, 2 original xBloom, 0 unknown
+  uint8_t cupType;             // 1 xPod, 2 xDripper/Omni, 3 other, 4 tea, 0 unknown
+  uint8_t accent;              // index into theme accents
+  uint8_t pourCount;
+  Pour pours[kMaxPours];
+  uint8_t doseG;               // 1..18
+  bool grinderOn;
+  uint8_t grind;               // 1..80 when grinderOn
+  uint8_t rpm;                 // 60..120 when grinderOn, else 0
+  bool rpmDefaulted;           // missing rpm with grinder on -> 120, shown as a chip
+  bool bpRemapped;             // some pour had BP (99.4) -> 95, shown as a chip
+  uint16_t bypassMl;           // 0 = none (never sent in product builds)
+  uint8_t bypassTempC;
+  bool needsBypassAck;         // only with XB_ALLOW_BYPASS_ACK
+  uint16_t ratioDisplayX10;    // cloud grandWater (display only), 0 unknown
+  Unsendable unsendable;       // None = sendable
+  uint8_t ratioByte;           // computed wire ratio (valid when sendable)
+  uint16_t segmentBytes;       // computed blob segment length
+};
+
+bool recipeSendable(const Recipe& r);
+uint32_t totalPourMl(const Recipe& r);
+
+// Wide values as parsed (from cloud JSON, the manual JSON schema or the built-in samples).
+struct PourInput {
+  double ml = 0, tempC = 0, flow = 3.0, pauseS = 0;
+  int pattern = -1;       // already mapped to Pattern (0/1/2); anything else -> unsendable
+  bool vibBefore = false, vibAfter = false;
+  bool present = true;    // false if the row was not an object / numbers missing
+  bool tempIsBP = false;  // cloud BP sentinel seen
+};
+
+enum class GrinderInput : uint8_t { Off, On, Invalid };
+
+struct RecipeInput {
+  uint32_t id = 0;
+  const char* name = "";
+  const char* shareId = "";
+  Source source = Source::Cloud;
+  int model = 1;
+  int cupType = 2;
+  int accent = -1;              // -1 = derive from id
+  double dose = 0;
+  GrinderInput grinder = GrinderInput::Off;  // normalised per §5.4 before validation
+  double grind = 0;
+  bool rpmPresent = false;
+  double rpm = 0;
+  bool bypassFlag = false;
+  double bypassMl = 0, bypassTemp = 0;
+  double ratioDisplay = 0;
+  size_t pourCount = 0;         // number of pour rows parsed (may exceed kMaxPours)
+  PourInput pours[kMaxPours];
+  bool anyNonFinite = false;    // set by parsers that met NaN/Inf/non-numeric fields
+};
+
+struct ValidateOptions {
+  bool allowBypassAck = XB_ALLOW_BYPASS_ACK != 0;
+  bool centerPourQualified = XB_CENTER_POUR_QUALIFIED != 0;
+  uint32_t qualifiedCupMask = XB_QUALIFIED_CUP_MASK;
+};
+
+// Fills `out` (always, so unsendable recipes can be listed with their reason) and returns
+// true if sendable. The first failing rule (PLAN.md §4.4 order) is stored in out.unsendable.
+bool buildRecipe(const RecipeInput& in, Recipe& out, const ValidateOptions& opt = ValidateOptions());
+
+// Copies a UTF-8 string, truncating to at most `maxBytes` on a code-point boundary.
+void copyUtf8Trunc(char* dst, size_t maxBytes, const char* src);
+
+}  // namespace xb

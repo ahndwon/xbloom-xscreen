@@ -1,0 +1,129 @@
+// Safety: the TX allowlist (PLAN.md §0). The forbidden codes are included ONLY from
+// forbidden_codes.h and the negative fixtures.
+#include <unity.h>
+
+#include <vector>
+
+#include "../fixtures/test_util.h"
+#include "../fixtures/vectors.h"
+#include "forbidden_codes.h"
+#include "xb_codes.h"
+#include "xb_commands.h"
+#include "xb_txgate.h"
+
+using namespace xb;
+
+struct FakeTransport : Transport {
+  std::vector<std::vector<uint8_t>> sent;
+  bool send(const uint8_t* d, size_t n) override {
+    sent.emplace_back(d, d + n);
+    return true;
+  }
+};
+
+void setUp() {}
+void tearDown() {}
+
+static void test_allowlist_is_exactly_the_command_set() {
+  const uint16_t expected[] = {CMD_HANDSHAKE, CMD_INFO_REQUEST, CMD_STATUS_QUERY, CMD_BYPASS_DOSE,
+                               CMD_SET_CUP,   CMD_POURS_GRIND,  CMD_POURS_NO_GRIND, CMD_CANCEL};
+  TEST_ASSERT_EQUAL(8, kAllowlistSize);
+  for (uint16_t c : expected) {
+    bool found = false;
+    for (size_t i = 0; i < kAllowlistSize; ++i) found |= kAllowlist[i].code == c;
+    TEST_ASSERT_TRUE(found);
+  }
+  for (uint16_t f : forbidden::ALL)
+    for (size_t i = 0; i < kAllowlistSize; ++i) TEST_ASSERT_NOT_EQUAL(f, kAllowlist[i].code);
+  TEST_ASSERT_EQUAL_HEX16(0x1F42, forbidden::COMMIT);
+  TEST_ASSERT_EQUAL_HEX16(0x9E46, forbidden::PAUSE);
+  TEST_ASSERT_EQUAL_HEX16(0x9E4C, forbidden::RESUME);
+}
+
+static void test_forbidden_frames_refused_in_every_phase() {
+  for (const char* h : {V_NEG_COMMIT, V_NEG_PAUSE, V_NEG_RESUME, V_NEG_MODE_PRO}) {
+    auto v = hx(h);
+    for (int p = 0; p <= int(GatePhase::Cancelling); ++p) {
+      FakeTransport t;
+      TxGate g(t);
+      g.setMtu(517);
+      g.setPhase(GatePhase(p));
+      g.observeState(0x01);
+      g.grantCancelToken();
+      TxResult r = g.write(v.data(), v.size());
+      TEST_ASSERT_EQUAL_STRING("FORBIDDEN", txResultName(r));
+      TEST_ASSERT_EQUAL(0, t.sent.size());
+      TEST_ASSERT_EQUAL(1, g.rejectedCount());
+    }
+  }
+}
+
+static void test_unknown_and_malformed_refused() {
+  FakeTransport t;
+  TxGate g(t);
+  g.setMtu(517);
+  g.setPhase(GatePhase::Session);
+  g.observeState(0x01);
+  TxFrame f;
+  buildFrame(0x1234, 1, nullptr, 0, f);
+  TEST_ASSERT_EQUAL(int(TxResult::NotAllowed), int(g.write(f)));
+  buildHandshake(f);
+  f.bytes[3] = 0x42;  // patched code without fixing CRC -> malformed
+  TEST_ASSERT_EQUAL(int(TxResult::Malformed), int(g.write(f)));
+  TEST_ASSERT_EQUAL(0, t.sent.size());
+}
+
+static void test_phase_rules() {
+  FakeTransport t;
+  TxGate g(t);
+  g.setMtu(517);
+  TxFrame hs, sq, dose, cancel;
+  buildHandshake(hs); buildStatusQuery(sq); buildBypassDose(dose, 16); buildCancel(cancel);
+
+  g.setPhase(GatePhase::Down);
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(hs)));
+
+  g.setPhase(GatePhase::Session);  // state unknown: handshake ok, 8022 never
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(hs)));
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(sq)));
+  g.observeState(0x41);
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(sq)));
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(dose)));  // staging needs Staging phase
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(cancel)));
+
+  g.observeState(0x22);  // machine brewing: no home / handshake even in Session
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(sq)));
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(hs)));
+
+  g.setPhase(GatePhase::Armed);
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(sq)));
+  TEST_ASSERT_EQUAL(int(TxResult::WrongPhase), int(g.write(dose)));
+  TEST_ASSERT_EQUAL(int(TxResult::NoToken), int(g.write(cancel)));  // never without the user
+  g.grantCancelToken();
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(cancel)));
+  TEST_ASSERT_EQUAL(int(TxResult::NoToken), int(g.write(cancel)));  // one-shot
+
+  g.setPhase(GatePhase::Staging);
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(dose)));
+}
+
+static void test_mtu_never_fragmented() {
+  FakeTransport t;
+  TxGate g(t);
+  g.setMtu(23);
+  g.setPhase(GatePhase::Staging);
+  TxFrame dose;
+  buildBypassDose(dose, 16);  // 24 bytes > 20
+  TEST_ASSERT_EQUAL(int(TxResult::TooLong), int(g.write(dose)));
+  TEST_ASSERT_EQUAL(0, t.sent.size());
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_allowlist_is_exactly_the_command_set);
+  RUN_TEST(test_forbidden_frames_refused_in_every_phase);
+  RUN_TEST(test_unknown_and_malformed_refused);
+  RUN_TEST(test_phase_rules);
+  RUN_TEST(test_mtu_never_fragmented);
+  return UNITY_END();
+}

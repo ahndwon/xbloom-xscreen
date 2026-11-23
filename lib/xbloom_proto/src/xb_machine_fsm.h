@@ -1,0 +1,174 @@
+// xb_machine_fsm.h — session start, fail-closed load, passive observation and user-initiated
+// cancel (PLAN.md §4.5), as one ordered consumer of every received frame. Pure C++, time
+// injected, writes only through TxGate. Port of the *sequence* of xbloom-ble
+// client.py XBloomClient.load_recipe (MIT) with the plan's fail-closed changes:
+// fresh observed idle, ACK pacing, arming evidence, no automatic replay.
+//
+// There is no start / commit / pause / resume path in this class.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+#include "xb_blob.h"
+#include "xb_notify.h"
+#include "xb_recipe.h"
+#include "xb_tracker.h"
+#include "xb_txgate.h"
+
+namespace xb {
+
+enum class LinkState : uint8_t { Down, Unsupported, SessionStart, Ready };
+
+enum class LoadState : uint8_t {
+  None,
+  Handshake,    // step 1 (A4, 500 ms)
+  Settle,       // step 2-3 (8022, 2000 ms, fresh idle required)
+  InfoWait,     // step 4 (40521, <= 2 s, preflight)
+  StageDose,    // step 5 (A6)
+  StageCup,     // step 6 (A8)
+  ArmWait,      // step 7-8 (blob sent, <= 10 s for ACK + 0x1F)
+  Armed,        // step 9: "approve on the machine" — we write nothing
+  Ambiguous,    // outcome unknown: listen only
+  Brewing,      // the machine is brewing (tracker owns the view)
+};
+
+enum class LoadFail : uint8_t {
+  None, NotReady, Busy, MtuTooSmall, TooLong, Unsendable, NotIdle, Preflight, NoWater,
+  StageDose, StageCup, LinkLost, NotLoaded,
+};
+const char* loadFailText(LoadFail f);
+
+enum class CancelState : uint8_t { None, Requested, Retrying, Confirmed, NotConfirmed, LinkLost };
+
+enum class FsmEvt : uint8_t {
+  LinkReady, LinkUnsupported, LinkDown, StateChanged, InfoUpdated,
+  LoadStep, LoadArmed, LoadFailed, LoadAmbiguous, LoadNotLoaded,
+  BrewStarted, BrewTerminal, CancelConfirmed, CancelNotConfirmed, CancelLinkLost,
+  MachineBrewStarted,   // a brew started on the machine (e.g. from the dial) — abort sync
+};
+
+struct FsmEvent {
+  FsmEvt type;
+  uint8_t arg;   // LoadFail, BrewPhase, step number, state byte
+};
+
+struct FsmTimings {
+  uint32_t sessionStateWaitMs = 1000;
+  uint32_t handshakeWaitMs = 500;
+  uint32_t settleMs = 2000;
+  uint32_t infoWaitMs = 2000;
+  uint32_t ackFloorMs = 400;      // PLAN §4.5; set floor = ceiling = 2000 for the fixed-gap remedy
+  uint32_t ackCeilMs = 2000;
+  uint32_t armWaitMs = 10000;
+  uint32_t interCmdMs = 400;
+  uint32_t cancelAckMs = 1000;
+  uint32_t cancelConfirmMs = 5000;
+  uint32_t handshakeFreshMs = 20000;
+  uint32_t infoStaleMs = 20000;
+};
+
+class MachineFsm {
+ public:
+  explicit MachineFsm(TxGate& gate, const FsmTimings& t = FsmTimings()) : gate_(gate), t_(t) {}
+
+  void onLinkUp(size_t mtu, uint32_t now);
+  void onLinkDown(uint32_t now);
+  void onRxOverflow(uint32_t now);
+  void onFrame(const RxFrame& f, uint32_t now);
+  void tick(uint32_t now);
+
+  bool requestLoad(const Recipe& r, uint32_t now, LoadFail& why);
+  bool requestCancel(uint32_t now);
+  bool requestRefreshInfo(uint32_t now);
+  bool canLoad(LoadFail* why = nullptr) const;
+  bool canCancel() const;
+  void acknowledgeOutcome();  // UI left the result screen: clear terminal load state
+
+  bool popEvent(FsmEvent& e);
+
+  // ---- observable state ----
+  LinkState link() const { return link_; }
+  size_t mtu() const { return mtu_; }
+  bool stateKnown() const { return stateKnown_; }
+  uint8_t state() const { return state_; }
+  const MachineInfo& info() const { return info_; }
+  bool infoFresh(uint32_t now) const { return infoAt_ != 0 && info_.valid && now - infoAt_ <= t_.infoStaleMs; }
+  Mode modeEvent() const { return modeEvt_; }
+  LoadState loadState() const { return load_; }
+  LoadFail lastLoadFail() const { return lastFail_; }
+  int loadStep() const { return step_; }
+  CancelState cancelState() const { return cancel_; }
+  const BrewTracker& tracker() const { return tracker_; }
+  BrewTracker& tracker() { return tracker_; }
+  uint32_t rxOverflows() const { return rxOverflow_; }
+  uint32_t rxBadFrames() const { return rxBad_; }
+  void countBadFrame() { ++rxBad_; }
+
+ private:
+  enum class Sess : uint8_t { None, WaitState, Home, Info, Done };
+  enum class Refresh : uint8_t { None, Handshake, Info };
+
+  void push(FsmEvt t, uint8_t arg = 0);
+  void updateGate();
+  bool send(const TxFrame& f);
+  void failLoad(LoadFail f);
+  void toAmbiguous();
+  void handover();
+  void armedNow(uint32_t now);
+  void onState(uint8_t s, uint32_t now);
+  void onBrewEvent(const Notification& n, uint32_t now);
+  void loadTick(uint32_t now);
+  void cancelTick(uint32_t now);
+  void checkTracker(uint32_t now);
+  bool loadWriting() const {
+    return load_ == LoadState::Handshake || load_ == LoadState::Settle || load_ == LoadState::InfoWait ||
+           load_ == LoadState::StageDose || load_ == LoadState::StageCup;
+  }
+
+  TxGate& gate_;
+  FsmTimings t_;
+  LinkState link_ = LinkState::Down;
+  size_t mtu_ = 23;
+  bool stateKnown_ = false;
+  uint8_t state_ = 0;
+  uint32_t stateAt_ = 0;
+  MachineInfo info_;
+  uint32_t infoAt_ = 0;
+  Mode modeEvt_ = Mode::Unknown;
+  uint32_t lastHandshakeAt_ = 0;
+  bool handshakeEver_ = false;
+
+  Sess sess_ = Sess::None;
+  uint32_t sessAt_ = 0;
+  Refresh refresh_ = Refresh::None;
+  uint32_t refreshAt_ = 0;
+
+  LoadState load_ = LoadState::None;
+  LoadFail lastFail_ = LoadFail::None;
+  int step_ = 0;
+  uint32_t stepAt_ = 0;
+  uint32_t ackAt_ = 0;
+  bool ackSeen_ = false;
+  uint16_t awaitAck_ = 0;
+  bool freshIdle_ = false;
+  bool nonIdleSinceQuery_ = false;
+  bool infoSinceRequest_ = false;
+  bool armedStateSeen_ = false;
+  bool doseWritten_ = false;
+  LoadFrames frames_;
+  int pourCount_ = 0;
+
+  CancelState cancel_ = CancelState::None;
+  uint8_t cancelStep_ = 0;   // 1 cancel sent, 2 home sent, 3 alt sent, 4 alt home sent
+  uint32_t cancelAt_ = 0, cancelSubAt_ = 0;
+  bool cancelAck_ = false;
+
+  BrewTracker tracker_;
+  bool brewReported_ = false;
+  uint32_t rxOverflow_ = 0, rxBad_ = 0;
+
+  FsmEvent evq_[24];
+  uint8_t evHead_ = 0, evCount_ = 0;
+};
+
+}  // namespace xb

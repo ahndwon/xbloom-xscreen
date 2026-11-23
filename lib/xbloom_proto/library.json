@@ -1,0 +1,9 @@
+{
+  "name": "xbloom_proto",
+  "version": "0.1.0",
+  "description": "Pure C++17 xBloom Studio BLE protocol: framing, allowlisted commands, validation, blob, telemetry, load FSM",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": { "flags": "-std=gnu++17" }
+}

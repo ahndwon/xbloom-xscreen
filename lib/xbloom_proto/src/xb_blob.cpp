@@ -1,0 +1,80 @@
+#include "xb_blob.h"
+
+#include "xb_commands.h"
+
+namespace xb {
+
+int ratioByteCeil(uint32_t totalMl, uint32_t doseG) {
+  if (doseG == 0) return -1;
+  const uint32_t v = (10u * totalMl + doseG - 1u) / doseG;
+  return v > 255u ? -1 : int(v);
+}
+
+size_t segmentBytesFor(const Pour* pours, size_t n) {
+  size_t bytes = 0;
+  for (size_t i = 0; i < n; ++i) {
+    uint32_t ml = pours[i].ml;
+    while (ml > 127) {
+      bytes += 4;
+      ml -= 127;
+    }
+    bytes += 8;
+  }
+  return bytes;
+}
+
+BlobErr encodeBlob(const Recipe& r, uint8_t* out, size_t cap, size_t& len) {
+  len = 0;
+  if (r.pourCount == 0 || r.pourCount > kMaxPours) return BlobErr::NoPours;
+  const size_t seg = segmentBytesFor(r.pours, r.pourCount);
+  if (seg > kMaxBlobSegmentBytes) return BlobErr::TooLong;
+  const int ratio = ratioByteCeil(totalPourMl(r), r.doseG);
+  if (ratio < 0) return BlobErr::Ratio;
+  if (cap < seg + 3) return BlobErr::Capacity;
+  size_t o = 0;
+  out[o++] = uint8_t(seg);
+  for (size_t i = 0; i < r.pourCount; ++i) {
+    const Pour& p = r.pours[i];
+    uint32_t ml = p.ml;
+    while (ml > 127) {
+      out[o++] = 127;
+      out[o++] = p.tempC;
+      out[o++] = p.pattern;
+      out[o++] = p.vib;
+      ml -= 127;
+    }
+    out[o++] = uint8_t(ml);
+    out[o++] = p.tempC;
+    out[o++] = p.pattern;
+    out[o++] = p.vib;
+    out[o++] = uint8_t((256 - p.pauseS) & 0xFF);
+    out[o++] = 0x00;
+    out[o++] = (i == 0 && r.grinderOn) ? r.rpm : 0;  // grinder speed: first pour only
+    out[o++] = p.flow10;
+  }
+  out[o++] = r.grinderOn ? r.grind : kGrindOffWire;
+  out[o++] = uint8_t(ratio);
+  len = o;
+  return BlobErr::Ok;
+}
+
+size_t LoadFrames::maxLen() const {
+  size_t m = 0;
+  for (const auto& f : frames)
+    if (f.len > m) m = f.len;
+  return m;
+}
+
+BlobErr buildLoadFrames(const Recipe& r, LoadFrames& out) {
+  uint8_t blob[kMaxBlobSegmentBytes + 3];
+  size_t n = 0;
+  const BlobErr e = encodeBlob(r, blob, sizeof blob, n);
+  if (e != BlobErr::Ok) return e;
+  buildHandshake(out.frames[0]);
+  buildBypassDose(out.frames[1], r.doseG);
+  buildSetCup(out.frames[2]);
+  buildPours(out.frames[3], r.grinderOn, blob, n);
+  return BlobErr::Ok;
+}
+
+}  // namespace xb
