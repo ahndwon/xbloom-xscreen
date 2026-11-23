@@ -49,10 +49,35 @@ void swipe(lv_event_t*) {
   if (d == LV_DIR_LEFT) go(Scr::Categories);
   else if (d == LV_DIR_RIGHT) go(Scr::Status);
 }
-lv_obj_t* hint(lv_obj_t* scr, const char* t, lv_align_t a, int x) {
-  lv_obj_t* l = label(scr, t, theme::sans28(), theme::muted());
-  lv_obj_set_style_text_opa(l, LV_OPA_50, 0);
-  lv_obj_align(l, a, x, -10);
+// Swipe hints: drawn chevrons (4 px round-capped lines, 14x30) in the secondary text colour at full
+// opacity - clearly visible on black without competing with the state word. The first home screen
+// after boot pulses them twice (line opacity only: each frame redraws two ~20x36 px boxes).
+bool s_hintsPulsed = false;
+lv_obj_t* hint(lv_obj_t* scr, bool right) {
+  static const lv_point_t kLeft[3] = {{12, 2}, {2, 15}, {12, 28}};
+  static const lv_point_t kRight[3] = {{2, 2}, {12, 15}, {2, 28}};
+  lv_obj_t* l = lv_line_create(scr);
+  lv_line_set_points(l, right ? kRight : kLeft, 3);
+  lv_obj_set_size(l, 14, 30);
+  lv_obj_set_style_line_width(l, 4, 0);
+  lv_obj_set_style_line_rounded(l, true, 0);
+  lv_obj_set_style_line_color(l, theme::dim(), 0);
+  lv_obj_set_style_line_opa(l, LV_OPA_COVER, 0);
+  lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_align(l, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -theme::scale(16) : theme::scale(16), -10);
+  if (!s_hintsPulsed) {
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, l);
+    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_20);
+    lv_anim_set_time(&a, 450);
+    lv_anim_set_playback_time(&a, 450);
+    lv_anim_set_repeat_count(&a, 2);
+    lv_anim_set_delay(&a, 600);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_obj_set_style_line_opa(static_cast<lv_obj_t*>(o), lv_opa_t(v), 0); });
+    lv_anim_start(&a);
+  }
   return l;
 }
 void toStatus(lv_event_t*) { go(Scr::Status); }
@@ -92,9 +117,10 @@ void build(lv_obj_t* scr) {
   s_banner = outlinePill(scr, "", theme::success(), theme::scale(260), theme::kMinTouch, banner, nullptr);
   s_bannerLbl = lv_obj_get_child(s_banner, 0);
   lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 44);
-  // faint swipe hints at the left / right edges
-  hint(scr, "<", LV_ALIGN_LEFT_MID, theme::scale(14));
-  hint(scr, ">", LV_ALIGN_RIGHT_MID, -theme::scale(14));
+  // swipe hints at the left / right edges
+  hint(scr, false);
+  hint(scr, true);
+  s_hintsPulsed = true;
   lv_obj_add_event_cb(scr, swipe, LV_EVENT_GESTURE, nullptr);
   setHidden(s_banner, true);
   // bottom chord: RECIPES (primary) + status + settings
@@ -326,21 +352,104 @@ void segmented(const char* const* names, int n, int sel, lv_event_cb_t cb) {
 
 void rebuild();
 
-void onBright(lv_event_t* e) {
-  static const uint8_t v[3] = {80, 170, 255};
-  settings::Ui u = settings::ui();
-  u.brightness = v[intptr_t(lv_event_get_user_data(e))];
-  settings::setUi(u);
-  hal::display().setBrightness(u.brightness);
-  rebuild();
+// Display steppers: [-] value [+] in one pill row (fits the round panel; no 5- or 6-way segmented
+// row). A tap updates the row in place (no rebuild under the finger), applies and persists it.
+enum Stepper : int { kStepBright = 0, kStepStandby = 1, kStepTimeout = 2 };
+struct StepperUi {
+  lv_obj_t* value = nullptr;      // timeout text
+  lv_obj_t* bars[dispcfg::kLevels] = {};  // level bars (brightness)
+};
+StepperUi s_step[3];
+
+void stepperShow(int k) {
+  const settings::Ui u = settings::ui();
+  StepperUi& st = s_step[k];
+  if (k == kStepTimeout) {
+    static const char* const kNames[dispcfg::kTimeouts] = {"30 SEC", "1 MIN", "2 MIN", "5 MIN", "10 MIN", "NEVER"};
+    if (st.value) setText(st.value, kNames[dispcfg::timeoutIndex(u.screenOffS)]);
+    return;
+  }
+  const int level = k == kStepBright ? u.brightLevel : u.standbyLevel;
+  // standby above the active level is clamped when applied: show the effective level
+  const int eff = k == kStepStandby && dispcfg::kStandbySteps[dispcfg::clampLevel(level) - 1] > dispcfg::activeSteps(u.brightLevel)
+                      ? -1 : level;
+  for (int i = 0; i < dispcfg::kLevels; ++i)
+    if (st.bars[i]) setBgColor(st.bars[i], i < level ? (eff < 0 ? theme::dim() : theme::text()) : theme::control());
 }
-void onSleep(lv_event_t* e) {
-  static const uint16_t v[3] = {60, 300, 600};
+
+void onStep(lv_event_t* e) {
+  const intptr_t v = intptr_t(lv_event_get_user_data(e));
+  const int k = int(v >> 1), dir = (v & 1) ? 1 : -1;
   settings::Ui u = settings::ui();
-  u.offAfterS = v[intptr_t(lv_event_get_user_data(e))];
+  if (k == kStepBright) u.brightLevel = dispcfg::clampLevel(u.brightLevel + dir);
+  else if (k == kStepStandby) u.standbyLevel = dispcfg::clampLevel(u.standbyLevel + dir);
+  else {
+    int i = int(dispcfg::timeoutIndex(u.screenOffS)) + dir;
+    i = i < 0 ? 0 : i >= dispcfg::kTimeouts ? dispcfg::kTimeouts - 1 : i;
+    u.screenOffS = dispcfg::kTimeoutsS[i];
+  }
   settings::setUi(u);
-  rebuild();
+  applyDisplay();
+  if (k == kStepStandby) {
+    // brief preview of the standby level, then back to the active level on the next tick
+    hal::display().setBrightness(dispcfg::standbyBrightness(u.standbyLevel, u.brightLevel));
+    lv_timer_t* t = lv_timer_create([](lv_timer_t*) { applyDisplay(); }, 700, nullptr);
+    lv_timer_set_repeat_count(t, 1);  // one-shot, deleted by LVGL
+  }
+  logDisplay("settings");
+  for (int i = 0; i < 3; ++i) stepperShow(i);
 }
+
+lv_obj_t* stepBtn(lv_obj_t* row, const char* t, int k, int dir) {
+  lv_obj_t* b = lv_btn_create(row);
+  lv_obj_remove_style_all(b);
+  lv_obj_set_size(b, 52, 52);
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  setBgColor(b, theme::control());
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(b, theme::muted(), LV_STATE_PRESSED);
+  lv_obj_set_ext_click_area(b, 6);
+  lv_obj_add_event_cb(b, onStep, LV_EVENT_CLICKED, reinterpret_cast<void*>(intptr_t(k * 2 + (dir > 0 ? 1 : 0))));
+  lv_obj_t* l = lv_label_create(b);  // plain ASCII sign, no table lookup
+  lv_label_set_text(l, t);
+  lv_obj_set_style_text_font(l, theme::sans28(), 0);
+  lv_obj_set_style_text_color(l, theme::text(), 0);
+  lv_obj_center(l);
+  return b;
+}
+
+void stepper(int k) {
+  lv_obj_t* row = box(s_list, theme::scale(320), theme::kMinTouch);
+  setBgColor(row, theme::raised());
+  lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+  lv_obj_set_style_radius(row, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_pad_hor(row, 6, 0);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_clear_flag(row, LV_OBJ_FLAG_CLICKABLE);
+  StepperUi& st = s_step[k];
+  st = StepperUi();
+  stepBtn(row, "-", k, -1);
+  if (k == kStepTimeout) {
+    st.value = micro(row, "", theme::text());
+  } else {
+    lv_obj_t* bars = box(row, 5 * 22 + 4 * 8, 24);
+    lv_obj_clear_flag(bars, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(bars, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(bars, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
+    lv_obj_set_style_pad_column(bars, 8, 0);
+    for (int i = 0; i < dispcfg::kLevels; ++i) {
+      lv_obj_t* bar = box(bars, 22, 8 + i * 4);  // rising bars: a level meter
+      lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+      lv_obj_set_style_radius(bar, 3, 0);
+      lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+      st.bars[i] = bar;
+    }
+  }
+  stepBtn(row, "+", k, +1);
+  stepperShow(k);
+}
+
 void onBattery(lv_event_t* e) {
   settings::Ui u = settings::ui();
   const bool disconnected = intptr_t(lv_event_get_user_data(e)) == 1;
@@ -444,11 +553,13 @@ void rebuild() {
   segmented(onoff, 2, g.n.webSetup ? 1 : 0, onWebSetup);
   section("MACHINE");
   holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr);
-  section("DISPLAY");
-  static const char* const br[3] = {"LOW", "MID", "HIGH"};
-  segmented(br, 3, u.brightness < 120 ? 0 : u.brightness < 220 ? 1 : 2, onBright);
-  static const char* const sl[3] = {"1 MIN", "5 MIN", "10 MIN"};
-  segmented(sl, 3, u.offAfterS <= 60 ? 0 : u.offAfterS <= 300 ? 1 : 2, onSleep);
+  section("BRIGHTNESS");
+  stepper(kStepBright);
+  section("STANDBY BRIGHTNESS");
+  stepper(kStepStandby);
+  section("SCREEN OFF AFTER");
+  stepper(kStepTimeout);
+  text("Touch wakes the screen; the first touch only wakes it.", theme::dim());
   if (hal::supportsBatteryDisconnect()) {
     section("NO-BATTERY MODE (USB ONLY)");
     segmented(onoff, 2, u.noBattery ? 1 : 0, onBattery);

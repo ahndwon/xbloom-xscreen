@@ -18,6 +18,8 @@ inline lv_color_t surface() { return lv_color_hex(0x101010); }
 inline lv_color_t raised() { return lv_color_hex(0x161616); }
 inline lv_color_t line() { return lv_color_hex(0x262626); }
 inline lv_color_t control() { return lv_color_hex(0x2E2E2E); }
+inline lv_color_t card() { return lv_color_hex(0x2A2A2A); }      // recipe card surface (lifted off black)
+inline lv_color_t cardEdge() { return lv_color_hex(0x484848); }  // 1 px card outline
 inline lv_color_t text() { return lv_color_hex(0xFFFFFF); }
 inline lv_color_t dim() { return lv_color_hex(0xA3A3A3); }
 inline lv_color_t muted() { return lv_color_hex(0x6E6E6E); }

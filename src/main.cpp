@@ -101,11 +101,13 @@ void setup() {
   ui::ops(ui::Scr::Boot).build(scr);
   lv_scr_load(scr);
   lv_timer_handler();
-  for (int b = 0; b <= u.brightness; b += 16) {  // gentle ramp
+  const uint8_t bright = dispcfg::activeBrightness(u.brightLevel);
+  for (int b = 0; b <= bright; b += 16) {  // gentle ramp
     hal::display().setBrightness(uint8_t(b));
     delay(8);
   }
-  hal::display().setBrightness(u.brightness);
+  hal::display().setBrightness(bright);
+  ui::logDisplay("boot");
 
   ui::bootStep(1, "STORAGE");
   g_q.machineCmd = xQueueCreate(8, sizeof(MachineCmd));

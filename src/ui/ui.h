@@ -48,6 +48,10 @@ void start();            // creates the UI task
 void bootStep(int step, const char* label);  // from setup() before the UI task runs
 
 void toast(const char* msg);
+// Display power (display_cfg.h): re-apply the active level after a settings change, and log
+// "[disp] brightness N standby N timeout Ns".
+void applyDisplay();
+void logDisplay(const char* why);
 void overlay(const char* headline, const char* body, bool danger);
 bool loadRecipe(uint32_t id);  // copy into g.recipe
 

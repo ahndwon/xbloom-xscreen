@@ -38,6 +38,37 @@ lv_obj_t* label(lv_obj_t* p, const char* txt, const lv_font_t* f, lv_color_t c) 
   return l;
 }
 
+// Line metrics of a font chain: LVGL places every glyph on the PRIMARY font's baseline, so a
+// fallback glyph (Pretendard for Hangul) can rise above or hang below the primary line box.
+// Pads and line spacing are sized from the tallest ascent / deepest descent in the chain.
+CardText cardTextMetrics(const lv_font_t* f) {
+  const int asc = f->line_height - f->base_line, desc = f->base_line;
+  int maxAsc = asc, maxDesc = desc;
+  for (const lv_font_t* fb = f->fallback; fb; fb = fb->fallback) {
+    maxAsc = LV_MAX(maxAsc, fb->line_height - fb->base_line);
+    maxDesc = LV_MAX(maxDesc, fb->base_line);
+  }
+  return CardText{maxAsc - asc, maxDesc - desc, f->line_height, (maxAsc + maxDesc) - f->line_height};
+}
+
+// A label of fixed width that takes 1..maxLines lines (measured), with LONG_DOT past that.
+lv_obj_t* fitLabel(lv_obj_t* p, const char* txt, const lv_font_t* f, lv_color_t c, int w, int maxLines, int tracking) {
+  lv_obj_t* l = label(p, txt, f, c);
+  const CardText m = cardTextMetrics(f);
+  lv_obj_set_style_text_letter_space(l, tracking, 0);
+  lv_obj_set_style_text_line_space(l, m.space, 0);
+  lv_obj_set_style_pad_top(l, m.padTop, 0);
+  lv_obj_set_style_pad_bottom(l, m.padBottom, 0);
+  lv_obj_set_width(l, w);
+  lv_point_t sz;
+  lv_txt_get_size(&sz, lv_label_get_text(l), f, tracking, m.space, w, LV_TEXT_FLAG_NONE);
+  int lines = (sz.y + m.space) / (m.lineH + m.space);
+  lines = lines < 1 ? 1 : lines > maxLines ? maxLines : lines;
+  lv_obj_set_height(l, m.padTop + lines * m.lineH + (lines - 1) * m.space + m.padBottom);
+  lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+  return l;
+}
+
 lv_obj_t* micro(lv_obj_t* p, const char* txt, lv_color_t c) {
   lv_obj_t* l = label(p, txt, theme::dotoLabel(), c);
   lv_obj_set_style_text_letter_space(l, 2, 0);

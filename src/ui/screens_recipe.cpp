@@ -16,7 +16,7 @@ namespace ui {
 // ======================================================================== Recipe categories
 namespace cats {
 // Category of a recipe from its cupType (1 xPod, 2 xDripper/Omni, 3 other, 4 tea, 0 unknown).
-const char* const kNames[] = {"ALL RECIPES", "XPOD", "OMNI / BREWERS", "TEA", "OTHER"};
+const char* const kNames[] = {"ALL RECIPES", "XPOD", "OMNI BREWER", "TEA", "OTHER BREWERS"};
 }  // namespace cats
 int recipeCategory(const xb::Recipe& r) {
   switch (r.cupType) {
@@ -91,16 +91,27 @@ void update() {
 // changes, so a scroll frame redraws just the scroll container (no full-screen objects, no
 // translate, no layer opacity). Position is a tiny low-contrast thumb at the right edge.
 namespace list {
+// Card geometry on the ROUND 480 panel: the centred card may be wider than the inscribed square
+// (its corners at +-~75 px from the centre stay well inside the circle); neighbours shrink by a
+// small inset. Text keeps one fixed width (kTextW) at every level, so a level change only
+// restyles the card box and never re-wraps a title.
 constexpr int kMaxCards = 60;  // rendered per page; PREVIOUS / NEXT pages through the category
-constexpr int kCardH = 132;
+constexpr int kCardW = 400;
+constexpr int kInset[3] = {0, 16, 32};
+constexpr int kPadX = 16, kPadY = 10;
+constexpr int kTextW = kCardW - kInset[2] - 2 * kPadX;  // 336
+constexpr int kContW = kCardW + 16;
+constexpr int kListH = 352;  // y 64..416: room for the refresh button above, the circle below
 constexpr int kTrackH = 56, kThumbH = 14;
-lv_obj_t *s_cont, *s_thumb, *s_empty;
+constexpr uintptr_t kCardTag = 0xCA4D;  // lv_obj user_data marking a recipe card
+lv_obj_t *s_cont, *s_thumb, *s_empty, *s_refresh;
 uint32_t s_cardIds[kMaxCards];
 lv_color_t s_cardBg[kMaxCards];
 uint8_t s_cardLevel[kMaxCards];
 int s_cards = 0;
 int s_thumbY = -1;
 uint32_t s_version = 0;
+bool s_syncShown = false;
 
 void open(lv_event_t* e) {
   const uint32_t id = uint32_t(uintptr_t(lv_event_get_user_data(e)));
@@ -118,43 +129,69 @@ void sync(lv_event_t*) {
 void card(const xb::Recipe& r) {
   const bool ok = xb::recipeSendable(r);
   const lv_color_t ac = recipeAccent(r);
+  const lv_color_t bg = ok ? ac : theme::card();
   lv_obj_t* c = lv_obj_create(s_cont);
   lv_obj_remove_style_all(c);
-  lv_obj_set_size(c, theme::kSafe, kCardH);
-  lv_obj_set_style_radius(c, 26, 0);
-  setBgColor(c, ok ? ac : theme::raised());
+  lv_obj_set_user_data(c, reinterpret_cast<void*>(kCardTag));
+  lv_obj_set_size(c, kCardW, LV_SIZE_CONTENT);
+  lv_obj_set_style_radius(c, 24, 0);
+  setBgColor(c, bg);
   lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(c, 1, 0);
+  lv_obj_set_style_border_color(c, theme::cardEdge(), 0);
+  lv_obj_set_style_pad_hor(c, kPadX, 0);
+  lv_obj_set_style_pad_ver(c, kPadY, 0);
+  lv_obj_set_style_pad_row(c, 2, 0);
+  lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SNAPPABLE);
   lv_obj_add_event_cb(c, open, LV_EVENT_CLICKED, reinterpret_cast<void*>(uintptr_t(r.id)));
   const lv_color_t ink = ok ? theme::onAccent() : theme::text();
+  const lv_font_t* small = theme::dotoLabel();
+  const CardText sm = cardTextMetrics(small);
+  const int rowH = sm.padTop + sm.lineH + sm.padBottom + 2;
+  // row 1: cup / pours on the left, optional badge on the right (same row: nothing can stack)
+  lv_obj_t* top = box(c, kTextW, rowH);
+  lv_obj_clear_flag(top, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(top, LV_OBJ_FLAG_EVENT_BUBBLE);
+  const char* badge = !ok ? xb::unsendableText(r.unsendable) : r.bypassMl ? "BYPASS NOT SENT" : nullptr;
+  int badgeW = 0;
+  if (badge) {
+    lv_obj_t* b = chip(top, badge, ok ? theme::text() : theme::warn());
+    lv_obj_set_height(b, rowH);
+    lv_obj_t* bl = lv_obj_get_child(b, 0);
+    lv_label_set_long_mode(bl, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_max_width(b, kTextW / 2, 0);
+    lv_obj_set_style_max_width(bl, kTextW / 2 - 20, 0);
+    lv_obj_align(b, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_update_layout(b);
+    badgeW = lv_obj_get_width(b) + 8;
+  }
   char tagTxt[32];
   snprintf(tagTxt, sizeof tagTxt, "%s \xC2\xB7 %u", i18n::tr(cupName(r.cupType)), unsigned(r.pourCount));
-  lv_obj_t* tag = micro(c, tagTxt, ink);
-  lv_obj_align(tag, LV_ALIGN_TOP_LEFT, 22, 12);
-  lv_obj_t* name = label(c, r.name, theme::sans28(), ink);
-  lv_obj_set_width(name, 250);
-  lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
-  lv_obj_set_height(name, 34);
-  lv_obj_align(name, LV_ALIGN_TOP_LEFT, 22, 36);
+  lv_obj_t* tag = fitLabel(top, tagTxt, small, ink, kTextW - badgeW, 1, 2);
+  lv_obj_set_style_text_opa(tag, LV_OPA_80, 0);
+  lv_obj_align(tag, LV_ALIGN_LEFT_MID, 0, 0);
+  // row 2: the title, full text width, up to two lines
+  lv_obj_t* name = fitLabel(c, r.name, theme::sans28(), ink, kTextW, 2, 0);
+  lv_obj_add_flag(name, LV_OBJ_FLAG_EVENT_BUBBLE);
+  // row 3: dose / ratio / grind
   char meta[64], ratio[12];
   fmtRatio(ratio, sizeof ratio, xb::totalPourMl(r), r.doseG);
   if (r.grinderOn) snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 GRIND %u"), r.doseG, ratio, r.grind);
   else snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 NO GRIND"), r.doseG, ratio);
-  lv_obj_t* m = micro(c, meta, ink);
-  lv_obj_align(m, LV_ALIGN_TOP_LEFT, 22, 76);
-  const char* badge = !ok ? xb::unsendableText(r.unsendable) : r.bypassMl ? "BYPASS NOT SENT" : nullptr;
-  if (badge) {
-    lv_obj_t* b = chip(c, badge, ok ? theme::text() : theme::warn());
-    lv_obj_align(b, LV_ALIGN_BOTTOM_RIGHT, -14, -10);
-  }
+  lv_obj_t* m = fitLabel(c, meta, small, ink, kTextW, 1, 2);
+  lv_obj_set_style_text_opa(m, LV_OPA_80, 0);
   if (s_cards < kMaxCards) {
     s_cardIds[s_cards] = r.id;
-    s_cardBg[s_cards] = ok ? ac : theme::raised();
+    s_cardBg[s_cards] = bg;
     s_cardLevel[s_cards] = 0xFF;  // forces the first onScroll to style it
     ++s_cards;
   }
 }
+
+bool isCard(lv_obj_t* o) { return reinterpret_cast<uintptr_t>(lv_obj_get_user_data(o)) == kCardTag; }
 
 void onScroll(lv_event_t*) {
   lv_area_t ca;
@@ -164,18 +201,23 @@ void onScroll(lv_event_t*) {
   int cardIdx = -1;
   for (int i = 0; i < cnt; ++i) {
     lv_obj_t* ch = lv_obj_get_child(s_cont, i);
-    if (!lv_obj_has_flag(ch, LV_OBJ_FLAG_SNAPPABLE)) continue;
+    if (!isCard(ch)) continue;
     if (++cardIdx >= s_cards) break;
     lv_area_t a;
     lv_obj_get_coords(ch, &a);
-    const int d = abs((a.y1 + lv_area_get_height(&a) / 2) - cy);
-    const uint8_t level = d < kCardH / 2 ? 0 : d < kCardH * 3 / 2 ? 1 : 2;
+    const int h = lv_area_get_height(&a);
+    const int d = abs((a.y1 + h / 2) - cy);
+    const uint8_t level = d < h / 2 ? 0 : d < h * 3 / 2 ? 1 : 2;
     if (s_cardLevel[cardIdx] == level) continue;
     s_cardLevel[cardIdx] = level;
-    static const int16_t kInset[3] = {0, 22, 44};
-    static const lv_opa_t kKeep[3] = {255, 150, 90};
-    lv_obj_set_width(ch, theme::kSafe - kInset[level]);
+    // Neighbours stay clearly lit (a lighter surface than the black background); the centred
+    // card is full colour, full width and outlined.
+    static const lv_opa_t kKeep[3] = {255, 215, 175};
+    lv_obj_set_width(ch, kCardW - kInset[level]);
     setBgColor(ch, lv_color_mix(s_cardBg[cardIdx], theme::base(), kKeep[level]));
+    lv_obj_set_style_border_width(ch, level == 0 ? 2 : 1, 0);
+    lv_obj_set_style_border_color(ch, level == 0 ? theme::text() : theme::cardEdge(), 0);
+    lv_obj_set_style_border_opa(ch, level == 0 ? LV_OPA_70 : LV_OPA_COVER, 0);
   }
   // tiny position thumb
   const lv_coord_t top = lv_obj_get_scroll_top(s_cont), bottom = lv_obj_get_scroll_bottom(s_cont);
@@ -199,12 +241,17 @@ void pageNext(lv_event_t*) {
   lv_async_call(fillAsync, nullptr);
 }
 
-// Only cards may snap or count as cards: LVGL sets SNAPPABLE on every new object, so spacers,
-// headers, page/sync pills and the empty label have it cleared (otherwise the "first card" was the
-// top spacer and the centre styling indexed the wrong objects).
+// Only cards may snap: LVGL sets SNAPPABLE on every new object, so spacers, the header, page pills
+// and the empty label have it cleared (otherwise the "first card" was the top spacer).
 lv_obj_t* fixed(lv_obj_t* o) {
   lv_obj_clear_flag(o, LV_OBJ_FLAG_SNAPPABLE);
   return o;
+}
+
+void refreshLook() {
+  if (!s_refresh) return;
+  s_syncShown = g.n.syncing;
+  dotIconSet(lv_obj_get_child(s_refresh, 0), Icon::Refresh, g.n.syncing ? theme::success() : theme::muted());
 }
 
 void fill() {
@@ -217,10 +264,10 @@ void fill() {
   s_thumbY = -1;
   const bool orig = settings::ui().showOriginal;
   const int cat = g_recipeCat;
-  fixed(box(s_cont, 10, 120));  // lets the first card reach the centre
-  fixed(micro(s_cont, cats::kNames[cat < 0 || cat > 4 ? 0 : cat], theme::dim()));
-  fixed(outlinePill(s_cont, g.n.loggedIn ? (g.n.syncing ? "SYNCING..." : "SYNC") : "LOG IN / SET UP", theme::dim(), 220,
-                    theme::kMinTouch, sync, nullptr));
+  const char* catName = cats::kNames[cat < 0 || cat > 4 ? 0 : cat];
+  fixed(box(s_cont, 10, 96));  // lets the first card reach the centre
+  lv_obj_t* head = fixed(micro(s_cont, catName, theme::muted()));  // quiet category header
+  lv_obj_set_style_pad_bottom(head, 4, 0);
   const size_t total = store::count(orig);
   xb::Recipe r;
   size_t n = 0;  // recipes in this category
@@ -254,7 +301,6 @@ void fill() {
   }
   fixed(box(s_cont, 10, 120));
   s_version = store::version();
-  const char* catName = cats::kNames[cat < 0 || cat > 4 ? 0 : cat];
   if (s_cards) {
     Serial.printf("[ui] list cat=%s items=%u shown=%d first=%s\n", catName, unsigned(n), s_cards, firstName);
   } else {
@@ -268,12 +314,13 @@ void fill() {
   if (s_cards) {
     const int cnt = lv_obj_get_child_cnt(s_cont);
     for (int i = 0; i < cnt; ++i)
-      if (lv_obj_has_flag(lv_obj_get_child(s_cont, i), LV_OBJ_FLAG_SNAPPABLE)) {
+      if (isCard(lv_obj_get_child(s_cont, i))) {
         lv_obj_scroll_to_view(lv_obj_get_child(s_cont, i), LV_ANIM_OFF);
         break;
       }
   }
   onScroll(nullptr);
+  refreshLook();
 }
 
 void build(lv_obj_t* scr) {
@@ -285,25 +332,38 @@ void build(lv_obj_t* scr) {
       s_cont = nullptr;
       s_thumb = nullptr;
       s_empty = nullptr;
+      s_refresh = nullptr;
     }
   }, LV_EVENT_DELETE, nullptr);
   lv_obj_remove_style_all(s_cont);
-  // Narrow and short: a scroll frame redraws only this box (~360x420 instead of 400x480 plus the rim).
-  lv_obj_set_size(s_cont, theme::kSafe + 20, theme::scale(420));
+  // Short box: a scroll frame redraws only this (416x352), not the whole panel.
+  lv_obj_set_size(s_cont, kContW, kListH);
   lv_obj_center(s_cont);
   lv_obj_set_flex_flow(s_cont, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(s_cont, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(s_cont, 12, 0);
+  lv_obj_set_style_pad_row(s_cont, 10, 0);
   lv_obj_set_scroll_dir(s_cont, LV_DIR_VER);
   lv_obj_set_scroll_snap_y(s_cont, LV_SCROLL_SNAP_CENTER);
   lv_obj_set_scrollbar_mode(s_cont, LV_SCROLLBAR_MODE_OFF);
   lv_obj_add_event_cb(s_cont, onScroll, LV_EVENT_SCROLL, nullptr);
+  // low-emphasis refresh: a small icon-only round button at the top of the circle, outside the
+  // scrolling box (sync when logged in, setup otherwise)
+  s_refresh = lv_btn_create(scr);
+  lv_obj_remove_style_all(s_refresh);
+  lv_obj_set_size(s_refresh, 48, 48);
+  lv_obj_set_style_radius(s_refresh, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(s_refresh, theme::raised(), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(s_refresh, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_set_ext_click_area(s_refresh, 8);
+  lv_obj_align(s_refresh, LV_ALIGN_TOP_MID, 0, 12);
+  lv_obj_add_event_cb(s_refresh, sync, LV_EVENT_CLICKED, nullptr);
+  lv_obj_center(dotIcon(s_refresh, Icon::Refresh, 3, theme::muted()));
   // right-edge indicator: 3 px track, vertically centred, low contrast
   lv_obj_t* track = box(scr, 3, kTrackH);
   setBgColor(track, theme::line());
   lv_obj_set_style_bg_opa(track, LV_OPA_60, 0);
   lv_obj_set_style_radius(track, 2, 0);
-  lv_obj_align(track, LV_ALIGN_RIGHT_MID, -theme::scale(12), 0);
+  lv_obj_align(track, LV_ALIGN_RIGHT_MID, -theme::scale(8), 0);
   lv_obj_clear_flag(track, LV_OBJ_FLAG_CLICKABLE);
   s_thumb = box(track, 3, kThumbH);
   setBgColor(s_thumb, theme::dim());
@@ -313,9 +373,12 @@ void build(lv_obj_t* scr) {
 }
 
 void update() {
-  if (s_cont && store::version() != s_version && !lv_obj_is_scrolling(s_cont)) fill();
+  if (!s_cont) return;
+  if (store::version() != s_version && !lv_obj_is_scrolling(s_cont)) fill();
+  else if (g.n.syncing != s_syncShown) refreshLook();
 }
 }  // namespace list
+
 
 
 // ======================================================================== Recipe detail

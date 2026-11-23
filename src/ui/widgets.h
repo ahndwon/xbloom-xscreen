@@ -12,6 +12,15 @@ lv_obj_t* screenBase();
 lv_obj_t* box(lv_obj_t* p, int w, int h);  // transparent, no scroll, no border
 lv_obj_t* label(lv_obj_t* p, const char* txt, const lv_font_t* f, lv_color_t c);
 lv_obj_t* micro(lv_obj_t* p, const char* txt, lv_color_t c);  // Doto 20, UPPERCASE, tracking 2
+// Line metrics of a font chain (fallback glyphs sit on the primary baseline): extra top / bottom
+// padding so the tallest fallback glyph stays inside the label, the primary line height, and the
+// line spacing that keeps two lines of mixed glyphs apart.
+struct CardText {
+  int padTop, padBottom, lineH, space;
+};
+CardText cardTextMetrics(const lv_font_t* f);
+// Fixed-width label measured to 1..maxLines lines (explicit height), ellipsis past that.
+lv_obj_t* fitLabel(lv_obj_t* p, const char* txt, const lv_font_t* f, lv_color_t c, int w, int maxLines, int tracking);
 lv_obj_t* pill(lv_obj_t* p, const char* txt, lv_color_t fill, lv_color_t ink, int w, int h, lv_event_cb_t cb,
                void* ud);
 lv_obj_t* outlinePill(lv_obj_t* p, const char* txt, lv_color_t c, int w, int h, lv_event_cb_t cb, void* ud);

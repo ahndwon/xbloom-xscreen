@@ -155,14 +155,26 @@ void rounderCb(lv_disp_drv_t*, lv_area_t* a) {
 }
 #endif
 
+bool s_wakeOnly = false;  // set by the UI when it dims / turns off the screen (same task as LVGL)
+bool s_swallow = false;   // the current press woke the screen: never deliver it
+
 void touchCb(lv_indev_drv_t*, lv_indev_data_t* data) {
   int16_t x, y;
   if (touchRead(x, y)) {
+    markInputActivity();
+    if (s_wakeOnly) {
+      s_wakeOnly = false;
+      s_swallow = true;
+    }
+    if (s_swallow) {
+      data->state = LV_INDEV_STATE_RELEASED;
+      return;
+    }
     data->point.x = x;
     data->point.y = y;
     data->state = LV_INDEV_STATE_PRESSED;
-    markInputActivity();
   } else {
+    s_swallow = false;
     data->state = LV_INDEV_STATE_RELEASED;
   }
 }
@@ -223,5 +235,10 @@ bool lvglPortBegin() {
 lv_indev_t* lvglTouchIndev() { return s_touchIndev; }
 uint32_t lastInputMs() { return s_lastInput; }
 void markInputActivity() { s_lastInput = millis(); }
+void setTouchWakeOnly(bool on) {
+  s_wakeOnly = on;
+  if (!on) return;
+  s_swallow = false;
+}
 
 }  // namespace hal

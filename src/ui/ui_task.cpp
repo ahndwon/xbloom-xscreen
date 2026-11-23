@@ -72,24 +72,37 @@ void wake() {
   if (s_off) hal::display().sleep(false);
   s_off = false;
   s_dimmed = false;
-  hal::display().setBrightness(u.brightness);
+  hal::setTouchWakeOnly(false);
+  hal::display().setBrightness(dispcfg::activeBrightness(u.brightLevel));
 }
 
+// Standby / off: the first touch only wakes the screen (lvgl_port swallows that press), it never
+// clicks what is under the finger.
 void power(uint32_t now) {
   const settings::Ui u = settings::ui();
   const uint32_t idle = now - hal::lastInputMs();
-  const bool brewing = g.m.brew.active || g.m.load != xb::LoadState::None;
-  if (brewing || idle < 1000) {  // never sleep during a brew
-    if (s_dimmed || s_off) wake();
+  const Scr c = current();
+  // never dim or sleep during a brew, an armed load, or while brew progress is on screen
+  const bool keepAwake = g.m.brew.active || g.m.load != xb::LoadState::None || c == Scr::Brew || c == Scr::Approve;
+  const dispcfg::Power p = dispcfg::powerFor(idle, u.screenOffS, keepAwake);
+  if (p == dispcfg::Power::Active) {
+    if (s_dimmed || s_off) {
+      wake();
+      Serial.printf("[disp] wake (%s)\n", keepAwake ? "brew" : "input");
+    }
     return;
   }
-  if (!s_off && u.offAfterS && idle > u.offAfterS * 1000UL) {
+  if (p == dispcfg::Power::Off && !s_off) {
+    hal::setTouchWakeOnly(true);
     hal::display().setBrightness(0);
     hal::display().sleep(true);
     s_off = true;
-  } else if (!s_dimmed && !s_off && idle > u.dimAfterS * 1000UL) {
-    hal::display().setBrightness(uint8_t(u.brightness * 30 / 100));  // dim to 30 %
+    Serial.printf("[disp] screen off after %us idle\n", unsigned(idle / 1000));
+  } else if (p == dispcfg::Power::Standby && !s_dimmed && !s_off) {
+    hal::setTouchWakeOnly(true);
+    hal::display().setBrightness(dispcfg::standbyBrightness(u.standbyLevel, u.brightLevel));
     s_dimmed = true;
+    Serial.printf("[disp] standby (backlight %u/16)\n", unsigned(dispcfg::standbySteps(u.standbyLevel, u.brightLevel)));
   }
 }
 
@@ -155,6 +168,22 @@ void route(const AppEvent& e) {
   if (o.event) o.event(e);
 }
 
+}  // namespace
+
+void applyDisplay() {
+  hal::markInputActivity();  // a settings tap is input: stay (or become) active
+  wake();
+}
+
+void logDisplay(const char* why) {
+  const settings::Ui u = settings::ui();
+  Serial.printf("[disp] brightness %u standby %u timeout %us (%s; backlight %u/16, standby %u/16, dim after %us)\n",
+                unsigned(u.brightLevel), unsigned(u.standbyLevel), unsigned(u.screenOffS), why,
+                unsigned(dispcfg::activeSteps(u.brightLevel)), unsigned(dispcfg::standbySteps(u.standbyLevel, u.brightLevel)),
+                unsigned(dispcfg::dimAfterMs(u.screenOffS) / 1000));
+}
+
+namespace {
 void tick(lv_timer_t*) {
   const uint32_t now = millis();
   if (xQueuePeek(g_q.machineSnap, &g.m, 0) == pdTRUE) g.haveM = true;

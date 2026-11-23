@@ -3,14 +3,17 @@
 #pragma once
 #include <stdint.h>
 
+#include "display_cfg.h"
 #include "xc_forms.h"
 
 namespace settings {
 
 struct Ui {
-  uint8_t brightness = 200;   // 0..255
-  uint16_t dimAfterS = 30;
-  uint16_t offAfterS = 300;
+  // Display (display_cfg.h). NVS "bl_act", "bl_stby", "scr_off_s" (the old "bright"/"dim_s"/"off_s"
+  // keys are no longer read).
+  uint8_t brightLevel = dispcfg::kDefaultActive;     // 1..5, active use
+  uint8_t standbyLevel = dispcfg::kDefaultStandby;   // 1..5, dimmed while idle (<= active)
+  uint16_t screenOffS = dispcfg::kDefaultTimeoutS;   // 30/60/120/300/600, 0 = never
   bool noBattery = true;      // Q1 default: USB-powered without a battery -> BATFET_DIS
   bool showOriginal = false;
   uint8_t lang = 0;           // i18n::Pref: 0 Auto (region), 1 English, 2 Korean  (NVS "lang")

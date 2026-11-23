@@ -32,9 +32,10 @@ Ui ui() {
   Lock l;
   if (s_uiLoaded) return s_ui;
   Ui u;
-  u.brightness = s_p.getUChar("bright", u.brightness);
-  u.dimAfterS = s_p.getUShort("dim_s", u.dimAfterS);
-  u.offAfterS = s_p.getUShort("off_s", u.offAfterS);
+  u.brightLevel = dispcfg::clampLevel(s_p.getUChar("bl_act", u.brightLevel));
+  u.standbyLevel = dispcfg::clampLevel(s_p.getUChar("bl_stby", u.standbyLevel));
+  u.screenOffS = s_p.getUShort("scr_off_s", u.screenOffS);
+  if (!dispcfg::validTimeout(u.screenOffS)) u.screenOffS = dispcfg::kDefaultTimeoutS;
   u.noBattery = s_p.getBool("no_batt", u.noBattery);
   u.showOriginal = s_p.getBool("show_orig", u.showOriginal);
   u.lang = s_p.getUChar("lang", u.lang);
@@ -48,9 +49,9 @@ void setUi(const Ui& u) {
   Lock l;
   s_ui = u;
   s_uiLoaded = true;
-  s_p.putUChar("bright", u.brightness);
-  s_p.putUShort("dim_s", u.dimAfterS);
-  s_p.putUShort("off_s", u.offAfterS);
+  if (s_p.getUChar("bl_act", 0) != u.brightLevel) s_p.putUChar("bl_act", u.brightLevel);
+  if (s_p.getUChar("bl_stby", 0) != u.standbyLevel) s_p.putUChar("bl_stby", u.standbyLevel);
+  if (s_p.getUShort("scr_off_s", 0xFFFF) != u.screenOffS) s_p.putUShort("scr_off_s", u.screenOffS);
   s_p.putBool("no_batt", u.noBattery);
   s_p.putBool("show_orig", u.showOriginal);
   s_p.putUChar("lang", u.lang);
