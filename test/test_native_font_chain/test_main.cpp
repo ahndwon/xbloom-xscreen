@@ -10,7 +10,9 @@
 #include <sstream>
 #include <string>
 
+#include "../../src/ui/cat_layout.h"
 #include "../../src/ui/font_chain.h"
+#include <cmath>
 #include "i18n_core.h"
 #include "i18n_table.h"
 
@@ -110,11 +112,39 @@ static void test_home_strings() {
   TEST_ASSERT_EQUAL(0, g_fail);
 }
 
+// Category screen on the round panel: every pill corner within 200 px of the centre, no overlap,
+// one-line label + right-aligned count fit inside each pill (Doto 20 + its chain, tracking 2).
+static void test_category_layout_fits_round_screen() {
+  using namespace catlayout;
+  for (int i = 0; i < kRows; ++i) {
+    const double top = y(i) - kH / 2.0, bottom = y(i) + kH / 2.0;
+    for (double yy : {top, bottom}) {
+      const double r = std::sqrt((kW / 2.0) * (kW / 2.0) + yy * yy);
+      char msg[64];
+      std::snprintf(msg, sizeof msg, "row %d corner at r=%.1f", i, r);
+      TEST_ASSERT_TRUE_MESSAGE(r <= kMaxRadius, msg);
+    }
+    if (i > 0) TEST_ASSERT_TRUE(y(i) - y(i - 1) >= kH + kGap);
+  }
+  const lv_coord_t countW = lv_txt_get_width("999", 3, &kDoto20, 2, LV_TEXT_FLAG_NONE);
+  TEST_ASSERT_TRUE_MESSAGE(countW <= kCountW - 6, std::to_string(countW).c_str());
+  for (int i = 0; i < kRows; ++i)
+    for (const char* t : {kEn[i], kKo[i]}) {
+      const lv_coord_t w = lv_txt_get_width(t, uint32_t(std::strlen(t)), &kDoto20, 2, LV_TEXT_FLAG_NONE);
+      char msg[64];
+      std::snprintf(msg, sizeof msg, "\"%s\" is %d px", t, int(w));
+      TEST_ASSERT_TRUE_MESSAGE(w <= kW - 2 * kPadX - kCountW, msg);
+      checkText("category", t);
+    }
+  TEST_ASSERT_EQUAL(0, g_fail);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_every_ko_and_en_ui_string_draws_in_every_font);
   RUN_TEST(test_synced_names_draw_in_every_font_after_sanitize);
   RUN_TEST(test_rare_hangul_falls_back_to_kr20);
   RUN_TEST(test_home_strings);
+  RUN_TEST(test_category_layout_fits_round_screen);
   return UNITY_END();
 }

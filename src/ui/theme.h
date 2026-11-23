@@ -7,8 +7,8 @@
 LV_FONT_DECLARE(xb_font_doto_20)
 LV_FONT_DECLARE(xb_font_doto_32)
 LV_FONT_DECLARE(xb_font_doto_72)
-LV_FONT_DECLARE(xb_font_kr_20)  // Noto Sans KR (OFL): Latin-1, punctuation, jamo, all Hangul syllables
-LV_FONT_DECLARE(xb_font_kr_28)  // Noto Sans KR (OFL): same set but only the KS X 1001 2350 syllables
+LV_FONT_DECLARE(xb_font_kr_20)  // Pretendard SemiBold (OFL): Latin-1, punctuation, jamo, all Hangul syllables
+LV_FONT_DECLARE(xb_font_kr_28)  // Pretendard Bold (OFL): same set but only the KS X 1001 2350 syllables
 
 namespace theme {
 
@@ -32,7 +32,7 @@ lv_color_t teaAccent(uint8_t i);   // tea accents (4)
 lv_color_t cupLineFor(lv_color_t accent);  // complement for the cup-weight tick
 
 // Fonts
-// Every UI font falls back to Noto Sans KR for glyphs it lacks (Korean names, SSIDs, Latin-1),
+// Every UI font falls back to Pretendard for glyphs it lacks (Korean names, SSIDs, Latin-1),
 // so non-ASCII text renders instead of placeholder boxes. Glyph data stays const in flash.
 const lv_font_t* dotoLabel();  // UPPERCASE micro-labels, status line
 const lv_font_t* dotoValue();  // values

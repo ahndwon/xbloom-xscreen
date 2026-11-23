@@ -470,7 +470,7 @@ void rebuild() {
   }
   text("Unofficial - not affiliated with xBloom. It never starts a brew: you approve on the machine.", theme::dim());
   text("MIT. LVGL (MIT), NimBLE-Arduino (Apache-2.0), ArduinoJson (MIT), SensorLib (MIT), "
-       "xbloom-ble protocol (MIT), Doto + Montserrat fonts (SIL OFL 1.1), Arduino-ESP32 (LGPL-2.1). "
+       "xbloom-ble protocol (MIT), Doto + Montserrat + Pretendard fonts (SIL OFL 1.1), Arduino-ESP32 (LGPL-2.1). "
        "See THIRD_PARTY.md.",
        theme::dim());
   box(s_list, 10, 90);

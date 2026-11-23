@@ -19,6 +19,7 @@ This is an engineering inventory, not legal advice.
 | xbloom-ble (protocol knowledge, translated builders, test vectors, RSA public key, sample recipes) | ref `cfa29da` | MIT (© 2026 Janczykkkko) | translated to C++ | `docs/licenses/xbloom-ble-MIT.txt` |
 | XBRW++ design-system values (colour hex tokens, type scale ideas) | ref `3519751` | MIT for Jesper Hessius's contributions only | values re-implemented in `src/ui/theme.*`; **no `library/` source translated** | `docs/licenses/XBRW-design-system-MIT.txt` |
 | Doto font subsets (20/32/72 px) | upstream via XBRW assets | SIL OFL 1.1 (© 2024 The Doto Project Authors) | converted with lv_font_conv 1.5.2, `src/ui/fonts/` | `docs/licenses/Doto-OFL.txt` |
+| Pretendard Korean subsets (SemiBold 20 px: all 11,172 syllables; Bold 28 px: KS X 1001 2,350) | github.com/orioncactus/pretendard release | SIL OFL 1.1 (© 2021 Kil Hyung-jin, Reserved Font Name Pretendard) | converted with lv_font_conv 1.5.2 (`tools/gen_fonts.sh`), glyph pixels written in decimal, `src/ui/fonts/xb_font_kr_*.c` | `src/ui/fonts/Pretendard-OFL.txt`, `docs/licenses/Pretendard-OFL.txt` |
 | Montserrat (LVGL built-in 14/20/28/48) | with LVGL | SIL OFL 1.1 (© 2011 The Montserrat Project Authors) | embedded | `docs/licenses/Montserrat-OFL.txt` |
 | Mozilla CA certificate store | 2026-11-05 | MPL-2.0 | `data/x509_crt_bundle.bin` | see `data/README.md` |
 

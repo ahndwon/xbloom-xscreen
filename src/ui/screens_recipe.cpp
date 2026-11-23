@@ -7,6 +7,7 @@
 #include "app/settings.h"
 #include "xb_codes.h"
 #include "net/recipe_store.h"
+#include "cat_layout.h"
 #include "i18n.h"
 #include "ui.h"
 
@@ -28,7 +29,10 @@ int recipeCategory(const xb::Recipe& r) {
 int g_recipeCat = 0;  // 0 = all; the list shows only this category
 
 namespace cats {
-lv_obj_t* s_list;
+// Five single-line pills, centred, every corner within 200 px of the centre (cat_layout.h, checked
+// by test_native_font_chain). Name left, count small and right-aligned; no scrolling, no title.
+lv_obj_t* s_root;
+lv_obj_t* s_counts[catlayout::kRows];
 uint32_t s_version = 0;
 
 void pick(lv_event_t* e) {
@@ -37,7 +41,6 @@ void pick(lv_event_t* e) {
 }
 
 void fill() {
-  lv_obj_clean(s_list);
   const bool orig = settings::ui().showOriginal;
   unsigned counts[5] = {0, 0, 0, 0, 0};
   const size_t n = store::count(orig);
@@ -45,35 +48,40 @@ void fill() {
   for (size_t i = 0; i < n; ++i)
     if (store::at(i, orig, r)) ++counts[recipeCategory(r)];
   counts[0] = unsigned(n);
-  micro(s_list, "CATEGORIES", theme::text());
-  char m[40];
-  for (int c = 1; c <= 4; ++c) {
-    if (!counts[c] && c != 1 && c != 2) continue;  // xPod / Omni always offered; Tea / Other only when present
-    lv_obj_t* b = pill(s_list, kNames[c], counts[c] ? theme::raised() : theme::base(), counts[c] ? theme::text() : theme::muted(),
-                       300, 80, pick, reinterpret_cast<void*>(intptr_t(c)));
-    snprintf(m, sizeof m, i18n::tr("%u RECIPES"), counts[c]);
-    lv_obj_t* cnt = micro(b, m, theme::dim());
-    lv_obj_align(cnt, LV_ALIGN_BOTTOM_MID, 0, -2);
-    if (lv_obj_t* l = lv_obj_get_child(b, 0)) lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 8);
+  char m[8];
+  for (int i = 0; i < catlayout::kRows; ++i) {
+    snprintf(m, sizeof m, "%u", counts[catlayout::category(i)]);
+    setText(s_counts[i], m);
   }
-  outlinePill(s_list, "ALL RECIPES", theme::dim(), 240, theme::kMinTouch, pick, reinterpret_cast<void*>(intptr_t(0)));
   s_version = store::version();
 }
 
 void build(lv_obj_t* scr) {
-  s_list = lv_obj_create(scr);
-  lv_obj_add_event_cb(s_list, [](lv_event_t*) { s_list = nullptr; }, LV_EVENT_DELETE, nullptr);
-  lv_obj_remove_style_all(s_list);
-  lv_obj_set_size(s_list, theme::scale(340), theme::scale(440));
-  lv_obj_center(s_list);
-  lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(s_list, 12, 0);
-  lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
+  using namespace catlayout;
+  s_root = scr;
+  lv_obj_add_event_cb(scr, [](lv_event_t*) { s_root = nullptr; }, LV_EVENT_DELETE, nullptr);
+  const bool ko = i18n::lang() == i18n::Lang::Ko;
+  for (int i = 0; i < kRows; ++i) {
+    const bool all = category(i) == 0;
+    lv_obj_t* b = all ? outlinePill(scr, "", theme::dim(), kW, kH, pick, reinterpret_cast<void*>(intptr_t(0)))
+                      : pill(scr, "", theme::raised(), theme::text(), kW, kH, pick,
+                             reinterpret_cast<void*>(intptr_t(category(i))));
+    lv_obj_set_size(b, kW, kH);  // exact (pill() enforces a 64 px minimum touch height)
+    lv_obj_align(b, LV_ALIGN_CENTER, 0, y(i));
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t* name = lv_obj_get_child(b, 0);  // the pill's own label
+    setText(name, ko ? kKo[i] : kEn[i]);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(name, kW - 2 * kPadX - kCountW);
+    lv_obj_align(name, LV_ALIGN_LEFT_MID, kPadX, 0);
+    s_counts[i] = label(b, "", theme::dotoLabel(), theme::dim());
+    lv_obj_align(s_counts[i], LV_ALIGN_RIGHT_MID, -kPadX, 0);
+  }
   fill();
 }
 void update() {
-  if (s_list && store::version() != s_version) fill();
+  if (s_root && store::version() != s_version) fill();
 }
 }  // namespace cats
 

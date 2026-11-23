@@ -1,5 +1,5 @@
 // i18n: table sanity, glyph coverage of every KO UI string and every synced recipe name against
-// the generated Noto Sans KR fonts, region decision, sanitizer.
+// the generated Pretendard fonts, region decision, sanitizer.
 #include <unity.h>
 
 #include <cstdio>
