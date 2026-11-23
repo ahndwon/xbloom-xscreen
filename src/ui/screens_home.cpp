@@ -103,7 +103,8 @@ void update() {
   switch (g.m.link) {
     case LinkUi::Ready: c = theme::success(); break;
     case LinkUi::NotFound: c = theme::dangerFaint(); break;
-    case LinkUi::Unsupported: c = theme::danger(); break;
+    case LinkUi::Unsupported:
+    case LinkUi::NoStatus: c = theme::danger(); break;
     case LinkUi::Off: c = theme::muted(); break;
     default: break;
   }

@@ -19,6 +19,8 @@ struct State {
   xb::Recipe recipe;           // copy of the selected recipe
   bool haveRecipe = false;
   uint8_t lastTerminal = 0;    // xb::BrewPhase of the last outcome
+  xb::TerminalResult terminal; // frozen outcome shown on Done (from the snapshot, by seq)
+  uint32_t terminalSeqSeen = 0;
   uint8_t lastLoadFail = 0;
   bool ambiguous = false;
   bool booted = false;

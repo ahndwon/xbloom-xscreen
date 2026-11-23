@@ -45,25 +45,45 @@ def scan(root):
     return hits
 
 
+WRITE_API = re.compile(r"\b(writeValue|ble_gattc_write\w*|ble_att_clt_tx_write\w*)\s*\(")
+TRANSPORT_IMPL = re.compile(r"(public|private|protected)\s+(xb::)?Transport\b")
+
+
+def _walk_product(root):
+    for d in SCAN_DIRS:
+        for dirpath, _, files in os.walk(os.path.join(root, d)):
+            for fn in files:
+                if fn.endswith(EXTS) and not fn.endswith(".py"):
+                    yield os.path.join(dirpath, fn)
+
+
 def write_sites(root):
-    """Exactly one NimBLE writeValue call in the firmware: BleLink::send (PLAN.md §0)."""
-    sites = []
-    for dirpath, _, files in os.walk(os.path.join(root, "src")):
-        for fn in files:
-            if fn.endswith(EXTS):
-                path = os.path.join(dirpath, fn)
-                with open(path, encoding="utf-8", errors="replace") as fh:
-                    for no, line in enumerate(fh, 1):
-                        if re.search(r"\bwriteValue\s*\(", line) and not line.strip().startswith("//"):
-                            sites.append(f"{os.path.relpath(path, root)}:{no}")
-    return sites
+    """Exactly one GATT write call in src/ and the linked product libraries: BleLink::send.
+
+    Counting sites alone does not prove gate dominance; the C++ side enforces that
+    (xb::Transport::send is private, TxGate is its only friend). This check keeps the radio
+    write in that one place and the Transport implementation to BleLink (PLAN.md §0).
+    """
+    sites, impls = [], []
+    for path in _walk_product(root):
+        rel = os.path.relpath(path, root)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for no, line in enumerate(fh, 1):
+                code = line.split("//", 1)[0]
+                if WRITE_API.search(code):
+                    sites.append(f"{rel}:{no}")
+                if TRANSPORT_IMPL.search(code):
+                    impls.append(f"{rel}:{no}")
+    return sites, impls
 
 
 def main(root):
     hits = scan(root)
-    sites = write_sites(root)
+    sites, impls = write_sites(root)
     if len(sites) != 1 or not sites[0].startswith(os.path.join("src", "machine", "ble_link.cpp")):
-        hits.append("writeValue call sites must be exactly one, in src/machine/ble_link.cpp; found: " + ", ".join(sites))
+        hits.append("GATT write call sites must be exactly one, in src/machine/ble_link.cpp; found: " + ", ".join(sites))
+    if len(impls) != 1 or not impls[0].startswith(os.path.join("src", "machine", "ble_link.h")):
+        hits.append("xb::Transport must be implemented only by BleLink; found: " + ", ".join(impls))
     if hits:
         sys.stderr.write("FORBIDDEN OPCODE LITERAL(S) FOUND (PLAN.md §0):\n" + "\n".join(hits) + "\n")
         return 1

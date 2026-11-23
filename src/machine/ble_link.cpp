@@ -13,13 +13,22 @@ NimBLEClient* s_client = nullptr;
 NimBLERemoteCharacteristic* s_cmd = nullptr;
 volatile bool s_disconnected = false;
 volatile uint32_t s_rxOverflow = 0;
+volatile uint32_t s_gen = 0;
 uint16_t s_maxRecord = 514;
+uint8_t s_rec[514 + kRxRecordHeader];  // used only from the NimBLE host task
 
 // Runs in the NimBLE host task: copy only. No parsing, no LVGL, no blocking (PLAN.md §3).
 void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
   if (!s_rx || !len) return;
   if (len > s_maxRecord) len = s_maxRecord;  // bounded by MTU-3; a cut frame fails its LEN check later
-  if (xMessageBufferSend(s_rx, data, len, 0) != len) s_rxOverflow = s_rxOverflow + 1;  // new record lost
+  const uint32_t g = s_gen, ms = millis();
+  for (int i = 0; i < 4; ++i) {
+    s_rec[i] = uint8_t(g >> (8 * i));
+    s_rec[4 + i] = uint8_t(ms >> (8 * i));
+  }
+  memcpy(s_rec + kRxRecordHeader, data, len);
+  const size_t n = len + kRxRecordHeader;
+  if (xMessageBufferSend(s_rx, s_rec, n, 0) != n) s_rxOverflow = s_rxOverflow + 1;  // new record lost
 }
 
 class ClientCb : public NimBLEClientCallbacks {
@@ -47,15 +56,27 @@ void BleLink::restartStack() {
 }
 
 bool BleLink::attach() {
+  auto fail = [&](AttachFail f) {
+    attachFail_ = f;
+    return false;
+  };
   NimBLERemoteService* svc = s_client->getService(kService);
-  if (!svc) return false;
-  s_cmd = svc->getCharacteristic(kCharCommand);
+  if (!svc) return fail(AttachFail::NoService);
+  NimBLERemoteCharacteristic* cmd = svc->getCharacteristic(kCharCommand);
   NimBLERemoteCharacteristic* st = svc->getCharacteristic(kCharStatus);
-  if (!s_cmd || !st || !st->canNotify()) return false;
+  // FFE1 must accept write-without-response (the only write form we use, PLAN.md §4.1).
+  if (!cmd || !cmd->canWriteNoResponse()) return fail(AttachFail::NoCommandChar);
+  if (!st || !st->canNotify()) return fail(AttachFail::NoStatusChar);
+  // NimBLE 1.4.3 subscribe() returns true when the CCCD is missing: require it explicitly.
+  if (!st->getDescriptor(NimBLEUUID(uint16_t(0x2902)))) return fail(AttachFail::NoCccd);
   mtu_ = s_client->getMTU();
   s_maxRecord = mtu_ > 3 ? uint16_t(mtu_ - 3) : 20;
   if (s_maxRecord > 514) s_maxRecord = 514;
-  return st->subscribe(true, onNotify, false);
+  // Acknowledged CCCD write (write request): a rejected subscription fails the connect.
+  if (!st->subscribe(true, onNotify, true)) return fail(AttachFail::SubscribeRejected);
+  s_cmd = cmd;
+  attachFail_ = AttachFail::None;
+  return true;
 }
 
 bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut, size_t macCap, uint8_t& typeOut,
@@ -91,6 +112,8 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
   }
   if (!haveTarget) return false;
   found = true;
+  attachFail_ = AttachFail::None;
+  s_gen = s_gen + 1;  // new generation before any notification of this connection can arrive
   if (!s_client->connect(target, true)) return false;
   if (!attach()) {
     s_client->disconnect();
@@ -119,6 +142,8 @@ void BleLink::disconnect() {
 int8_t BleLink::rssi() { return connected() ? int8_t(s_client->getRssi()) : 0; }
 
 uint32_t BleLink::rxOverflow() const { return s_rxOverflow; }
+
+uint32_t BleLink::generation() const { return s_gen; }
 
 // THE single outbound write. Reached only through TxGate (allowlist already enforced).
 // Write-without-response: the command characteristic rejects Write Requests (PLAN.md §4.1).

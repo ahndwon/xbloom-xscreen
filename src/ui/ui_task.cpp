@@ -100,9 +100,7 @@ void route(const AppEvent& e) {
       if (current() != Scr::Brew) replace(Scr::Brew);  // dial-started brews too
       break;
     case AppEvtType::BrewTerminal:
-      g.lastTerminal = e.arg;
-      replace(Scr::Done);
-      break;
+      break;  // navigation is reconciled from the snapshot's terminal.seq (see tick)
     case AppEvtType::LoadAmbiguous: g.ambiguous = true; break;
     case AppEvtType::LoadArmed: g.ambiguous = false; break;
     case AppEvtType::Busy: toast(e.text); break;
@@ -132,6 +130,15 @@ void tick(lv_timer_t*) {
     if (e.type == AppEvtType::BrewStarted || e.type == AppEvtType::LoadArmed || e.type == AppEvtType::BrewTerminal)
       wake();
     route(e);
+  }
+  // Outcome navigation from the snapshot: immune to event/snapshot ordering and to a dropped
+  // BrewTerminal event (postAppEvent never blocks).
+  if (g.haveM && g.m.terminal.seq != g.terminalSeqSeen) {
+    g.terminalSeqSeen = g.m.terminal.seq;  // seq 0 = none; only a real outcome increments it
+    g.terminal = g.m.terminal;
+    g.lastTerminal = uint8_t(g.terminal.phase);
+    wake();
+    replace(Scr::Done);
   }
   if (s_depth > 0 && ops(current()).update) ops(current()).update();
   if (s_toast && now - s_toastAt > 2500) {
@@ -275,9 +282,10 @@ const char* stateWord() {
     case LinkUi::Connecting: return "CONNECTING";
     case LinkUi::NotFound: return "NOT FOUND";
     case LinkUi::Unsupported: return "LINK TOO SMALL";
+    case LinkUi::NoStatus: return "NO STATUS CHANNEL";
     case LinkUi::Ready: break;
   }
-  if (!g.m.stateKnown) return "UNKNOWN";
+  if (!g.m.stateKnown) return "NO STATE YET";
   if (g.m.brew.active) return "BREWING";
   const char* n = xb::stateName(g.m.state);
   if (!n) return "UNKNOWN";

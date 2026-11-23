@@ -42,7 +42,7 @@ struct AppEvent {
   char text[64];
 };
 
-enum class LinkUi : uint8_t { Off, Scanning, Connecting, Ready, Unsupported, NotFound };
+enum class LinkUi : uint8_t { Off, Scanning, Connecting, Ready, Unsupported, NotFound, NoStatus };
 
 // Published by the Machine task at <= 10 Hz (xQueueOverwrite, length 1).
 struct MachineSnapshot {
@@ -62,6 +62,7 @@ struct MachineSnapshot {
   xb::MachineInfo info;
   bool infoFresh;
   uint32_t loadedRecipeId;
+  xb::TerminalResult terminal;   // latest outcome; the UI navigates on terminal.seq changes
   uint32_t rxOverflow, rxBad, txRejected, txSent;
   uint32_t nowMs;
 };

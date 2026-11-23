@@ -344,8 +344,8 @@ void tap(lv_event_t*) { home(); }
 void build(lv_obj_t* scr) {
   s_at = millis();
   s_idleAt = 0;
-  s_final = g.m.brew;
-  const xb::BrewPhase ph = xb::BrewPhase(g.lastTerminal);
+  s_final = g.terminal.view;  // immutable result published with the outcome
+  const xb::BrewPhase ph = g.terminal.phase;
   const lv_color_t ac = g.haveRecipe && s_final.ourRecipe ? recipeAccent(g.recipe) : theme::text();
   s_ring = dotRing(scr, 24);
   Icon ic = Icon::Check;

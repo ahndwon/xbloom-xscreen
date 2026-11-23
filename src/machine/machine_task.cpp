@@ -90,7 +90,35 @@ void task(void*) {
   bool want = true;
   uint32_t nextAttempt = 0, backoff = 2000, lastSnap = 0, seenOverflow = 0;
   int failures = 0;
-  static uint8_t rec[520];
+  static uint8_t rec[xb::kMaxNotification + kRxRecordHeader];
+
+  // One ordered consumer of every queued notification. Each record carries the connection
+  // generation and its arrival time; records from a previous connection are discarded by the
+  // FSM. An overflow is reported only after the records that did arrive were consumed.
+  auto drainRx = [&](TickType_t wait) {
+    size_t n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, wait);
+    while (n > 0) {
+      if (n > kRxRecordHeader) {
+        const uint32_t gen = xb::rdU32(rec), at = xb::rdU32(rec + 4);
+        const uint8_t* v = rec + kRxRecordHeader;
+        const size_t vn = n - kRxRecordHeader;
+        size_t off = 0;
+        xb::RxFrame f;
+        xb::RxResult r;
+        while ((r = xb::nextRxFrame(v, vn, off, f)) == xb::RxResult::Ok) {
+          logRx(f);
+          fsm.onFrame(f, at, gen);
+        }
+        if (r != xb::RxResult::End) fsm.countBadFrame();
+      }
+      n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, 0);
+    }
+    const uint32_t ov = s_link.rxOverflow();
+    if (ov != seenOverflow) {
+      seenOverflow = ov;
+      fsm.onRxOverflow(millis());
+    }
+  };
 
   for (;;) {
     uint32_t now = millis();
@@ -111,9 +139,13 @@ void task(void*) {
           failures = 0;
           backoff = 2000;
           s_linkUi = LinkUi::Connecting;
-          fsm.onLinkUp(s_link.mtu(), now);
+          fsm.onLinkUp(s_link.mtu(), now, s_link.generation());
         } else {
-          s_linkUi = found ? LinkUi::Connecting : LinkUi::NotFound;  // phone app may hold the link
+          const AttachFail af = s_link.lastAttachFail();
+          const bool noStatus = af == AttachFail::NoStatusChar || af == AttachFail::NoCccd ||
+                                af == AttachFail::SubscribeRejected || af == AttachFail::NoCommandChar;
+          // phone app may hold the link; a failed subscription is reported as such
+          s_linkUi = noStatus ? LinkUi::NoStatus : (found ? LinkUi::Connecting : LinkUi::NotFound);
           nextAttempt = now + backoff;
           backoff = backoff < 60000 ? backoff * 2 : 60000;
           if (++failures % 3 == 0) s_link.restartStack();  // never a silent reboot mid-brew
@@ -128,23 +160,7 @@ void task(void*) {
     if (s_link.connected() && fsm.link() == xb::LinkState::Unsupported) s_linkUi = LinkUi::Unsupported;
 
     // ---- receive: one ordered consumer of every frame
-    size_t n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, pdMS_TO_TICKS(20));
-    while (n > 0) {
-      size_t off = 0;
-      xb::RxFrame f;
-      xb::RxResult r;
-      while ((r = xb::nextRxFrame(rec, n, off, f)) == xb::RxResult::Ok) {
-        logRx(f);
-        fsm.onFrame(f, millis());
-      }
-      if (r != xb::RxResult::End) fsm.countBadFrame();
-      n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, 0);
-    }
-    const uint32_t ov = s_link.rxOverflow();
-    if (ov != seenOverflow) {
-      seenOverflow = ov;
-      fsm.onRxOverflow(millis());
-    }
+    drainRx(pdMS_TO_TICKS(20));
 
     // ---- commands
     MachineCmd c;
@@ -192,11 +208,25 @@ void task(void*) {
       }
     }
 
-    // ---- time
+    // ---- time: consume anything that arrived meanwhile, so state-dependent writes in tick()
+    // are decided on all pending control traffic.
+    drainRx(0);
     now = millis();
     fsm.tick(now);
-    xb::FsmEvent e;
-    while (fsm.popEvent(e)) translate(e);
+    // Collect this tick's events. If an outcome is among them, the snapshot that carries the
+    // frozen result is published *before* the events, so the UI never pairs an outcome with a
+    // previous snapshot; the UI also navigates from terminal.seq alone if an event is dropped.
+    xb::FsmEvent evs[24];
+    size_t nev = 0;
+    bool urgent = false;
+    while (nev < 24 && fsm.popEvent(evs[nev])) {
+      const xb::FsmEvt t = evs[nev].type;
+      if (t == xb::FsmEvt::BrewTerminal || t == xb::FsmEvt::CancelConfirmed ||
+          t == xb::FsmEvt::CancelNotConfirmed || t == xb::FsmEvt::CancelLinkLost || t == xb::FsmEvt::LoadFailed ||
+          t == xb::FsmEvt::LoadAmbiguous || t == xb::FsmEvt::LoadArmed || t == xb::FsmEvt::LoadNotLoaded)
+        urgent = true;
+      ++nev;
+    }
 
     // Hold the radio while anything is staged or brewing (incl. dial-started brews); release after.
     const xb::BrewView bv = fsm.tracker().view(now);
@@ -208,8 +238,8 @@ void task(void*) {
         fsm.cancelState() != xb::CancelState::Retrying && !(fsm.stateKnown() && xb::stateIsActive(fsm.state())))
       radio::release(radio::Owner::Machine);
 
-    // ---- snapshot <= 10 Hz
-    if (now - lastSnap >= 100) {
+    // ---- snapshot <= 10 Hz (immediately when an outcome is pending)
+    if (urgent || now - lastSnap >= 100) {
       lastSnap = now;
       MachineSnapshot s = {};
       s.link = s_linkUi;
@@ -229,6 +259,7 @@ void task(void*) {
       s.info = fsm.info();
       s.infoFresh = fsm.infoFresh(now);
       s.loadedRecipeId = s_loadedId;
+      s.terminal = fsm.terminal();
       s.rxOverflow = fsm.rxOverflows();
       s.rxBad = fsm.rxBadFrames();
       s.txRejected = gate.rejectedCount();
@@ -236,6 +267,7 @@ void task(void*) {
       s.nowMs = now;
       xQueueOverwrite(g_q.machineSnap, &s);
     }
+    for (size_t i = 0; i < nev; ++i) translate(evs[i]);
   }
 }
 }  // namespace
