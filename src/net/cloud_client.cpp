@@ -26,22 +26,37 @@ struct BodyReader {
 struct Conn {
   CloudTls tls;
   HTTPClient http;
+  const char* ep = "";
+  uint32_t t0 = 0;
 
   xc::CloudErr open(const char* endpoint) {
-    const auto err = tls.open();
-    if (err != xc::CloudErr::None) return err;
+    ep = endpoint;
+    t0 = millis();
+    // HTTPClient::begin() must run BEFORE the handshake: on the first begin() its host is still
+    // empty, so beginInternal() sees "switching host" and, if the client is already connected,
+    // calls disconnect() -> tls.stop(). That closed every freshly verified connection, and POST
+    // then failed in connect() with HTTPC_ERROR_CONNECTION_REFUSED (-1) ("Login: Offline").
     http.useHTTP10(true);  // no chunked encoding: the body can be stream-parsed
     http.setTimeout(15000);
     http.setReuse(false);
-    if (!http.begin(tls, String(xc::kBaseUrl) + endpoint)) return xc::CloudErr::Network;
+    if (!http.begin(tls, String(xc::kBaseUrl) + endpoint)) {
+      Serial.printf("[http] begin(%s) failed\n", endpoint);
+      return xc::CloudErr::Network;
+    }
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Referer", xc::kReferer);
     http.setUserAgent(xc::kUserAgent);
-    return xc::CloudErr::None;
+    return tls.open();
   }
 
+  // Never logs the body: only its size, the request line and the outcome.
   int post(const uint8_t* body, size_t n, Result& r) {
+    const uint32_t t1 = millis();
+    Serial.printf("[http] POST /%s HTTP/1.0 body=%u B (tls %u ms)\n", ep, unsigned(n), unsigned(t1 - t0));
     const int code = http.POST(const_cast<uint8_t*>(body), n);
+    Serial.printf("[http] status %d (%s) content-length=%d in %u ms, out=%u B in=%u B aborted=%d\n", code,
+                  code > 0 ? "HTTP" : HTTPClient::errorToString(code).c_str(), http.getSize(),
+                  unsigned(millis() - t1), unsigned(tls.bytesOut()), unsigned(tls.bytesIn()), int(aborted()));
     if (code <= 0) {
       r.err = xc::CloudErr::Network;
       r.http = code;
@@ -102,8 +117,10 @@ Result login(char* email, char* password, xc::Session& out) {
   filter["member"]["tableId"] = true;
   JsonDocument doc(SpiRamJsonAllocator::instance());
   BodyReader reader{c.tls};
-  const bool ok = deserializeJson(doc, reader, DeserializationOption::Filter(filter)) ==
-                  DeserializationError::Ok;
+  const DeserializationError de = deserializeJson(doc, reader, DeserializationOption::Filter(filter));
+  const bool ok = de == DeserializationError::Ok;
+  Serial.printf("[http] body %u B, json %s, %u ms total\n", unsigned(c.tls.bytesIn()), de.c_str(),
+                unsigned(millis() - c.t0));
   c.tls.stop();
   if (aborted()) return cancelled();
   const xc::Envelope e = xc::classify(code, ok, doc.as<JsonVariantConst>());

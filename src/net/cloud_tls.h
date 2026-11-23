@@ -18,10 +18,11 @@ class CloudTls : public WiFiClient {
   ~CloudTls() override;
   xc::CloudErr open();
 
-  int connect(IPAddress, uint16_t) override { return 0; }
-  int connect(IPAddress, uint16_t, int32_t) override { return 0; }
-  int connect(const char*, uint16_t) override { return 0; }
-  int connect(const char*, uint16_t, int32_t) override { return 0; }
+  // HTTPClient only calls these if the verified connection is gone: never reconnect unverified.
+  int connect(IPAddress, uint16_t) override { return refuse(); }
+  int connect(IPAddress, uint16_t, int32_t) override { return refuse(); }
+  int connect(const char*, uint16_t) override { return refuse(); }
+  int connect(const char*, uint16_t, int32_t) override { return refuse(); }
   int setTimeout(uint32_t) override { return 0; }
   size_t write(uint8_t byte) override { return write(&byte, 1); }
   size_t write(const uint8_t* data, size_t size) override;
@@ -33,8 +34,11 @@ class CloudTls : public WiFiClient {
   void flush() override { pos_ = size_ = 0; }
   void stop() override;
   uint8_t connected() override;
+  size_t bytesIn() const { return bytesIn_; }   // TLS application bytes (headers + body)
+  size_t bytesOut() const { return bytesOut_; }
 
  private:
+  int refuse();
   bool prepareTrust();
   bool datesValid();
   static int verify(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flags);
@@ -57,6 +61,8 @@ class CloudTls : public WiFiClient {
   uint8_t buffer_[1024];
   size_t pos_ = 0;
   size_t size_ = 0;
+  size_t bytesIn_ = 0;
+  size_t bytesOut_ = 0;
   int (*bundleVerify_)(void*, mbedtls_x509_crt*, int, uint32_t*) = nullptr;
   void* bundleCtx_ = nullptr;
 };

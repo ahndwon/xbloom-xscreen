@@ -274,6 +274,12 @@ xc::CloudErr CloudTls::open() {
   return CloudErr::Network;
 }
 
+int CloudTls::refuse() {
+  Serial.printf("[tls] reconnect refused (handshake=%d ended=%d aborted=%d io=%u ms)\n", int(handshakeDone_),
+                int(ended_), int(aborted()), unsigned(handshakeDone_ ? millis() - ioStarted_ : 0));
+  return 0;
+}
+
 bool CloudTls::withinIoDeadline() const {
   return handshakeDone_ && !aborted() && millis() - ioStarted_ < kIoMs;
 }
@@ -286,7 +292,12 @@ size_t CloudTls::write(const uint8_t* data, size_t size) {
     const int ret = mbedtls_ssl_write(&ssl_, data + sent, size - sent);
     if (ret > 0) sent += size_t(ret);
     else if (wantsIo(ret)) delay(kPollMs);
-    else ended_ = true;
+    else { logTlsErr("ssl_write", ret); ended_ = true; }
+  }
+  bytesOut_ += sent;
+  if (sent < size) {
+    Serial.printf("[tls] write short %u/%u (deadline=%d ended=%d aborted=%d)\n", unsigned(sent), unsigned(size),
+                  int(withinIoDeadline()), int(ended_), int(aborted()));
   }
   if (aborted()) stop();  // HTTPClient can retry a zero-length write after a short delay
   return sent;
@@ -300,9 +311,14 @@ int CloudTls::available() {
   if (ret > 0) {
     pos_ = 0;
     size_ = ret;
+    bytesIn_ += size_t(ret);
     return ret;
   }
-  if (!wantsIo(ret)) ended_ = true;
+  if (!wantsIo(ret)) {
+    ended_ = true;
+    if (ret == 0 || ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) Serial.printf("[tls] peer closed after %u B\n", unsigned(bytesIn_));
+    else logTlsErr("ssl_read", ret);
+  }
   return 0;
 }
 

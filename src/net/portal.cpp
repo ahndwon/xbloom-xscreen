@@ -238,7 +238,17 @@ void handleState() {
   if (allowed) {
     NetSnapshot ns = {};
     xQueuePeek(g_q.netSnap, &ns, 0);
-    d["wifi"] = ns.wifi == WifiUi::Up ? "connected" : ns.haveWifiCreds ? "saved" : "not set";
+    const bool staUp = WiFi.status() == WL_CONNECTED;  // in portal mode ns.wifi says "Portal"
+    d["wifi"] = (ns.wifi == WifiUi::Up || staUp) ? "connected"
+                : ns.wifi == WifiUi::Connecting ? "connecting"
+                : ns.wifi == WifiUi::Failed ? "failed"
+                : ns.haveWifiCreds ? "saved" : "not set";
+    if (onApInterface()) {
+      // The saved network name (not the password) so the page can show "Saved: <ssid>".
+      char ssid[33] = "", pass[65];
+      if (settings::wifi(ssid, sizeof ssid, pass, sizeof pass)) d["ssid"] = static_cast<const char*>(ssid);
+      creds::zero(pass, sizeof pass);
+    }
     d["loggedIn"] = ns.loggedIn;
     d["email"] = static_cast<const char*>(ns.emailMasked);
     d["recipes"] = ns.recipeCount;

@@ -15,7 +15,7 @@ border-radius:12px;padding:12px;margin:6px 0;font-size:16px}
 button{background:#fff;color:#0c0c0c;border:0;border-radius:24px;padding:12px 22px;font-weight:700;margin-top:6px}
 .note{color:#a3a3a3;font-size:13px}.ok{color:#5ddc8a}.err{color:#ff6b5e}
 .nets{border:1px solid #2e2e2e;border-radius:12px;overflow:hidden;margin:6px 0}
-.net{display:flex;align-items:center;gap:10px;width:100%;margin:0;border-radius:0;background:#161616;color:#fff;
+.net{box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;margin:0;border-radius:0;background:#161616;color:#fff;
 font-weight:400;text-align:left;padding:14px 12px;border-bottom:1px solid #2e2e2e}
 .net:last-child{border-bottom:0}.net.sel{background:#fff;color:#0c0c0c}.net .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bars{display:inline-flex;align-items:flex-end;gap:2px;height:14px}.bars i{width:4px;background:#555;border-radius:1px}
@@ -24,16 +24,19 @@ font-weight:400;text-align:left;padding:14px 12px;border-bottom:1px solid #2e2e2
 </style></head><body>
 <h1>XBLOOM-SCREEN</h1>
 <p id="apNote" class="note" hidden>Unofficial &mdash; not affiliated with xBloom. This page is plain HTTP inside the setup
-Wi-Fi network (WPA2, one-time passphrase shown on the device). Your xBloom password is used once to log
+Wi-Fi network (WPA2, passphrase shown on the device). Your xBloom password is used once to log
 in and is never stored; only the session token is kept on the device (unencrypted unless flash
 encryption is enabled).</p>
 <p id="staNote" class="note" hidden>Web Setup uses plain HTTP. Use a trusted local network.</p>
 <div id="wifiBox" hidden><h2>1 &middot; WI-FI</h2>
+<div id="wSaved" hidden><div class="net" style="border:1px solid #2e2e2e;border-radius:12px"><span class="n" id="wSavedTxt"></span></div>
+<button class="ghost" onclick="changeWifi()">Change</button></div>
+<div id="wForm">
 <div id="nets" class="nets"></div>
 <button class="ghost" onclick="scan(1)">Rescan</button> <span id="scanMsg" class="note"></span>
 <input id="ssid" placeholder="Network name (SSID)" autocomplete="off" hidden>
 <input id="wpass" type="password" placeholder="Wi-Fi password">
-<button onclick="saveWifi()">Save Wi-Fi</button>
+<button onclick="saveWifi()">Save Wi-Fi</button></div>
 <div id="wifiMsg" class="note"></div></div>
 <div id="loginBox" hidden><h2>2 &middot; XBLOOM ACCOUNT</h2>
 <input id="email" type="email" placeholder="Email" autocomplete="username">
@@ -51,6 +54,7 @@ encryption is enabled).</p>
 <textarea id="rj" rows="6" placeholder='{"name":"My recipe","dose_g":16,"grind":62,"rpm":100,"cup":"omni","pours":[{"ml":45,"temp_c":93,"pattern":"spiral","agitate":"after","pause_s":40,"flow":3.0}]}'></textarea>
 <button onclick="post('/api/recipe',null,'rjMsg',rj.value)">Add recipe</button>
 <div id="rjMsg" class="note"></div></div>
+<p id="wNote" class="note">The device remembers your Wi-Fi and its password; you only enter it once.</p>
 <h2>STATUS</h2><div id="st" class="note">...</div>
 <script>
 var sess='',pick=null,scanned=0,scanT=0;
@@ -60,7 +64,11 @@ function row(label,b,lock,cb,sel){var r=document.createElement('button');r.type=
 var t=document.createElement('span');t.className='n';t.textContent=label;r.appendChild(t);
 var l=document.createElement('span');l.className='lk';l.textContent=lock?'\u{1F512}':'';r.appendChild(l);
 if(b!==null)r.appendChild(bars(b));r.onclick=cb;return r}
-var lastNets=[];
+var lastNets=[],wChange=0;
+// Saved network: the device keeps it (and its password) across reboots; only "Change" shows the form.
+function wifiView(j){var saved=!!j.ssid&&!wChange;wSaved.hidden=!saved;wForm.hidden=saved;
+if(saved)wSavedTxt.textContent='Saved: '+j.ssid+' ('+j.wifi+')'}
+function changeWifi(){wChange=1;wSaved.hidden=true;wForm.hidden=false}
 function choose(p){pick=p;var other=p==='other';ssid.hidden=!other;
 wpass.hidden=!!(p&&!other&&!p.secured);if(wpass.hidden)wpass.value='';if(other)ssid.focus();else if(!wpass.hidden)wpass.focus();render()}
 function render(){var box=document.getElementById('nets');box.textContent='';
@@ -76,7 +84,7 @@ if(j.msg)show('scanMsg',j.ok,j.msg);else scanMsg.textContent=j.nets.length?j.net
 if(!j.nets.length&&!pick)choose('other')}).catch(()=>{if(tries<3)scanT=setTimeout(function(){scan(0,tries+1)},3000);
 else{show('scanMsg',0,'List unavailable - use Other network');if(!pick)choose('other')}})}
 function saveWifi(){var s=(!pick||pick==='other')?ssid.value:pick.ssid;
-if(!s){show('wifiMsg',0,'Pick a network');return}
+if(!s){show('wifiMsg',0,'Pick a network');return}wChange=0;
 sendBlob('/api/wifi',s+'\n'+(wpass.hidden?'':wpass.value),'wifiMsg')}
 function unlock(){fetch('/api/session',{method:'POST',headers:{'X-PIN':pinIn.value}}).then(r=>r.json())
 .then(j=>{pinIn.value='';if(j.ok){sess=j.session;st()}show('pinMsg',j.ok,j.msg)}).catch(()=>show('pinMsg',0,'failed'))}
@@ -92,7 +100,7 @@ function st(){if(stBusy)return;stBusy=1;var ac=new AbortController(),to=setTimeo
 fetch('/api/state',{headers:sess?{'X-Session':sess}:{},signal:ac.signal}).then(r=>r.json()).then(j=>{
 stBusy=0;clearTimeout(to);stFails=0;if(j.ap)seenAp=1;
 apNote.hidden=wifiBox.hidden=loginBox.hidden=!j.ap;staNote.hidden=j.ap;if(j.ap&&!scanned){scanned=1;render();scan(0)}
-pinBox.hidden=j.ap||!j.locked;recipeBox.hidden=j.locked;
+pinBox.hidden=j.ap||!j.locked;recipeBox.hidden=j.locked;if(j.ap)wifiView(j);
 var m=j.msg||'';
 if(j.ap&&m.indexOf('Login')===0)show('loginMsg',0,m);
 else if(j.ap&&j.loggedIn){doneOnce=1;show('loginMsg',1,'Logged in as '+j.email+(m?' \u00b7 '+m:''))}

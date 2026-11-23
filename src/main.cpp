@@ -127,6 +127,8 @@ void setup() {
     ui::go(ui::Scr::Setup);
   } else {
     ui::home();
+    // Saved Wi-Fi (NVS) + account: refresh recipes once at boot; Wi-Fi switches off again after.
+    if (haveWifi && loggedIn) postNet(NetCmdType::SyncRecipes);
   }
   ui::start();
 }
