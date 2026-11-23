@@ -1,10 +1,17 @@
 # xbloom-screen — Implementation Plan
 
-Firmware + UI for the LilyGO T-Display-S3 AMOLED 1.75" (round 466×466) that logs in to the
+Firmware + UI for the LilyGO T-RGB 2.1" (round 480×480) and T-Display-S3 AMOLED 1.75" (466×466) that logs in to the
 user's xBloom account, lists their recipes, loads one onto an xBloom Studio over BLE (the user
 approves on the machine), and shows machine status and live brew progress.
 
 > **Changelog**
+>
+> **Revision 2.2 — board port to T-RGB 2.1** (2026-11-23). The default env is `t_rgb_21`, with
+> `t_rgb_21_rev2` for the V2 panel and `tdisplay_amoled_175` for the original target. The T-RGB HAL
+> checks expander power enable, initializes ST7701S and streams RGB565 from PSRAM, with 46,080 B
+> reserved for LVGL draw buffers in internal SRAM when available. Touch is detected at boot and the UI
+> derives its round geometry from the panel size. T-RGB uses SNTP for cold-boot time. See README for the
+> T-RGB pin map, bandwidth limits and hardware checklist. The original AMOLED design is detailed below.
 >
 > **Implementation notes, revision 2.1** (2026-11-23, implementing engineer) — what the code does where
 > it differs from or settles revision 2. Owner's-proxy decisions: **Q5** bypass recipes are **blocked

@@ -1,12 +1,12 @@
-#include "co5300.h"
+#include "pins.h"
 
+#if defined(XB_BOARD_AMOLED175)
+#include "co5300.h"
 #include <Arduino.h>
 #include <driver/gpio.h>
 #include <driver/spi_master.h>
 #include <esp_heap_caps.h>
 #include <string.h>
-
-#include "pins.h"
 
 namespace hal {
 
@@ -187,3 +187,4 @@ void Co5300::sleep(bool on) {
 }
 
 }  // namespace hal
+#endif

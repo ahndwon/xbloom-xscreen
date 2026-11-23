@@ -19,6 +19,7 @@
 #define LV_CONF_H
 
 #include <stdint.h>
+#include "pins.h"
 
 /*====================
    COLOR SETTINGS
@@ -27,8 +28,12 @@
 /*Color depth: 1 (1 byte per pixel), 8 (RGB332), 16 (RGB565), 32 (ARGB8888)*/
 #define LV_COLOR_DEPTH 16
 
-/*Swap the 2 bytes of RGB565 color. Useful if the display has an 8-bit interface (e.g. SPI)*/
+/* CO5300 transmits most significant byte first. The RGB peripheral reads native RGB565. */
+#if defined(XB_BOARD_AMOLED175)
 #define LV_COLOR_16_SWAP 1
+#else
+#define LV_COLOR_16_SWAP 0
+#endif
 
 /*Enable features to draw on transparent background.
  *It's required if opa, and transform_* style properties are used.

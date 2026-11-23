@@ -25,6 +25,7 @@ uint32_t s_toastAt = 0;
 bool s_dimmed = false, s_off = false;
 uint32_t s_bootDown = 0;
 bool s_bootLong = false;
+bool s_bootWoke = false;
 
 void gesture(lv_event_t* e) {
   if (lv_indev_get_gesture_dir(lv_indev_get_act()) == LV_DIR_RIGHT && ops(current()).backAllowed) back();
@@ -79,18 +80,21 @@ void bootButton(uint32_t now) {
   if (down && !s_bootDown) {
     s_bootDown = now ? now : 1;
     s_bootLong = false;
+    s_bootWoke = s_off || s_dimmed;
   } else if (down && !s_bootLong && now - s_bootDown > 3000) {
     s_bootLong = true;
-    if (current() != Scr::Settings && ops(current()).backAllowed) go(Scr::Settings);
+    if (current() != Scr::Settings && (current() == Scr::Home || ops(current()).backAllowed)) go(Scr::Settings);
   } else if (!down && s_bootDown) {
-    if (!s_bootLong) {
-      if (s_off || s_dimmed) wake();
-      else if (s_overlay) closeOverlay(nullptr);
+    if (!s_bootLong && !s_bootWoke) {
+      if (s_overlay) closeOverlay(nullptr);
       else if (ops(current()).backAllowed) back();
     }
     s_bootDown = 0;
   }
-  if (down && (s_off || s_dimmed)) wake();
+  if (down) {
+    hal::markInputActivity();
+    if (s_off || s_dimmed) wake();
+  }
 }
 
 // Global routing of app events (screen-independent rules).
@@ -218,7 +222,7 @@ void overlay(const char* headline, const char* body, bool danger) {
   lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_t* disc = lv_obj_create(s_overlay);
   lv_obj_remove_style_all(disc);
-  lv_obj_set_size(disc, 380, 380);
+  lv_obj_set_size(disc, theme::scale(380), theme::scale(380));
   lv_obj_center(disc);
   lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_color(disc, theme::surface(), 0);

@@ -65,7 +65,7 @@ void build(lv_obj_t* scr) {
   s_user = dotIcon(top, Icon::User, 4, theme::muted());
   s_batt = dotIcon(top, Icon::Battery, 4, theme::muted());
   // centre: link glyph, state word, model/mode
-  lv_obj_t* centre = box(scr, 300, 200);
+  lv_obj_t* centre = box(scr, theme::scale(300), 200);
   lv_obj_align(centre, LV_ALIGN_CENTER, 0, -35);
   lv_obj_add_flag(centre, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(centre, reconnect, LV_EVENT_LONG_PRESSED, nullptr);
@@ -76,22 +76,22 @@ void build(lv_obj_t* scr) {
   s_sub = label(centre, "", theme::sans20(), theme::dim());
   lv_obj_align(s_sub, LV_ALIGN_TOP_MID, 0, 125);
   // banner for an armed / running brew
-  s_banner = outlinePill(scr, "", theme::success(), 260, 48, banner, nullptr);
+  s_banner = outlinePill(scr, "", theme::success(), theme::scale(260), theme::kMinTouch, banner, nullptr);
   s_bannerLbl = lv_obj_get_child(s_banner, 0);
-  lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 80);
+  lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 68);
   lv_obj_add_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
   // bottom chord: RECIPES (primary) + status + settings
   lv_obj_t* p = pill(scr, "RECIPES", theme::text(), theme::onAccent(), 220, 68, toRecipes, nullptr);
   lv_obj_align(p, LV_ALIGN_CENTER, 0, 135);
   lv_obj_t* st = lv_btn_create(scr);
-  lv_obj_set_size(st, 64, 64);
+  lv_obj_set_size(st, theme::kMinTouch, theme::kMinTouch);
   lv_obj_set_style_radius(st, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_color(st, theme::raised(), 0);
   lv_obj_align(st, LV_ALIGN_CENTER, -40, 190);
   lv_obj_add_event_cb(st, toStatus, LV_EVENT_CLICKED, nullptr);
   lv_obj_center(dotIcon(st, Icon::Status, 4, theme::text()));
   lv_obj_t* se = lv_btn_create(scr);
-  lv_obj_set_size(se, 64, 64);
+  lv_obj_set_size(se, theme::kMinTouch, theme::kMinTouch);
   lv_obj_set_style_radius(se, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_color(se, theme::raised(), 0);
   lv_obj_align(se, LV_ALIGN_CENTER, 40, 190);
@@ -124,8 +124,10 @@ void update() {
   dotIconSet(s_wifi, Icon::Wifi, g.n.wifi == WifiUi::Up || g.n.wifi == WifiUi::Portal ? theme::text()
                                  : g.n.haveWifiCreds ? theme::dim() : theme::muted());
   dotIconSet(s_user, Icon::User, g.n.loggedIn ? (g.n.sessionSuspect ? theme::warn() : theme::text()) : theme::muted());
-  const hal::PowerStatus ps = hal::power().status();
-  dotIconSet(s_batt, Icon::Battery, ps.battMv > 3500 ? theme::text() : ps.battMv ? theme::warn() : theme::muted());
+  const hal::PowerStatus ps = hal::powerStatus();
+  lv_color_t battery = theme::muted();
+  if (ps.present && ps.vbusKnown && ps.battMv) battery = ps.battMv > 3500 ? theme::text() : theme::warn();
+  dotIconSet(s_batt, Icon::Battery, battery);
   if (g.m.brew.active) {
     lv_label_set_text(s_bannerLbl, "BREWING  >");
     lv_obj_clear_flag(s_banner, LV_OBJ_FLAG_HIDDEN);
@@ -147,7 +149,7 @@ lv_obj_t* s_list;
 uint32_t s_built = 0;
 
 void row(const char* k, const char* v, lv_color_t c) {
-  lv_obj_t* r = box(s_list, 320, LV_SIZE_CONTENT);
+  lv_obj_t* r = box(s_list, theme::scale(320), LV_SIZE_CONTENT);
   lv_obj_set_style_pad_ver(r, 8, 0);
   lv_obj_set_style_border_side(r, LV_BORDER_SIDE_BOTTOM, 0);
   lv_obj_set_style_border_width(r, 1, 0);
@@ -227,7 +229,7 @@ void build(lv_obj_t* scr) {
   s_list = lv_obj_create(scr);
   lv_obj_add_event_cb(s_list, [](lv_event_t*) { s_list = nullptr; }, LV_EVENT_DELETE, nullptr);
   lv_obj_remove_style_all(s_list);
-  lv_obj_set_size(s_list, 340, 400);
+  lv_obj_set_size(s_list, theme::scale(340), theme::scale(400));
   lv_obj_center(s_list);
   lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -281,7 +283,7 @@ void section(const char* t) {
 }
 lv_obj_t* text(const char* t, lv_color_t c) {
   lv_obj_t* l = label(s_list, t, theme::sans20(), c);
-  lv_obj_set_width(l, 300);
+  lv_obj_set_width(l, theme::scale(300));
   lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
   return l;
@@ -289,7 +291,7 @@ lv_obj_t* text(const char* t, lv_color_t c) {
 
 // Segmented pill ([XB-APP] white = selected).
 void segmented(const char* const* names, int n, int sel, lv_event_cb_t cb) {
-  lv_obj_t* row = box(s_list, 320, 56);
+  lv_obj_t* row = box(s_list, theme::scale(320), theme::kMinTouch);
   lv_obj_set_style_bg_color(row, theme::raised(), 0);
   lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
   lv_obj_set_style_radius(row, LV_RADIUS_CIRCLE, 0);
@@ -297,7 +299,7 @@ void segmented(const char* const* names, int n, int sel, lv_event_cb_t cb) {
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   for (int i = 0; i < n; ++i) {
     lv_obj_t* b = pill(row, names[i], i == sel ? theme::text() : theme::raised(), i == sel ? theme::onAccent() : theme::dim(),
-                       300 / n, 48, cb, reinterpret_cast<void*>(intptr_t(i)));
+                       theme::scale(300) / n, theme::kMinTouch, cb, reinterpret_cast<void*>(intptr_t(i)));
     (void)b;
   }
 }
@@ -323,7 +325,7 @@ void onBattery(lv_event_t* e) {
   settings::Ui u = settings::ui();
   u.noBattery = intptr_t(lv_event_get_user_data(e)) == 1;
   settings::setUi(u);
-  hal::power().setBatfetDisabled(u.noBattery);
+  hal::setBatteryDisconnected(u.noBattery);
   rebuild();
 }
 void onOriginal(lv_event_t* e) {
@@ -406,14 +408,25 @@ void rebuild() {
   segmented(br, 3, u.brightness < 120 ? 0 : u.brightness < 220 ? 1 : 2, onBright);
   static const char* const sl[3] = {"1 MIN", "5 MIN", "10 MIN"};
   segmented(sl, 3, u.offAfterS <= 60 ? 0 : u.offAfterS <= 300 ? 1 : 2, onSleep);
-  section("NO-BATTERY MODE (USB ONLY)");
-  segmented(onoff, 2, u.noBattery ? 1 : 0, onBattery);
+  if (hal::supportsBatteryDisconnect()) {
+    section("NO-BATTERY MODE (USB ONLY)");
+    segmented(onoff, 2, u.noBattery ? 1 : 0, onBattery);
+  }
   section("SHOW ORIGINAL-MODEL RECIPES (VIEW ONLY)");
   segmented(onoff, 2, u.showOriginal ? 1 : 0, onOriginal);
   section("DANGER");
   holdButton(s_list, "FORGET EVERYTHING", 3000, forgetAllFire, nullptr);
   section("ABOUT");
   text("xbloom-screen " XB_VERSION, theme::text());
+  snprintf(v, sizeof v, "Touch controller: %s", hal::touchModelName());
+  text(v, theme::dim());
+  if (!hal::supportsBatteryDisconnect()) {
+    const auto power = hal::powerStatus();
+    if (power.battMv) {
+      snprintf(v, sizeof v, "Battery sense: %u mV (USB affects reading)", unsigned(power.battMv));
+      text(v, theme::dim());
+    }
+  }
   text("Unofficial - not affiliated with xBloom. It never starts a brew: you approve on the machine.", theme::dim());
   text("MIT. LVGL (MIT), NimBLE-Arduino (Apache-2.0), ArduinoJson (MIT), SensorLib (MIT), "
        "xbloom-ble protocol (MIT), Doto + Montserrat fonts (SIL OFL 1.1), Arduino-ESP32 (LGPL-2.1). "
@@ -426,7 +439,7 @@ void build(lv_obj_t* scr) {
   s_list = lv_obj_create(scr);
   lv_obj_add_event_cb(s_list, [](lv_event_t*) { s_list = nullptr; }, LV_EVENT_DELETE, nullptr);
   lv_obj_remove_style_all(s_list);
-  lv_obj_set_size(s_list, 340, 420);
+  lv_obj_set_size(s_list, theme::scale(340), theme::scale(420));
   lv_obj_center(s_list);
   lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

@@ -9,18 +9,40 @@
 namespace hal {
 
 namespace {
+#if defined(XB_BOARD_TRGB21)
+constexpr int kBufRows = 24;
+#else
 constexpr int kBufRows = 116;
+#endif
 lv_disp_draw_buf_t s_drawBuf;
 lv_disp_drv_t s_dispDrv;
 lv_indev_drv_t s_touchDrv;
 lv_indev_t* s_touchIndev = nullptr;
-volatile uint32_t s_lastInput = 0;
+uint32_t s_lastInput = 0;
+constexpr size_t kDrawPixels = size_t(XB_LCD_W) * kBufRows;
+
+struct DrawBuffers {
+  lv_color_t* first;
+  lv_color_t* second;
+};
+
+DrawBuffers allocateDrawBuffers(uint32_t caps) {
+  constexpr size_t bytes = kDrawPixels * sizeof(lv_color_t);
+  auto* first = static_cast<lv_color_t*>(heap_caps_malloc(bytes, caps));
+  if (!first) return {};
+  auto* second = static_cast<lv_color_t*>(heap_caps_malloc(bytes, caps));
+  if (second) return {first, second};
+  heap_caps_free(first);
+  return {};
+}
 
 void flushCb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
-  display().pushPixels(a->x1, a->y1, a->x2, a->y2, reinterpret_cast<const uint16_t*>(px));
+  display().pushPixels(a->x1, a->y1, a->x2, a->y2, reinterpret_cast<const uint16_t*>(px),
+                       lv_disp_flush_is_last(drv));
   lv_disp_flush_ready(drv);
 }
 
+#if defined(XB_BOARD_AMOLED175)
 // CO5300 needs even-aligned windows. Expand (never shrink) so no pixel is dropped; 466 is even,
 // so x2|1 / y2|1 never leaves the panel.
 void rounderCb(lv_disp_drv_t*, lv_area_t* a) {
@@ -29,6 +51,7 @@ void rounderCb(lv_disp_drv_t*, lv_area_t* a) {
   a->x2 |= 1;
   a->y2 |= 1;
 }
+#endif
 
 void touchCb(lv_indev_drv_t*, lv_indev_data_t* data) {
   int16_t x, y;
@@ -36,7 +59,7 @@ void touchCb(lv_indev_drv_t*, lv_indev_data_t* data) {
     data->point.x = x;
     data->point.y = y;
     data->state = LV_INDEV_STATE_PRESSED;
-    s_lastInput = millis();
+    markInputActivity();
   } else {
     data->state = LV_INDEV_STATE_RELEASED;
   }
@@ -45,33 +68,40 @@ void touchCb(lv_indev_drv_t*, lv_indev_data_t* data) {
 
 bool lvglPortBegin() {
   lv_init();
-  const size_t px = size_t(XB_LCD_W) * kBufRows;
-  auto* b1 = static_cast<lv_color_t*>(heap_caps_malloc(px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM));
-  auto* b2 = static_cast<lv_color_t*>(heap_caps_malloc(px * sizeof(lv_color_t), MALLOC_CAP_SPIRAM));
-  if (!b1 || !b2) {  // release the partial allocation; no display is registered
-    heap_caps_free(b1);
-    heap_caps_free(b2);
-    return false;
-  }
-  lv_disp_draw_buf_init(&s_drawBuf, b1, b2, px);
+  DrawBuffers buffers = {};
+#if defined(XB_BOARD_TRGB21)
+  buffers = allocateDrawBuffers(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+  if (!buffers.first) Serial.println("[lcd] internal LVGL buffers unavailable; using PSRAM");
+#endif
+  if (!buffers.first) buffers = allocateDrawBuffers(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buffers.first) return false;
+
+  lv_disp_draw_buf_init(&s_drawBuf, buffers.first, buffers.second, kDrawPixels);
   lv_disp_drv_init(&s_dispDrv);
   s_dispDrv.hor_res = XB_LCD_W;
   s_dispDrv.ver_res = XB_LCD_H;
   s_dispDrv.flush_cb = flushCb;
+#if defined(XB_BOARD_AMOLED175)
   s_dispDrv.rounder_cb = rounderCb;
+#endif
   s_dispDrv.draw_buf = &s_drawBuf;
   s_dispDrv.full_refresh = 0;
-  lv_disp_drv_register(&s_dispDrv);
+  if (!lv_disp_drv_register(&s_dispDrv)) {
+    heap_caps_free(buffers.first);
+    heap_caps_free(buffers.second);
+    return false;
+  }
 
   lv_indev_drv_init(&s_touchDrv);
   s_touchDrv.type = LV_INDEV_TYPE_POINTER;
   s_touchDrv.read_cb = touchCb;
   s_touchIndev = lv_indev_drv_register(&s_touchDrv);
-  s_lastInput = millis();
+  markInputActivity();
   return true;
 }
 
 lv_indev_t* lvglTouchIndev() { return s_touchIndev; }
 uint32_t lastInputMs() { return s_lastInput; }
+void markInputActivity() { s_lastInput = millis(); }
 
 }  // namespace hal

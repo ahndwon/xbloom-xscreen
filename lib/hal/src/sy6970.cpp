@@ -1,6 +1,7 @@
-#include "sy6970.h"
-
 #include "pins.h"
+
+#if defined(XB_BOARD_AMOLED175)
+#include "sy6970.h"
 
 namespace hal {
 
@@ -57,14 +58,15 @@ PowerStatus Sy6970::status() {
   PowerStatus s;
   s.present = present_;
   if (!present_) return s;
-  uint8_t b = 0, e = 0, r9 = 0;
+  uint8_t b = 0, e = 0;
   if (rd(REG0B, b)) {
+    s.vbusKnown = true;
     s.vbus = (b & 0x04) != 0;
-    s.chargeState = (b >> 3) & 0x03;
+    s.chargeState = ChargeState((b >> 3) & 0x03);
   }
   if (rd(REG0E, e) && (e & 0x7F)) s.battMv = uint16_t(2304 + 20 * (e & 0x7F));
-  if (rd(REG09, r9)) s.batfetDisabled = (r9 & 0x20) != 0;
   return s;
 }
 
 }  // namespace hal
+#endif

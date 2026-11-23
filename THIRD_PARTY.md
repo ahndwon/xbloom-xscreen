@@ -1,6 +1,6 @@
 # Third-party components
 
-Inventory of everything linked into or embedded in the firmware image (`env:tdisplay_amoled_175`),
+Inventory of components linked into or embedded in the T-RGB and AMOLED firmware images,
 checked against each package's own licence file in this build (2026-11-23). Licence texts are in
 `docs/licenses/`. **No GPL code is linked** (the LilyGO `Arduino_GFX` CO5300 driver and
 `Arduino_DriveBus` are GPL-3.0 and are *not* used; the display and charger drivers are our own).
@@ -13,8 +13,9 @@ This is an engineering inventory, not legal advice.
 | LVGL | 8.3.11 | MIT (`LICENCE.txt`) | registry | `docs/licenses/LVGL-MIT.txt` |
 | NimBLE-Arduino | 1.4.3 | Apache-2.0 (`LICENSE`; the package ships no NOTICE file) | registry | `docs/licenses/NimBLE-Arduino-Apache-2.0.txt` |
 | ArduinoJson | 7.2.1 | MIT (`LICENSE.txt`) | registry | `docs/licenses/ArduinoJson-MIT.txt` |
-| SensorLib snapshot 20240907 (reports 0.2.0) | vendored, unmodified | MIT (© 2022 lewis he) | `lib/SensorLib` (CST92xx touch, PCF8563) | `lib/SensorLib/LICENSE` |
+| SensorLib snapshot 20240907 (reports 0.2.0) | vendored, unmodified | MIT (© 2022 lewis he) | `lib/SensorLib` (CST8xx, FT6X36 and GT911 touch on T-RGB, CST92xx touch and PCF8563 on AMOLED) | `lib/SensorLib/LICENSE` |
 | `boards/esp32s3_flash_16MB.json`, pin numbers, panel register values | — | MIT (© 2025 Xinyuan-LilyGO) / facts | copied / observed | `docs/licenses/LilyGO-MIT.txt` |
+| LilyGO T-RGB | `359c03f` (2025-06-26) | MIT (© 2024 Xinyuan-LilyGO, author Lewis He) | `src/RGBPanelInit.h` register tables for 2.1", 2.1" V2 and 2.8" reformatted in `lib/hal/src/st7701_init.h`. Board pin and power facts from `src/utilities.h` and `schematic/T-RGB.pdf`. RGB timing, bit order, bring-up sequence and backlight behaviour from `src/LilyGo_RGBPanel.cpp`. | `docs/licenses/LilyGO-T-RGB-MIT.txt` |
 | xbloom-ble (protocol knowledge, translated builders, test vectors, RSA public key, sample recipes) | ref `cfa29da` | MIT (© 2026 Janczykkkko) | translated to C++ | `docs/licenses/xbloom-ble-MIT.txt` |
 | XBRW++ design-system values (colour hex tokens, type scale ideas) | ref `3519751` | MIT for Jesper Hessius's contributions only | values re-implemented in `src/ui/theme.*`; **no `library/` source translated** | `docs/licenses/XBRW-design-system-MIT.txt` |
 | Doto font subsets (20/32/72 px) | upstream via XBRW assets | SIL OFL 1.1 (© 2024 The Doto Project Authors) | converted with lv_font_conv 1.5.2, `src/ui/fonts/` | `docs/licenses/Doto-OFL.txt` |

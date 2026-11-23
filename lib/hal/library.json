@@ -1,7 +1,7 @@
 {
   "name": "hal",
   "version": "0.1.0",
-  "description": "Board HAL: own CO5300 QSPI driver, CST9217 touch (SensorLib), own SY6970 register code, LVGL port",
+  "description": "Display, touch, power and LVGL for LilyGO T-RGB and T-Display-S3 AMOLED",
   "license": "MIT",
   "frameworks": "arduino",
   "platforms": "espressif32",

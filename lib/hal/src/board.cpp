@@ -1,4 +1,9 @@
+#include "pins.h"
+
+#if defined(XB_BOARD_AMOLED175)
 #include "board.h"
+#include "co5300.h"
+#include "sy6970.h"
 
 #include <Arduino.h>
 #include <SensorPCF8563.hpp>
@@ -6,12 +11,11 @@
 #include <Wire.h>
 #include <esp_heap_caps.h>
 
-#include "pins.h"
-
 namespace hal {
 
 namespace {
 Co5300 s_display;
+Display s_facade;
 Sy6970 s_power;
 TouchDrvCST92xx s_touch;
 bool s_touchOk = false;
@@ -26,8 +30,20 @@ int16_t mapAxis(int16_t raw) {
 }
 }  // namespace
 
-Co5300& display() { return s_display; }
-Sy6970& power() { return s_power; }
+Display& display() { return s_facade; }
+bool Display::begin() { return s_display.begin(); }
+void Display::setBrightness(uint8_t level) { s_display.setBrightness(level); }
+void Display::sleep(bool on) { s_display.sleep(on); }
+bool Display::pushPixels(int x1, int y1, int x2, int y2, const uint16_t* pixels, bool) {
+  return s_display.pushPixels(x1, y1, x2, y2, pixels);
+}
+
+PowerStatus powerStatus() { return s_power.status(); }
+bool supportsBatteryDisconnect() { return true; }
+bool setBatteryDisconnected(bool disconnected) { return s_power.setBatfetDisabled(disconnected); }
+const char* powerFailureReason(bool noBattery) {
+  return noBattery ? "power IC readback failed (no-battery mode)" : "power IC readback failed";
+}
 
 BoardStatus boardBegin(bool noBattery) {
   BoardStatus st;
@@ -35,7 +51,7 @@ BoardStatus boardBegin(bool noBattery) {
   pinMode(XB_PIN_BOOT, INPUT_PULLUP);
   Wire.begin(XB_PIN_I2C_SDA, XB_PIN_I2C_SCL, 400000);
   st.power = s_power.begin(Wire, noBattery);  // before the radios start
-  st.display = s_display.begin();
+  st.display = display().begin();
   s_touch.jumpCheck();
   s_touch.setPins(-1, XB_PIN_TP_INT);
   s_touchOk = s_touch.begin(Wire, XB_I2C_TOUCH, XB_PIN_I2C_SDA, XB_PIN_I2C_SCL);
@@ -43,6 +59,8 @@ BoardStatus boardBegin(bool noBattery) {
   s_rtcOk = s_rtc.init(Wire, XB_PIN_I2C_SDA, XB_PIN_I2C_SCL);
   return st;
 }
+
+const char* touchModelName() { return s_touchOk ? "CST9217" : "None"; }
 
 bool touchRead(int16_t& x, int16_t& y) {
   if (!s_touchOk) return false;
@@ -70,3 +88,4 @@ bool rtcWrite(const struct tm& t) {
 }
 
 }  // namespace hal
+#endif

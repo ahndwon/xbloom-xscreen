@@ -2,6 +2,7 @@
 // the XBRW++ design system (constants/colors.ts, MIT for its design-system parts); no literals in screens.
 #pragma once
 #include <lvgl.h>
+#include "pins.h"
 
 LV_FONT_DECLARE(xb_font_doto_20)
 LV_FONT_DECLARE(xb_font_doto_32)
@@ -35,11 +36,15 @@ inline const lv_font_t* dotoHero() { return &xb_font_doto_72; }    // hero numer
 inline const lv_font_t* sans20() { return &lv_font_montserrat_20; }
 inline const lv_font_t* sans28() { return &lv_font_montserrat_28; }
 
-// Geometry (466 x 466 round): centre (233,233); safe inscribed square 68..397; rim band R 205..229.
-constexpr int kSize = 466;
-constexpr int kSafe = 329;
-constexpr int kRimOuter = 229;
-constexpr int kRimWidth = 16;
+// Reference artwork and layout were sized for the 466 px panel.
+constexpr int kDesignDiameter = 466;
+constexpr int kSize = XB_LCD_W;
+constexpr int scale(int px) { return (px * kSize + kDesignDiameter / 2) / kDesignDiameter; }
+constexpr int kCenter = kSize / 2;
+constexpr int kSafe = kSize * 7071 / 10000;  // floor of diameter / sqrt(2)
+constexpr int kRimOuter = kCenter - scale(4);
+constexpr int kRimWidth = scale(16);
+constexpr int kDotRingRadius = kCenter - scale(14);
 constexpr int kMinTouch = 64;
 
 // Motion

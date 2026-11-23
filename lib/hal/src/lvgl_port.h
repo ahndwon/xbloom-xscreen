@@ -1,5 +1,4 @@
-// lvgl_port.h — LVGL 8.3 display + input driver glue. Two partial draw buffers in PSRAM
-// (2 x 466 x 116 RGB565), expanding even-alignment rounder, touch + BOOT button indev.
+// LVGL 8.3 display and touch glue, with partial draw buffers sized for the board.
 #pragma once
 #include <lvgl.h>
 
@@ -9,5 +8,6 @@ bool lvglPortBegin();             // after boardBegin(); returns false if buffer
 lv_indev_t* lvglTouchIndev();
 // Last time (millis) a touch or the BOOT button was seen — drives dim / screen-off.
 uint32_t lastInputMs();
+void markInputActivity();
 
 }  // namespace hal

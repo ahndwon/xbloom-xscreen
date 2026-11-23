@@ -42,7 +42,7 @@ static void heapReport(const char* tag) {
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
     lv_obj_t* l = lv_label_create(scr);
     lv_obj_set_style_text_color(l, lv_color_white(), 0);
-    lv_obj_set_width(l, 320);
+    lv_obj_set_width(l, theme::scale(320));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text_fmt(l, "BOOT FAILED\n%s\n\nBLE and Wi-Fi are off.\nSee serial log.", why);
@@ -70,15 +70,12 @@ void setup() {
 #endif
   const settings::Ui u = settings::ui();
 
-  // 1. power before any radio, 2. LCD_EN + panel, 3. touch
   const hal::BoardStatus bs = hal::boardBegin(u.noBattery);
   Serial.printf("[boot] psram=%d power=%d display=%d touch=%d\n", bs.psram, bs.power, bs.display, bs.touch);
   if (!bs.psram) haltDiagnostic("PSRAM not found", false);   // LVGL buffers and caches live there
-  if (!bs.display) haltDiagnostic("display init failed", false);
+  if (!bs.display) haltDiagnostic(bs.power ? "display init failed" : hal::powerFailureReason(u.noBattery), false);
   if (!hal::lvglPortBegin()) haltDiagnostic("LVGL buffers failed", false);
-  // The PMIC must be configured (and read back) before any radio starts; batteryless boards need
-  // BATFET_DIS confirmed. Reduced mode: the reason on screen, no radio tasks.
-  if (!bs.power) haltDiagnostic(u.noBattery ? "power IC readback failed (no-battery mode)" : "power IC readback failed", true);
+  if (!bs.power) haltDiagnostic(hal::powerFailureReason(u.noBattery), true);
   theme::apply();
   lv_obj_t* scr = ui::screenBase();
   ui::ops(ui::Scr::Boot).build(scr);

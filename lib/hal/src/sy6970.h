@@ -5,16 +5,9 @@
 #pragma once
 #include <Wire.h>
 #include <stdint.h>
+#include "board.h"
 
 namespace hal {
-
-struct PowerStatus {
-  bool present = false;     // chip answered on I2C
-  bool vbus = false;        // power good
-  uint8_t chargeState = 0;  // 0 none, 1 pre, 2 fast, 3 done
-  uint16_t battMv = 0;      // 0 when no reading
-  bool batfetDisabled = false;
-};
 
 class Sy6970 {
  public:

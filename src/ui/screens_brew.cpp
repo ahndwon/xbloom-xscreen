@@ -90,7 +90,7 @@ void build(lv_obj_t* scr) {
   s_icon = dotIcon(scr, Icon::Brew, 6, theme::muted());
   lv_obj_align(s_icon, LV_ALIGN_CENTER, 0, -80);
   s_step = label(scr, "CONNECTING", theme::dotoValue(), theme::text());
-  lv_obj_set_width(s_step, 320);
+  lv_obj_set_width(s_step, theme::scale(320));
   lv_label_set_long_mode(s_step, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(s_step, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_step, LV_ALIGN_CENTER, 0, 0);
@@ -104,7 +104,7 @@ void build(lv_obj_t* scr) {
   s_meta = micro(scr, meta, theme::dim());
   lv_obj_align(s_meta, LV_ALIGN_CENTER, 0, 70);
   s_cancelMsg = micro(scr, "", theme::warn());
-  lv_obj_set_width(s_cancelMsg, 300);
+  lv_obj_set_width(s_cancelMsg, theme::scale(300));
   lv_label_set_long_mode(s_cancelMsg, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(s_cancelMsg, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_cancelMsg, LV_ALIGN_CENTER, 0, 100);
@@ -211,7 +211,7 @@ void build(lv_obj_t* scr) {
   lv_label_set_long_mode(s_title, LV_LABEL_LONG_DOT);
   lv_obj_set_style_text_align(s_title, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -150);
-  lv_obj_t* hero = box(scr, 300, 130);
+  lv_obj_t* hero = box(scr, theme::scale(300), 130);
   lv_obj_align(hero, LV_ALIGN_CENTER, 0, -50);
   lv_obj_add_flag(hero, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(hero, toggle, LV_EVENT_CLICKED, nullptr);
@@ -221,14 +221,14 @@ void build(lv_obj_t* scr) {
   lv_obj_align(s_num, LV_ALIGN_CENTER, -10, 10);
   s_unit = label(hero, "g", theme::dotoValue(), theme::dim());
   lv_obj_align_to(s_unit, s_num, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -8);
-  lv_obj_t* row = box(scr, 300, LV_SIZE_CONTENT);
+  lv_obj_t* row = box(scr, theme::scale(300), LV_SIZE_CONTENT);
   lv_obj_align(row, LV_ALIGN_CENTER, 0, 45);
   lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
   s_time = figure(row, "TIME", "", theme::text(), theme::dotoValue(), 130).value;
   s_pours = figure(row, "POURS", "", theme::text(), theme::dotoValue(), 130).value;
   s_status = micro(scr, "", theme::text());
-  lv_obj_set_width(s_status, 330);
+  lv_obj_set_width(s_status, theme::kSafe);
   lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 100);
   s_est = micro(scr, "", theme::muted());
@@ -237,7 +237,7 @@ void build(lv_obj_t* scr) {
   lv_obj_align(s_warn, LV_ALIGN_CENTER, 0, -112);
   lv_obj_add_flag(s_warn, LV_OBJ_FLAG_HIDDEN);
   s_cancelMsg = micro(scr, "", theme::warn());
-  lv_obj_set_width(s_cancelMsg, 300);
+  lv_obj_set_width(s_cancelMsg, theme::scale(300));
   lv_label_set_long_mode(s_cancelMsg, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(s_cancelMsg, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(s_cancelMsg, LV_ALIGN_CENTER, 0, 125);
@@ -371,7 +371,7 @@ void build(lv_obj_t* scr) {
   lv_obj_align(i, LV_ALIGN_CENTER, 0, -120);
   lv_obj_t* h = label(scr, head, theme::dotoValue(), ph == xb::BrewPhase::Done ? theme::text() : c);
   lv_obj_align(h, LV_ALIGN_CENTER, 0, -55);
-  lv_obj_t* row = box(scr, 330, LV_SIZE_CONTENT);
+  lv_obj_t* row = box(scr, theme::kSafe, LV_SIZE_CONTENT);
   lv_obj_align(row, LV_ALIGN_CENTER, 0, 20);
   lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);

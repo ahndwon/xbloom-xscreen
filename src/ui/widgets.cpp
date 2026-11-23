@@ -19,7 +19,7 @@ lv_obj_t* screenBase() {
 lv_obj_t* box(lv_obj_t* p, int w, int h) {
   lv_obj_t* b = lv_obj_create(p);
   lv_obj_remove_style_all(b);
-  lv_obj_set_size(b, w, h);
+  lv_obj_set_size(b, w, LV_MAX(h, theme::kMinTouch));
   lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
   return b;
 }
@@ -228,14 +228,15 @@ void ringDraw(lv_event_t* e) {
   lv_draw_ctx_t* ctx = lv_event_get_draw_ctx(e);
   lv_area_t a;
   lv_obj_get_coords(o, &a);
-  const int cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
+  const int cx = a.x1 + theme::kCenter, cy = a.y1 + theme::kCenter;
   const int lit = int(floorf(d->frac * d->dots + 1e-4f));  // floor rounding (DotBloom litCount)
   lv_draw_rect_dsc_t r;
   lv_draw_rect_dsc_init(&r);
   r.radius = LV_RADIUS_CIRCLE;
   for (int i = 0; i < d->dots; ++i) {
     const float ang = (-90.0f + 360.0f * i / d->dots) * 3.14159265f / 180.0f;
-    const int x = cx + int(lroundf(219 * cosf(ang))), y = cy + int(lroundf(219 * sinf(ang)));
+    const int x = cx + int(lroundf(theme::kDotRingRadius * cosf(ang)));
+    const int y = cy + int(lroundf(theme::kDotRingRadius * sinf(ang)));
     r.bg_color = i < lit ? d->on : theme::control();
     r.bg_opa = i < lit ? d->opa : LV_OPA_COVER;
     lv_area_t c = {lv_coord_t(x - 5), lv_coord_t(y - 5), lv_coord_t(x + 5), lv_coord_t(y + 5)};
@@ -298,7 +299,7 @@ void rimDraw(lv_event_t* e) {
   lv_draw_ctx_t* ctx = lv_event_get_draw_ctx(e);
   lv_area_t a;
   lv_obj_get_coords(o, &a);
-  const int cx = (a.x1 + a.x2) / 2, cy = (a.y1 + a.y2) / 2;
+  const int cx = a.x1 + theme::kCenter, cy = a.y1 + theme::kCenter;
   const float start = 135.0f, sweep = 270.0f, gap = d->n > 1 ? 3.0f : 0.0f;
   float total = 0;
   for (int i = 0; i < d->n; ++i) total += d->segs[i].weight;

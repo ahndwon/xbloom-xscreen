@@ -36,7 +36,7 @@ void card(const xb::Recipe& r) {
   const lv_color_t ac = recipeAccent(r);
   lv_obj_t* c = lv_obj_create(s_cont);
   lv_obj_remove_style_all(c);
-  lv_obj_set_size(c, 330, 150);
+  lv_obj_set_size(c, theme::kSafe, 150);
   lv_obj_set_style_radius(c, 28, 0);
   lv_obj_set_style_bg_color(c, ok ? ac : theme::raised(), 0);
   lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
@@ -92,10 +92,11 @@ void onScroll(lv_event_t*) {
     lv_area_t a;
     lv_obj_get_coords(ch, &a);
     const int d = abs((a.y1 + lv_area_get_height(&a) / 2) - cy);
-    const float r = 233.0f;
+    const float r = theme::kCenter;
     const float dx = d >= r ? r : r - sqrtf(r * r - float(d) * float(d));
     lv_obj_set_style_translate_x(ch, int(dx * 0.6f), 0);
-    lv_obj_set_style_opa(ch, d > 200 ? LV_OPA_40 : lv_opa_t(255 - d * 160 / 200), 0);
+    constexpr int fadeDistance = theme::scale(200);
+    lv_obj_set_style_opa(ch, d > fadeDistance ? LV_OPA_40 : lv_opa_t(255 - d * 160 / fadeDistance), 0);
     if (d < bestD) { bestD = d; best = i; bestCard = cardIdx; }
   }
   if (best >= 0 && s_cards) {
@@ -156,7 +157,7 @@ void build(lv_obj_t* scr) {
   s_rim = rimArc(scr);
   s_cont = lv_obj_create(scr);
   lv_obj_remove_style_all(s_cont);
-  lv_obj_set_size(s_cont, 400, 466);
+  lv_obj_set_size(s_cont, theme::scale(400), theme::kSize);
   lv_obj_center(s_cont);
   lv_obj_set_flex_flow(s_cont, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(s_cont, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -232,7 +233,7 @@ void build(lv_obj_t* scr) {
   s_rim = rimArc(scr);
   drawRim();
   s_tv = lv_tileview_create(scr);
-  lv_obj_set_size(s_tv, 400, 400);
+  lv_obj_set_size(s_tv, theme::scale(400), theme::scale(400));
   lv_obj_center(s_tv);
   lv_obj_set_style_bg_opa(s_tv, LV_OPA_TRANSP, 0);
   lv_obj_set_scrollbar_mode(s_tv, LV_SCROLLBAR_MODE_OFF);
@@ -251,7 +252,7 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_max_height(name, 70, 0);
   lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 40);
   char v[32];
-  lv_obj_t* row1 = box(t0, 330, LV_SIZE_CONTENT);
+  lv_obj_t* row1 = box(t0, theme::kSafe, LV_SIZE_CONTENT);
   lv_obj_align(row1, LV_ALIGN_CENTER, 0, -45);
   lv_obj_set_flex_flow(row1, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(row1, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -261,7 +262,7 @@ void build(lv_obj_t* scr) {
   figure(row1, "GRIND", v, theme::text(), theme::dotoValue(), 100);
   snprintf(v, sizeof v, r.grinderOn ? "%u" : "\xE2\x80\x93", r.rpm);
   figure(row1, "RPM", v, theme::text(), theme::dotoValue(), 100);
-  lv_obj_t* row2 = box(t0, 330, LV_SIZE_CONTENT);
+  lv_obj_t* row2 = box(t0, theme::kSafe, LV_SIZE_CONTENT);
   lv_obj_align(row2, LV_ALIGN_CENTER, 0, 30);
   lv_obj_set_flex_flow(row2, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(row2, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -277,7 +278,7 @@ void build(lv_obj_t* scr) {
   snprintf(v, sizeof v, "~%s", tm);
   figure(row2, "TIME", v, theme::dim(), theme::dotoValue(), 100);
   // chips (every remap / omission is visible before sending)
-  lv_obj_t* chips = box(t0, 330, LV_SIZE_CONTENT);
+  lv_obj_t* chips = box(t0, theme::kSafe, LV_SIZE_CONTENT);
   lv_obj_align(chips, LV_ALIGN_CENTER, 0, 92);
   lv_obj_set_flex_flow(chips, LV_FLEX_FLOW_ROW_WRAP);
   lv_obj_set_flex_align(chips, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -300,7 +301,7 @@ void build(lv_obj_t* scr) {
   // --- tile 1: pour table
   s_rows = lv_obj_create(t1);
   lv_obj_remove_style_all(s_rows);
-  lv_obj_set_size(s_rows, 330, 330);
+  lv_obj_set_size(s_rows, theme::kSafe, theme::kSafe);
   lv_obj_center(s_rows);
   lv_obj_set_flex_flow(s_rows, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(s_rows, 6, 0);
@@ -308,7 +309,7 @@ void build(lv_obj_t* scr) {
   micro(s_rows, "POURS", theme::dim());
   for (int i = 0; i < r.pourCount; ++i) {
     const xb::Pour& p = r.pours[i];
-    lv_obj_t* row = box(s_rows, 320, 44);
+    lv_obj_t* row = box(s_rows, theme::scale(320), theme::kMinTouch);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(row, rowTap, LV_EVENT_CLICKED, reinterpret_cast<void*>(intptr_t(i)));
     snprintf(v, sizeof v, "%02d", i + 1);

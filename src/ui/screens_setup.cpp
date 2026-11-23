@@ -36,7 +36,7 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_border_color(s_qr, theme::text(), 0);
   lv_obj_set_style_border_width(s_qr, 8, 0);  // 4-module quiet zone at this size
   lv_obj_center(s_qr);
-  lv_obj_t* grid = box(scr, 330, LV_SIZE_CONTENT);
+  lv_obj_t* grid = box(scr, theme::kSafe, LV_SIZE_CONTENT);
   lv_obj_align(grid, LV_ALIGN_CENTER, 0, 40);
   lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -46,10 +46,11 @@ void build(lv_obj_t* scr) {
   s_pass = label(grid, "...", theme::sans20(), theme::text());
   s_url = micro(grid, "THEN OPEN HTTP://192.168.4.1", theme::dim());
   s_msg = label(scr, "", theme::sans20(), theme::danger());
-  lv_obj_set_width(s_msg, 300);
+  lv_obj_set_width(s_msg, theme::scale(300));
   lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(s_msg, LV_ALIGN_CENTER, 0, 118);
-  lv_obj_t* kb = pill(scr, "USE KEYBOARD INSTEAD", theme::text(), theme::onAccent(), 260, 60, toKeyboard, nullptr);
+  lv_obj_align(s_msg, LV_ALIGN_CENTER, 0, 108);
+  lv_obj_t* kb = pill(scr, "USE KEYBOARD INSTEAD", theme::text(), theme::onAccent(), theme::scale(260),
+                      theme::kMinTouch, toKeyboard, nullptr);
   lv_obj_align(kb, LV_ALIGN_CENTER, 0, 150);
   lv_obj_t* sk = label(scr, "skip", theme::sans20(), theme::dim());
   lv_obj_add_flag(sk, LV_OBJ_FLAG_CLICKABLE);
@@ -215,7 +216,7 @@ void build(lv_obj_t* scr) {
   lv_obj_align(s_title, LV_ALIGN_CENTER, 0, -185);
   s_ta = lv_textarea_create(scr);
   lv_textarea_set_one_line(s_ta, true);
-  lv_obj_set_size(s_ta, 300, 52);
+  lv_obj_set_size(s_ta, theme::scale(300), 52);
   lv_obj_align(s_ta, LV_ALIGN_CENTER, 0, -140);
   lv_obj_set_style_bg_color(s_ta, theme::raised(), 0);
   lv_obj_set_style_text_color(s_ta, theme::text(), 0);
@@ -223,13 +224,13 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_border_color(s_ta, theme::control(), 0);
   lv_textarea_set_max_length(s_ta, 95);
   s_keys = lv_btnmatrix_create(scr);
-  lv_obj_set_size(s_keys, 360, 196);
+  lv_obj_set_size(s_keys, theme::scale(360), 196);
   lv_obj_align(s_keys, LV_ALIGN_CENTER, 0, -6);
   styleMatrix(s_keys);
   lv_obj_add_event_cb(s_keys, keyCb, LV_EVENT_VALUE_CHANGED, nullptr);
   setMap();
   s_ctl = lv_btnmatrix_create(scr);
-  lv_obj_set_size(s_ctl, 340, 64);
+  lv_obj_set_size(s_ctl, theme::scale(340), theme::kMinTouch);
   lv_obj_align(s_ctl, LV_ALIGN_CENTER, 0, 128);
   styleMatrix(s_ctl);
   lv_obj_set_style_text_font(s_ctl, theme::dotoLabel(), LV_PART_ITEMS);
