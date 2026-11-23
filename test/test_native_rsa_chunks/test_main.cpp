@@ -3,6 +3,7 @@
 // (test/test_embedded_rsa) because it needs mbedTLS.
 #include <unity.h>
 
+#include <cstring>
 #include <string>
 
 #include "xc_crypto.h"
