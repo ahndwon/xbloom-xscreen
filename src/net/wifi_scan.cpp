@@ -43,10 +43,66 @@ bool begin() {
   const int16_t r = WiFi.scanNetworks(true, false, false, kMsPerChan);
   return r == WIFI_SCAN_RUNNING;
 }
+
+bool stationOnAp() { return (WiFi.getMode() & WIFI_MODE_AP) && WiFi.softAPgetStationNum() > 0; }
+
+// Collects the driver's results (n >= 0) into the cache and frees them.
+void collect(int16_t n) {
+  static List fresh;  // ~800 B: keep it off the Net task stack
+  fresh.clear();
+  char own[33] = "";
+  if (WiFi.getMode() & WIFI_MODE_AP) strlcpy(own, WiFi.softAPSSID().c_str(), sizeof own);
+  for (int16_t i = 0; i < n; ++i) {
+    const auto* ap = static_cast<const wifi_ap_record_t*>(WiFi.getScanInfoByIndex(i));
+    if (!ap) continue;
+    fresh.add(ap->ssid, sizeof ap->ssid, ap->rssi, ap->authmode != WIFI_AUTH_OPEN, own, ap->primary);
+  }
+  WiFi.scanDelete();
+  Serial.printf("[scan] %d BSS -> %u networks\n", int(n), unsigned(fresh.n));
+  portENTER_CRITICAL(&s_mux);
+  s_list = fresh;
+  s_takenAt = millis();
+  s_state = State::Done;
+  ++s_version;
+  portEXIT_CRITICAL(&s_mux);
+}
 }  // namespace
 
-State request(bool force) {
+State scanBeforeAp() {
+  if (s_state == State::Scanning) { WiFi.scanDelete(); finishRadio(); }
+  if (!(WiFi.getMode() & WIFI_MODE_STA)) WiFi.mode(WIFI_STA);
+  const int16_t n = WiFi.scanNetworks(false, false, false, kMsPerChan);
+  Serial.printf("[scan] before AP -> %d\n", int(n));
+  if (n < 0) {
+    WiFi.scanDelete();
+    setState(State::Failed);
+  } else {
+    collect(n);
+  }
+  return s_state;
+}
+
+uint8_t channelOf(const char* ssid) {
+  portENTER_CRITICAL(&s_mux);
+  const uint8_t c = s_list.channelOf(ssid);
+  portEXIT_CRITICAL(&s_mux);
+  return c;
+}
+
+uint8_t strongestChannel() {
+  portENTER_CRITICAL(&s_mux);
+  const uint8_t c = s_list.n ? s_list.v[0].channel : 0;
+  portEXIT_CRITICAL(&s_mux);
+  return c;
+}
+
+State request(bool force, bool* refused) {
+  if (refused) *refused = false;
   if (s_state == State::Scanning) return s_state;
+  if (stationOnAp()) {  // scanning would hop channels and drop the phone
+    if (refused) *refused = true;
+    return s_state;
+  }
   if (!force && s_state == State::Done && millis() - s_takenAt < kCacheMs) return s_state;
   if (WiFi.getMode() == WIFI_OFF) {
     // On-device picker (no portal): Wi-Fi is normally off; borrow the radio briefly.
@@ -85,24 +141,8 @@ void poll() {
     setState(State::Failed);
     return;
   }
-  List fresh;
-  fresh.clear();
-  char own[33] = "";
-  if (WiFi.getMode() & WIFI_MODE_AP) strlcpy(own, WiFi.softAPSSID().c_str(), sizeof own);
-  for (int16_t i = 0; i < n; ++i) {
-    const auto* ap = static_cast<const wifi_ap_record_t*>(WiFi.getScanInfoByIndex(i));
-    if (!ap) continue;
-    fresh.add(ap->ssid, sizeof ap->ssid, ap->rssi, ap->authmode != WIFI_AUTH_OPEN, own);
-  }
-  WiFi.scanDelete();
+  collect(n);
   finishRadio();
-  Serial.printf("[scan] %d BSS -> %u networks\n", int(n), unsigned(fresh.n));
-  portENTER_CRITICAL(&s_mux);
-  s_list = fresh;
-  s_takenAt = millis();
-  s_state = State::Done;
-  ++s_version;
-  portEXIT_CRITICAL(&s_mux);
 }
 
 void reset() {

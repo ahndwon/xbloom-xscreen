@@ -66,27 +66,42 @@ wpass.hidden=!!(p&&!other&&!p.secured);if(wpass.hidden)wpass.value='';if(other)s
 function render(){var box=document.getElementById('nets');box.textContent='';
 lastNets.forEach(function(n){box.appendChild(row(n.ssid,n.bars,n.secured,function(){choose(n)},pick&&pick!=='other'&&pick.ssid===n.ssid))});
 box.appendChild(row('Other network\u2026',null,false,function(){choose('other')},pick==='other'))}
-function scan(f){clearTimeout(scanT);scanMsg.className='note';scanMsg.textContent='Scanning\u2026';
+// The device scans once before the setup network starts; this only reads that list (a scan while
+// the phone is connected would disconnect it). Rescan is refused by the device while connected.
+function scan(f,tries){clearTimeout(scanT);tries=tries||0;scanMsg.className='note';scanMsg.textContent='Loading\u2026';
 fetch('/api/scan'+(f?'?rescan=1':'')).then(r=>r.json()).then(j=>{
 if(j.nets.length||!j.scanning){lastNets=j.nets;if(pick&&pick!=='other'&&!lastNets.some(n=>n.ssid===pick.ssid))pick=null;render()}
-if(j.scanning){scanT=setTimeout(function(){scan(0)},1000);return}
-if(!j.ok)show('scanMsg',0,j.msg);else scanMsg.textContent=j.nets.length?j.nets.length+' networks':'No networks found';
-if(!j.nets.length&&!pick)choose('other')}).catch(()=>{show('scanMsg',0,'Scan unavailable');scanT=setTimeout(function(){scan(0)},3000)})}
+if(j.scanning&&tries<8){scanT=setTimeout(function(){scan(0,tries+1)},1500);return}
+if(j.msg)show('scanMsg',j.ok,j.msg);else scanMsg.textContent=j.nets.length?j.nets.length+' networks':'No networks found';
+if(!j.nets.length&&!pick)choose('other')}).catch(()=>{if(tries<3)scanT=setTimeout(function(){scan(0,tries+1)},3000);
+else{show('scanMsg',0,'List unavailable - use Other network');if(!pick)choose('other')}})}
 function saveWifi(){var s=(!pick||pick==='other')?ssid.value:pick.ssid;
 if(!s){show('wifiMsg',0,'Pick a network');return}
 sendBlob('/api/wifi',s+'\n'+(wpass.hidden?'':wpass.value),'wifiMsg')}
 function unlock(){fetch('/api/session',{method:'POST',headers:{'X-PIN':pinIn.value}}).then(r=>r.json())
 .then(j=>{pinIn.value='';if(j.ok){sess=j.session;st()}show('pinMsg',j.ok,j.msg)}).catch(()=>show('pinMsg',0,'failed'))}
 function show(id,ok,t){var e=document.getElementById(id);e.className=ok?'ok':'err';e.textContent=t}
-function sendBlob(u,txt,id){var f=new FormData();f.append('b',new Blob([txt]),'b');
-fetch(u,{method:'POST',body:f}).then(r=>r.json()).then(j=>show(id,j.ok,j.msg)).catch(()=>show(id,0,'failed'))}
+function sendBlob(u,txt,id){var f=new FormData();f.append('b',new Blob([txt]),'b');show(id,1,'Sending\u2026');
+fetch(u,{method:'POST',body:f}).then(r=>r.json()).then(j=>show(id,j.ok,j.msg))
+.catch(()=>show(id,0,'No reply - your phone may have reconnected. Watch STATUS below before retrying.'))}
 function post(u,o,id,raw){fetch(u,{method:'POST',headers:{'Content-Type':'application/json','X-Session':sess},
 body:raw!==undefined&&raw!==null?raw:JSON.stringify(o)}).then(r=>r.json()).then(j=>show(id,j.ok,j.msg)).catch(()=>show(id,0,'failed'))}
-function st(){fetch('/api/state',{headers:sess?{'X-Session':sess}:{}}).then(r=>r.json()).then(j=>{
+// Status poll: tolerant of the phone briefly leaving the network (Wi-Fi connect, login).
+var stBusy=0,stFails=0,seenAp=0,doneOnce=0;
+function st(){if(stBusy)return;stBusy=1;var ac=new AbortController(),to=setTimeout(function(){ac.abort()},6000);
+fetch('/api/state',{headers:sess?{'X-Session':sess}:{},signal:ac.signal}).then(r=>r.json()).then(j=>{
+stBusy=0;clearTimeout(to);stFails=0;if(j.ap)seenAp=1;
 apNote.hidden=wifiBox.hidden=loginBox.hidden=!j.ap;staNote.hidden=j.ap;if(j.ap&&!scanned){scanned=1;render();scan(0)}
 pinBox.hidden=j.ap||!j.locked;recipeBox.hidden=j.locked;
+var m=j.msg||'';
+if(j.ap&&m.indexOf('Login')===0)show('loginMsg',0,m);
+else if(j.ap&&j.loggedIn){doneOnce=1;show('loginMsg',1,'Logged in as '+j.email+(m?' \u00b7 '+m:''))}
+if(j.ap&&m.indexOf('Wi-Fi')===0)show('wifiMsg',m.indexOf('failed')<0,m);
 document.getElementById('st').textContent=j.locked?'Enter the PIN shown on the device.':
-'Wi-Fi: '+j.wifi+' · account: '+(j.loggedIn?j.email:'not logged in')+' · recipes: '+j.recipes+(j.msg?' · '+j.msg:'')
-}).catch(()=>{recipeBox.hidden=true;document.getElementById('st').textContent='Setup unavailable. Check the device.'})}
+'Wi-Fi: '+j.wifi+' \u00b7 account: '+(j.loggedIn?j.email:'not logged in')+' \u00b7 recipes: '+j.recipes+(m?' \u00b7 '+m:'')
+}).catch(()=>{stBusy=0;clearTimeout(to);stFails++;var e=document.getElementById('st');
+if(doneOnce)e.textContent='Setup finished - the setup network has closed. You can rejoin your home Wi-Fi.';
+else if(seenAp&&stFails<40)e.textContent='Working\u2026 (your phone may reconnect to the setup network)';
+else{recipeBox.hidden=true;e.textContent='Setup unavailable. Check the device.'}})}
 st();setInterval(st,3000);
 </script></body></html>)HTML";

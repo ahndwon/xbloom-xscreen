@@ -9,7 +9,8 @@ bool staConnect(uint32_t timeoutMs, bool (*cancelled)() = nullptr);  // credenti
 bool staUp();
 bool syncTime(uint32_t timeoutMs, bool (*cancelled)() = nullptr);    // SNTP with RTC fallback
 void restoreTimeFromRtc();
-bool apStart(char* ssidOut, char* passOut);  // per-session random WPA2 passphrase; AP+STA
+bool apStart(char* ssidOut, char* passOut, uint8_t channel = 6);  // stable WPA2 passphrase; AP+STA
+uint8_t apChannel();
 void apStop();
 void off();                            // WiFi.disconnect(true); WIFI_OFF
 const char* staIp();

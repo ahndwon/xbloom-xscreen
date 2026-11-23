@@ -53,6 +53,20 @@ void setErr(xc::CloudErr e, const char* where, int http = 0, const char* info = 
 bool keepWifi() { return portal::mode() != portal::Mode::Off; }
 void publish();
 
+// Wait callback for Wi-Fi connect / SNTP while the portal is up: keeps the web server and captive
+// DNS answering (the phone otherwise sees a dead network for up to 30 s). Not re-entrant into the
+// server: these waits are only ever entered from queued commands, never from a request handler.
+bool pump() {
+  static uint32_t lastPub = 0;
+  portal::loop();
+  if (millis() - lastPub > 250) {
+    lastPub = millis();
+    publish();
+  }
+  return false;
+}
+bool pumpAborted() { return pump() || cloud::aborted(); }
+
 void wifiDoneIfIdle() {
   if (!keepWifi()) {
     wifi::off();
@@ -147,7 +161,7 @@ void doSync() {
     radio::release(radio::Owner::Net);
     wifiDoneIfIdle();
   };
-  if (!ensureOnline(cloud::aborted) || cloud::aborted()) { finish(true); return; }
+  if (!ensureOnline(pumpAborted) || cloud::aborted()) { finish(true); return; }
   store::RecipeVec* acc = new (std::nothrow) store::RecipeVec();
   if (!acc) { setErr(xc::CloudErr::NoMemory, "Sync"); finish(true); return; }
   SyncAcc sa{acc};
@@ -205,7 +219,7 @@ void doLogin() {
   {
     cloud::Operation operation;
     if (!acquire("Login")) { creds::zero(pass, sizeof pass); return; }
-    if (ensureOnline(cloud::aborted)) {
+    if (ensureOnline(pumpAborted)) {
       r = cloud::login(email, pass, fresh);  // zeroizes pass + body on every path
     } else {
       r.err = s_lastErr;
@@ -249,7 +263,7 @@ void doImport(const char* arg) {
   }
   cloud::Operation operation;
   if (!acquire("Import")) return;
-  if (!ensureOnline(cloud::aborted)) {
+  if (!ensureOnline(pumpAborted)) {
     radio::release(radio::Owner::Net);
     postAppEvent(AppEvtType::ImportFailed, uint8_t(s_lastErr), 0, s_lastErrText);
     wifiDoneIfIdle();
@@ -284,13 +298,22 @@ void startPortal() {
     postAppEvent(AppEvtType::Busy, 3, 0, "Busy brewing");
     return;
   }
-  if (!wifi::apStart(s_apSsid, s_apPass)) { radio::setPortalUp(false); return; }
+  if (portal::mode() == portal::Mode::SoftAp) {  // already up: never re-scan / restart under a phone
+    postAppEvent(AppEvtType::PortalUp);
+    return;
+  }
+  // The only scan of a portal session: before the SoftAP exists, so no phone can be dropped.
+  wscan::scanBeforeAp();
+  char ssid[33], pass[65];
+  const bool haveSaved = settings::wifi(ssid, sizeof ssid, pass, sizeof pass);
+  creds::zero(pass, sizeof pass);
+  uint8_t ch = haveSaved ? wscan::channelOf(ssid) : 0;
+  if (!ch) ch = wscan::strongestChannel();  // best guess for the home network
+  if (!wifi::apStart(s_apSsid, s_apPass, ch)) { radio::setPortalUp(false); return; }
   portal::start(portal::Mode::SoftAp);
   s_wifi = WifiUi::Portal;
   postAppEvent(AppEvtType::PortalUp);
-  char ssid[33], pass[65];
-  if (settings::wifi(ssid, sizeof ssid, pass, sizeof pass)) wifi::staConnect(15000);
-  creds::zero(pass, sizeof pass);
+  if (haveSaved) wifi::staConnect(15000, pump);
 }
 
 void stopPortal() {
@@ -339,11 +362,11 @@ void task(void*) {
         case NetCmdType::WifiConnect:
           s_wifi = WifiUi::Connecting;
           publish();
-          if (wifi::staConnect(20000)) {
+          if (wifi::staConnect(20000, pump)) {
             s_wifi = keepWifi() ? WifiUi::Portal : WifiUi::Up;
             portal::setStatus("Wi-Fi connected");
             postAppEvent(AppEvtType::WifiUp);
-            wifi::syncTime(10000);
+            wifi::syncTime(10000, pump);
           } else {
             s_wifi = WifiUi::Failed;
             portal::setStatus("Wi-Fi connection failed");
@@ -383,7 +406,7 @@ void task(void*) {
           cloud::Operation operation;
           if (!acquire("Web setup")) break;
           if (!radio::tryStartPortal()) { radio::release(radio::Owner::Net); break; }
-          if (ensureOnline(cloud::aborted) && !cloud::aborted()) {
+          if (ensureOnline(pumpAborted) && !cloud::aborted()) {
             portal::start(portal::Mode::StaWebSetup);
           } else {
             radio::setPortalUp(keepWifi());

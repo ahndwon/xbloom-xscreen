@@ -65,6 +65,17 @@ void test_cap_keeps_strongest() {
   for (size_t i = 1; i < l.n; ++i) TEST_ASSERT_TRUE(l.v[i - 1].rssi >= l.v[i].rssi);
 }
 
+void test_channel_of_strongest_bss() {
+  wscan::List l;
+  l.clear();
+  uint8_t raw[33] = "home";
+  l.add(raw, 32, -70, true, nullptr, 1);
+  l.add(raw, 32, -40, true, nullptr, 11);
+  l.add(raw, 32, -80, true, nullptr, 6);
+  TEST_ASSERT_EQUAL(11, l.channelOf("home"));
+  TEST_ASSERT_EQUAL(0, l.channelOf("other"));
+}
+
 void test_bars() {
   TEST_ASSERT_EQUAL(4, wscan::bars(-40));
   TEST_ASSERT_EQUAL(3, wscan::bars(-60));
@@ -80,6 +91,7 @@ int main(int, char**) {
   RUN_TEST(test_skips_hidden_own_and_control_bytes);
   RUN_TEST(test_full_32_byte_ssid_without_nul);
   RUN_TEST(test_cap_keeps_strongest);
+  RUN_TEST(test_channel_of_strongest_bss);
   RUN_TEST(test_bars);
   return UNITY_END();
 }

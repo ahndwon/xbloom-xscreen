@@ -14,6 +14,7 @@ struct Net {
   char ssid[33];
   int8_t rssi;
   bool secured;
+  uint8_t channel;  // primary channel of the strongest BSS
 };
 
 struct List {
@@ -26,7 +27,7 @@ struct List {
   }
 
   // raw: up to 32 bytes, NUL-terminated or not. Returns true if the list changed.
-  bool add(const uint8_t* raw, size_t cap, int rssi, bool secured, const char* ownSsid) {
+  bool add(const uint8_t* raw, size_t cap, int rssi, bool secured, const char* ownSsid, uint8_t channel = 0) {
     size_t len = 0;
     while (len < cap && len < 32 && raw[len]) ++len;
     if (len == 0) return false;
@@ -44,6 +45,7 @@ struct List {
       if (rssi <= v[i].rssi) return false;
       v[i].rssi = int8_t(rssi);
       v[i].secured = secured;
+      v[i].channel = channel;
       bubbleUp(i);
       return true;
     }
@@ -57,8 +59,16 @@ struct List {
     memcpy(v[at].ssid, s, len + 1);
     v[at].rssi = int8_t(rssi);
     v[at].secured = secured;
+    v[at].channel = channel;
     bubbleUp(at);
     return true;
+  }
+
+  // 0 if not listed.
+  uint8_t channelOf(const char* ssid) const {
+    for (uint8_t i = 0; i < n; ++i)
+      if (strcmp(v[i].ssid, ssid) == 0) return v[i].channel;
+    return 0;
   }
 
  private:

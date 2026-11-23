@@ -14,6 +14,7 @@
 #include "psram_alloc.h"
 #include "recipe_store.h"
 #include "sta_setup_session.h"
+#include "wifi_mgr.h"
 #include "wifi_scan.h"
 #include "xc_map.h"
 
@@ -135,26 +136,38 @@ void handleWifi() {
   char *ssid, *pass;
   const bool ok = !s_upReject && splitUpload(ssid, pass) && strlen(ssid) <= 32 && strlen(pass) <= 63;
   if (ok) settings::setWifi(ssid, pass);
-  uploadWipe();
+  // The single radio follows the home network's channel: if that differs from ours, the setup
+  // network moves when the device connects and the phone has to rejoin (it usually does by itself).
+  const uint8_t want = ok ? wscan::channelOf(ssid) : 0, have = wifi::apChannel();
+  uploadWipe();  // after channelOf(): ssid points into s_up
   const bool queued = ok && postNet(NetCmdType::WifiConnect);
   if (ok && !queued) { reply(503, false, "Busy, saved - try again"); return; }
+  if (ok && want && have && want != have) {
+    setStatus("Connecting... the setup network changes channel - your phone may reconnect");
+    reply(200, true, "Saved, connecting... your phone may briefly reconnect");
+    return;
+  }
+  if (ok) setStatus("Wi-Fi saved, connecting...");
   reply(ok ? 200 : 400, ok, ok ? "Saved, connecting..." : "Invalid Wi-Fi data");
 }
 
-// GET /api/scan[?rescan=1] — nearby networks for the Wi-Fi picker (SoftAP only). The scan is
-// asynchronous: the first call starts it and returns {"scanning":true}; the page polls until done.
-// Results are cached for wscan::kCacheMs. Not a "deliberate action": does not renew the idle timer.
+// GET /api/scan[?rescan=1] — nearby networks for the Wi-Fi picker (SoftAP only). Serves the list
+// scanned just before the SoftAP came up. A rescan is refused while a station is associated (a scan
+// leaves the channel and drops the phone): the cached list is returned with a note instead.
+// Not a "deliberate action": does not renew the idle timer.
 void handleScan() {
   if (!onApInterface()) { s_srv->send(404, "text/plain", "Not found"); return; }
   const bool force = s_srv->hasArg("rescan") && s_srv->arg("rescan") == "1";
-  wscan::State st = wscan::request(force);
+  bool refused = false;
+  wscan::State st = force ? wscan::request(true, &refused) : wscan::State::Idle;
   static wscan::List list;  // ~700 B: keep it off the Net task stack
   uint32_t age = 0, ver = 0;
   st = wscan::snapshot(list, age, ver);
   JsonDocument d;
   d["scanning"] = st == wscan::State::Scanning;
   d["ok"] = st != wscan::State::Failed;
-  if (st == wscan::State::Failed) d["msg"] = "Scan failed - try Rescan";
+  if (refused) d["msg"] = "List from when setup started (rescanning would disconnect your phone)";
+  else if (st == wscan::State::Failed) d["msg"] = "Scan failed - type the network name";
   d["age"] = st == wscan::State::Done ? int(age / 1000) : -1;
   JsonArray a = d["nets"].to<JsonArray>();
   for (uint8_t i = 0; i < list.n; ++i) {
@@ -178,6 +191,7 @@ void handleLogin() {
   // Slot reservation and the (data-less) Login enqueue succeed or roll back together.
   const bool ok = parsed && actions::requestLogin(email, pass);
   uploadWipe();
+  if (ok) setStatus("Logging in...");
   reply(ok ? 200 : parsed ? 503 : 400, ok, ok ? "Logging in..." : parsed ? "Busy - try again" : "Invalid login data");
 }
 

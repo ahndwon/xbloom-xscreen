@@ -2,6 +2,7 @@
 #include "wifi_mgr.h"
 
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <esp_random.h>
 #include <string.h>
 #include <sys/time.h>
@@ -75,7 +76,8 @@ bool syncTime(uint32_t timeoutMs, bool (*cancelled)()) {
   return time(nullptr) >= 1700000000;
 }
 
-bool apStart(char* ssidOut, char* passOut) {
+bool apStart(char* ssidOut, char* passOut, uint8_t channel) {
+  if (channel < 1 || channel > 13) channel = 6;
   static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";  // no look-alikes
   uint8_t mac[6];
   WiFi.macAddress(mac);
@@ -106,9 +108,17 @@ bool apStart(char* ssidOut, char* passOut) {
     });
   }
   WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
-  s_ap = WiFi.softAP(ssidOut, passOut, 6, 0, 1);  // one station
-  Serial.printf("[wifi] softAP %s -> %d\n", ssidOut, int(s_ap));
+  // Same channel as the home network when known: the single radio follows the STA's channel, so a
+  // different AP channel would hop on Save Wi-Fi / Login and drop the phone.
+  s_ap = WiFi.softAP(ssidOut, passOut, channel, 0, 1);  // one station
+  Serial.printf("[wifi] softAP %s ch%u -> %d\n", ssidOut, unsigned(channel), int(s_ap));
   return s_ap;
+}
+
+uint8_t apChannel() {
+  wifi_config_t c = {};
+  if (!s_ap || esp_wifi_get_config(WIFI_IF_AP, &c) != ESP_OK) return 0;
+  return c.ap.channel;
 }
 
 void apStop() {
