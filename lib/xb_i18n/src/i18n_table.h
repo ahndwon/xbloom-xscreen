@@ -192,6 +192,7 @@ inline constexpr Pair kKo[] = {
   {"LINK NOT SUPPORTED", "연결 미지원"},
   {"MACHINE NOT IDLE", "머신이 대기 상태가 아님"},
   {"STATE UNKNOWN", "상태 알 수 없음"},
+  {"MACHINE NOT IDLE (%s)", "머신이 대기 상태가 아님 (%s)"},
   {"BUSY", "사용 중"},
   {"WIFI SETUP OPEN", "Wi-Fi 설정 열림"},
   {"NOT CONNECTED", "연결 안 됨"},

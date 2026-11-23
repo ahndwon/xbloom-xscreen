@@ -14,6 +14,8 @@ void settingsEvent(const AppEvent&);
 void settingsUpdate();
 void recipesBuild(lv_obj_t*);
 void recipesUpdate();
+void categoriesBuild(lv_obj_t*);
+void categoriesUpdate();
 void detailBuild(lv_obj_t*);
 void detailUpdate();
 void approveBuild(lv_obj_t*);
@@ -45,6 +47,7 @@ const ScreenOps& ops(Scr s) {
       /* Done     */ {doneBuild, doneUpdate, nullptr, nullptr, true},
       /* Status   */ {statusBuild, statusUpdate, statusEvent, nullptr, true},
       /* Settings */ {settingsBuild, settingsUpdate, settingsEvent, nullptr, true},
+      /* Categories */ {categoriesBuild, categoriesUpdate, nullptr, nullptr, true},
   };
   return kOps[int(s)];
 }

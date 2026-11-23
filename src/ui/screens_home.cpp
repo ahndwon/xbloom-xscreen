@@ -42,7 +42,19 @@ void bootStep(int step, const char* lbl) {
 namespace homes {
 lv_obj_t *s_ring, *s_icon, *s_word, *s_sub, *s_wifi, *s_user, *s_batt, *s_banner, *s_bannerLbl;
 
-void toRecipes(lv_event_t*) { go(Scr::Recipes); }
+void toRecipes(lv_event_t*) { go(Scr::Categories); }
+// Swipe left = recipes (the page to the right), swipe right = machine status.
+void swipe(lv_event_t*) {
+  const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
+  if (d == LV_DIR_LEFT) go(Scr::Categories);
+  else if (d == LV_DIR_RIGHT) go(Scr::Status);
+}
+lv_obj_t* hint(lv_obj_t* scr, const char* t, lv_align_t a, int x) {
+  lv_obj_t* l = label(scr, t, theme::sans28(), theme::muted());
+  lv_obj_set_style_text_opa(l, LV_OPA_50, 0);
+  lv_obj_align(l, a, x, -10);
+  return l;
+}
 void toStatus(lv_event_t*) { go(Scr::Status); }
 void toSettings(lv_event_t*) { go(Scr::Settings); }
 void reconnect(lv_event_t*) {
@@ -79,11 +91,16 @@ void build(lv_obj_t* scr) {
   // banner for an armed / running brew
   s_banner = outlinePill(scr, "", theme::success(), theme::scale(260), theme::kMinTouch, banner, nullptr);
   s_bannerLbl = lv_obj_get_child(s_banner, 0);
-  lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 68);
+  lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 44);
+  // faint swipe hints at the left / right edges
+  hint(scr, "<", LV_ALIGN_LEFT_MID, theme::scale(14));
+  hint(scr, ">", LV_ALIGN_RIGHT_MID, -theme::scale(14));
+  lv_obj_add_event_cb(scr, swipe, LV_EVENT_GESTURE, nullptr);
   setHidden(s_banner, true);
   // bottom chord: RECIPES (primary) + status + settings
-  lv_obj_t* p = pill(scr, "RECIPES", theme::text(), theme::onAccent(), 220, 68, toRecipes, nullptr);
-  lv_obj_align(p, LV_ALIGN_CENTER, 0, 135);
+  // RECIPES sits above the two round buttons with a clear gap (no overlap on the round panel).
+  lv_obj_t* p = pill(scr, "RECIPES", theme::text(), theme::onAccent(), 220, 64, toRecipes, nullptr);
+  lv_obj_align(p, LV_ALIGN_CENTER, 0, 110);
   lv_obj_t* st = lv_btn_create(scr);
   lv_obj_set_size(st, theme::kMinTouch, theme::kMinTouch);
   lv_obj_set_style_radius(st, LV_RADIUS_CIRCLE, 0);
@@ -117,7 +134,7 @@ void update() {
   char sub[64] = "";
   if (g.m.info.valid) {
     snprintf(sub, sizeof sub, "%s  %s", g.m.info.model[0] ? g.m.info.model : "Studio",
-             g.m.info.mode == xb::Mode::Easy ? "Auto mode" : g.m.info.mode == xb::Mode::Pro ? "Pro mode" : "");
+             g.m.info.mode == xb::Mode::Easy ? i18n::tr("Auto mode") : g.m.info.mode == xb::Mode::Pro ? i18n::tr("Pro mode") : "");
   } else if (g.m.link == LinkUi::NotFound) {
     snprintf(sub, sizeof sub, "Close the xBloom app on your phone");
   }
@@ -176,6 +193,7 @@ void fill() {
   (void)t;
   snprintf(v, sizeof v, "%s  RSSI %d  MTU %u", g.m.link == LinkUi::Ready ? "Ready" : stateWord(), g.m.rssi, g.m.mtu);
   row("LINK", v, g.m.link == LinkUi::Ready ? theme::success() : theme::warn());
+  if (g.m.machineName[0]) row("NAME", g.m.machineName, theme::text());
   const char* sn = g.m.stateKnown ? xb::stateName(g.m.state) : nullptr;
   if (g.m.stateKnown && !sn) snprintf(v, sizeof v, "unknown_0x%02X", g.m.state);
   else snprintf(v, sizeof v, "%s", sn ? sn : "UNKNOWN");
@@ -201,7 +219,8 @@ void fill() {
     row("INFO", "not read yet - tap REFRESH", theme::dim());
   }
   if (g.m.lastFail != xb::LoadFail::None) row("LAST ERROR", xb::loadFailText(g.m.lastFail), theme::danger());
-  snprintf(v, sizeof v, "rx overflow %lu  bad %lu", (unsigned long)g.m.rxOverflow, (unsigned long)g.m.rxBad);
+  snprintf(v, sizeof v, "frames %lu  overflow %lu  bad %lu", (unsigned long)g.m.rxFrames, (unsigned long)g.m.rxOverflow,
+           (unsigned long)g.m.rxBad);
   row("RX", v, g.m.rxOverflow ? theme::warn() : theme::dim());
   snprintf(v, sizeof v, "sent %lu  refused %lu", (unsigned long)g.m.txSent, (unsigned long)g.m.txRejected);
   row("TX GATE", v, g.m.txRejected ? theme::warn() : theme::dim());

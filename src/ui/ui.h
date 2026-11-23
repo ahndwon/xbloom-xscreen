@@ -9,7 +9,7 @@
 
 namespace ui {
 
-enum class Scr : uint8_t { Boot, Setup, Keyboard, Home, Recipes, Detail, Approve, Brew, Done, Status, Settings };
+enum class Scr : uint8_t { Boot, Setup, Keyboard, Home, Recipes, Detail, Approve, Brew, Done, Status, Settings, Categories };
 
 struct State {
   MachineSnapshot m;
