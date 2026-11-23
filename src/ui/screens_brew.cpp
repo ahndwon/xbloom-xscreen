@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <stdio.h>
 
+#include "net/cloud_client.h"
 #include "ui.h"
 #include "xb_codes.h"
 
@@ -27,7 +28,10 @@ const char* cancelText(xb::CancelState c, lv_color_t& col) {
 
 // ======================================================================== Approve
 namespace approve {
-lv_obj_t *s_ring, *s_title, *s_step, *s_icon, *s_meta, *s_cancel, *s_cancelMsg, *s_back;
+lv_obj_t *s_ring, *s_title, *s_step, *s_icon, *s_meta, *s_cancel, *s_cancelMsg, *s_back, *s_stopSync;
+char s_override[64];
+bool s_retry = false;
+uint32_t s_retryAt = 0;
 lv_anim_t s_breath;
 bool s_breathing = false;
 
@@ -55,6 +59,26 @@ void stopBreath() {
 }
 
 void backCb(lv_event_t*) { home(); }
+
+// "Stop sync and send" (PLAN.md §3): abort the sync, wait until Wi-Fi is released, then a NEW load
+// starts from a fresh idle observation. Still the user's SEND — never an automatic replay of a load.
+void stopSyncCb(lv_event_t*) {
+  cloud::abort();
+  postNet(NetCmdType::AbortSync);
+  s_retry = true;
+  s_retryAt = millis();
+  lv_obj_add_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);
+  snprintf(s_override, sizeof s_override, "STOPPING SYNC");
+}
+
+void event(const AppEvent& e) {
+  if (e.type == AppEvtType::Busy) {
+    snprintf(s_override, sizeof s_override, "%s", e.text);
+    if (e.arg == 2) lv_obj_clear_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);
+  } else if (e.type == AppEvtType::LoadFailed) {
+    snprintf(s_override, sizeof s_override, "%s", xb::loadFailText(xb::LoadFail(e.arg)));
+  }
+}
 
 void build(lv_obj_t* scr) {
   s_breathing = false;
@@ -91,6 +115,11 @@ void build(lv_obj_t* scr) {
   s_back = pill(scr, "HOME", theme::text(), theme::onAccent(), 200, 64, backCb, nullptr);
   lv_obj_align(s_back, LV_ALIGN_CENTER, 0, 150);
   lv_obj_add_flag(s_back, LV_OBJ_FLAG_HIDDEN);
+  s_stopSync = pill(scr, "STOP SYNC AND SEND", theme::text(), theme::onAccent(), 240, 56, stopSyncCb, nullptr);
+  lv_obj_align(s_stopSync, LV_ALIGN_CENTER, 0, 92);
+  lv_obj_add_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);
+  s_override[0] = 0;
+  s_retry = false;
 }
 
 void leave() {
@@ -133,8 +162,16 @@ void update() {
         col = m.lastFail == xb::LoadFail::NoWater ? theme::warn() : theme::danger();
         dotRingSet(s_ring, 1.0f, col);
         dotIconSet(s_icon, Icon::Error, col);
+      } else if (s_override[0]) {
+        txt = s_override;
+        col = theme::warn();
       } else if (m.cancel == xb::CancelState::None) {
         txt = "STARTING";
+      }
+      if (s_retry && !g.n.syncing && millis() - s_retryAt > 1500) {
+        s_retry = false;
+        s_override[0] = 0;
+        postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck);
       }
       showBack = !m.canCancel;
       break;
@@ -371,6 +408,7 @@ void leave() { postMachine(MachineCmdType::Acknowledge); }
 void approveBuild(lv_obj_t* s) { approve::build(s); }
 void approveUpdate() { approve::update(); }
 void approveLeave() { approve::leave(); }
+void approveEvent(const AppEvent& e) { approve::event(e); }
 void brewBuild(lv_obj_t* s) { brew::build(s); }
 void brewUpdate() { brew::update(); }
 void doneBuild(lv_obj_t* s) { done::build(s); }

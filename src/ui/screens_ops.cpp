@@ -18,6 +18,7 @@ void detailUpdate();
 void approveBuild(lv_obj_t*);
 void approveUpdate();
 void approveLeave();
+void approveEvent(const AppEvent&);
 void brewBuild(lv_obj_t*);
 void brewUpdate();
 void doneBuild(lv_obj_t*);
@@ -37,7 +38,7 @@ const ScreenOps& ops(Scr s) {
       /* Home     */ {homeBuild, homeUpdate, nullptr, nullptr, false},
       /* Recipes  */ {recipesBuild, recipesUpdate, nullptr, nullptr, true},
       /* Detail   */ {detailBuild, detailUpdate, nullptr, nullptr, true},
-      /* Approve  */ {approveBuild, approveUpdate, nullptr, approveLeave, true},
+      /* Approve  */ {approveBuild, approveUpdate, approveEvent, approveLeave, true},
       /* Brew     */ {brewBuild, brewUpdate, nullptr, nullptr, false},  // only the explicit Cancel control
       /* Done     */ {doneBuild, doneUpdate, nullptr, nullptr, true},
       /* Status   */ {statusBuild, statusUpdate, statusEvent, nullptr, true},

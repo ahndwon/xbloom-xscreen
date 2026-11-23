@@ -198,8 +198,11 @@ void task(void*) {
     xb::FsmEvent e;
     while (fsm.popEvent(e)) translate(e);
 
-    // Release the radio once nothing is staged or brewing.
+    // Hold the radio while anything is staged or brewing (incl. dial-started brews); release after.
     const xb::BrewView bv = fsm.tracker().view(now);
+    if (radio::owner() == radio::Owner::Idle &&
+        (bv.active || fsm.loadState() != xb::LoadState::None || (fsm.stateKnown() && xb::stateIsActive(fsm.state()))))
+      radio::tryAcquire(radio::Owner::Machine);
     if (radio::owner() == radio::Owner::Machine && fsm.loadState() == xb::LoadState::None && !bv.active &&
         bv.phase != xb::BrewPhase::Armed && fsm.cancelState() != xb::CancelState::Requested &&
         fsm.cancelState() != xb::CancelState::Retrying && !(fsm.stateKnown() && xb::stateIsActive(fsm.state())))

@@ -30,6 +30,7 @@ char s_lastErrText[64] = "";
 char s_apSsid[33] = "", s_apPass[17] = "";
 uint32_t s_webSetupAt = 0;
 WifiUi s_wifi = WifiUi::Off;
+uint32_t s_portalCloseAt = 0;  // close the SoftAP portal shortly after a successful login
 
 void maskEmail(const char* e, char* out, size_t cap) {
   const char* at = strchr(e, '@');
@@ -188,7 +189,8 @@ void doLogin() {
   portal::setStatus("Logged in, syncing recipes...");
   doSync();
   if (portal::mode() == portal::Mode::SoftAp && s_lastErr == xc::CloudErr::None) {
-    portal::setStatus("Done. You can close this page.");
+    portal::setStatus("Done. The setup network closes in 15 s.");
+    s_portalCloseAt = millis() + 15000;
   }
 }
 
@@ -343,7 +345,11 @@ void task(void*) {
       }
     }
     portal::loop();
-    if (portal::mode() == portal::Mode::SoftAp && portal::idleMs() > kPortalIdleMs) stopPortal();
+    if (portal::mode() == portal::Mode::SoftAp &&
+        (portal::idleMs() > kPortalIdleMs || (s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0))) {
+      s_portalCloseAt = 0;
+      stopPortal();
+    }
     if (portal::mode() == portal::Mode::StaWebSetup && millis() - s_webSetupAt > kWebSetupMs) {
       portal::stop();
       wifiDoneIfIdle();

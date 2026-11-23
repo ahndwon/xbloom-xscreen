@@ -6,6 +6,29 @@ approves on the machine), and shows machine status and live brew progress.
 
 > **Changelog**
 >
+> **Implementation notes, revision 2.1** (2026-11-23, implementing engineer) — what the code does where
+> it differs from or settles revision 2. Owner's-proxy decisions: **Q5** bypass recipes are **blocked
+> (view-only, "BYPASS: VIEW ONLY")** by default; the acknowledgement path exists behind
+> `XB_ALLOW_BYPASS_ACK`, which is **0**. **Q8** personal use; the **MIT path was taken** — own CO5300
+> driver (`lib/hal/src/co5300.*`, ESP-IDF `spi_master`) and own SY6970 code; no GPL file is linked
+> (the GPL fallback was *not* needed at build level; the driver is still unqualified on hardware).
+>
+> - Fail-closed readings made explicit as compile-time switches: centre pours unsendable until R14 is
+>   qualified (`XB_CENTER_POUR_QUALIFIED=0`); only xDripper/Omni (cupType 2) sendable until A8 is
+>   qualified per vessel (`XB_QUALIFIED_CUP_MASK`, R4).
+> - §6 portal: Arduino-ESP32 2.0.14's `WebServer` has no raw-body handler, so credentials are posted as a
+>   multipart blob and read through the upload callback into a fixed, wiped buffer (no `String` copy by
+>   our code). The page is embedded uncompressed (no gzip / `embed_html.py`). The STA web-setup PIN is
+>   sent per request (`X-PIN`), not as an IP-bound cookie.
+> - §6 keyboard: SSID is typed, there is no scan roller. §7 list: a SYNC pill at the top of the list
+>   instead of pull-past-top; at most 60 cards are built per visit.
+> - §3: Machine task stack 8 KB (6 KB planned); display bounce buffer is 2 × 8 KB halves, pipelined.
+>   QSPI clock 40 MHz by default (`XB_QSPI_HZ`), unqualified.
+> - §9: `THIRD_PARTY.md` written from the packages' licence files, not generated from a link map; no CI
+>   configuration — the forbidden-opcode / single-`writeValue` check runs as a PlatformIO pre-build
+>   script on the board env. Unity is installed by PlatformIO (`^2.6.1`), not pinned by us.
+> - Nothing here has run on hardware; see README "What is untested on hardware".
+>
 > **Revision 2** (2026-11-23) — response to `REVIEW.md` (18 findings: 15 accepted, 3 partially accepted,
 > none rejected; per-finding table at the end of `REVIEW.md`). What changed:
 >
