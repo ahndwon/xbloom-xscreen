@@ -590,7 +590,11 @@ void MachineFsm::tick(uint32_t now) {
             sessionDone();
           }
         } else {
-          tr("session: no info answer (%u frames since 8100) - state stays unknown", unsigned(rxSinceA4_));
+          if (stateKnown_)
+            tr("session: no info answer (%u frames since 8100); state known 0x%02X %s", unsigned(rxSinceA4_),
+               unsigned(state_), isIdleState(state_) ? "(idle - sends allowed)" : "(not idle)");
+          else
+            tr("session: no info answer (%u frames since 8100) - state unknown", unsigned(rxSinceA4_));
           sessionDone();
         }
       }
@@ -610,6 +614,26 @@ void MachineFsm::tick(uint32_t now) {
   tracker_.tick(now);
   checkTracker(now);
   updateGate();
+}
+
+bool MachineFsm::idleStillValid(uint32_t now) const {
+  return stateKnown_ && isIdleState(state_) && !nonIdleSinceQuery_ && !tracker_.view(now).active;
+}
+
+void MachineFsm::beginStaging(uint32_t now) {
+  load_ = LoadState::StageDose;
+  step_ = 3;
+  push(FsmEvt::LoadStep, 3);
+  updateGate();
+  if (!stateKnown_) {
+    gate_.allowUnknownStaging();
+    tr("load: state unknown, info ok - staging (recipe only; brew needs the machine button)");
+  }
+  awaitAck_ = CMD_BYPASS_DOSE;
+  ackSeen_ = false;
+  stepAt_ = now;
+  doseWritten_ = true;
+  if (!send(frames_.frames[1])) toAmbiguous();
 }
 
 void MachineFsm::loadTick(uint32_t now) {
@@ -655,7 +679,10 @@ void MachineFsm::loadTick(uint32_t now) {
     }
     case LoadState::Settle:
       if (dt >= t_.settleMs) {
-        if (!freshIdle_) { failLoad(LoadFail::NotIdle); return; }
+        // The machine pushes 8023 on change only: no new report after 8022 while the last one was
+        // idle (and nothing non-idle or lost since) still means idle.
+        if (!freshIdle_ && !idleStillValid(now)) { failLoad(LoadFail::NotIdle); return; }
+        if (!freshIdle_) tr("load: no new state after 8022; last state 0x%02X idle still valid", unsigned(state_));
         TxFrame f;
         buildInfoRequest(f);
         infoSinceRequest_ = false;
@@ -668,9 +695,14 @@ void MachineFsm::loadTick(uint32_t now) {
       }
       break;
     case LoadState::InfoWait:
-      if (dt >= t_.infoWaitMs) {
+      if (dt >= t_.infoWaitMs && !infoSinceRequest_) {
         tr("load: no info answer in %u ms (%u frames since 8100)", unsigned(t_.infoWaitMs), unsigned(rxSinceA4_));
-        failLoad(LoadFail::Preflight);
+        // Some firmware never answers 40521. A known idle state (pushed by the machine, nothing
+        // non-idle or lost since) is enough to stage: the recipe only arms, the machine button
+        // starts the brew, and the machine itself reports no-water (0x0C) as a state.
+        if (!idleStillValid(now)) { failLoad(LoadFail::Preflight); return; }
+        tr("load: state 0x%02X idle - staging without info", unsigned(state_));
+        beginStaging(now);
       } else if (!infoSinceRequest_ && !infoResent_ && dt >= t_.infoResendMs) {
         infoResent_ = true;  // the question can be lost (XBRW INFO_ATTEMPTS); asking again is inert
         TxFrame f;
@@ -687,19 +719,7 @@ void MachineFsm::loadTick(uint32_t now) {
         if (!info_.tapFeed && info_.waterOk == Tri::No) { failLoad(LoadFail::NoWater); return; }
         if (!info_.tapFeed && info_.waterOk == Tri::Unknown) { failLoad(LoadFail::Preflight); return; }
         // Fresh idle observed and preflight passed: staging may begin.
-        load_ = LoadState::StageDose;
-        step_ = 3;
-        push(FsmEvt::LoadStep, 3);
-        updateGate();
-        if (!stateKnown_) {
-          gate_.allowUnknownStaging();
-          tr("load: state unknown, info ok - staging (recipe only; brew needs the machine button)");
-        }
-        awaitAck_ = CMD_BYPASS_DOSE;
-        ackSeen_ = false;
-        stepAt_ = now;
-        doseWritten_ = true;
-        if (!send(frames_.frames[1])) { toAmbiguous(); return; }
+        beginStaging(now);
       }
       break;
     case LoadState::StageDose:

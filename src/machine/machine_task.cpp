@@ -61,44 +61,115 @@ void logTx(void*, const uint8_t* d, size_t n, xb::TxResult r) {
   Serial.println();
 }
 
-// Raw RX log. Weight streams (~10/s each, also at idle) are summarised every 10 s after the first
-// few; every other frame is printed in full. The serial number in an info frame is masked.
-uint32_t s_rxFrames = 0;
-void logRxRaw(uint8_t chan, const uint8_t* v, size_t n) {
-  static uint32_t weightCount = 0, weightShown = 0, lastSummary = 0;
-  const bool isWeight = n >= 5 && v[0] == 0x58 && (v[3] == 0x4B || v[3] == 0x15) &&
-                        (uint16_t(v[3] | (v[4] << 8)) != xb::EVT_AWAKE);
-  const uint32_t now = millis();
-  if (isWeight) {
-    ++weightCount;
-    if (weightShown >= 4) {
-      if (now - lastSummary >= 10000) {
-        lastSummary = now;
-        Serial.printf("[ble] rx weight stream: %lu frames so far\n", (unsigned long)weightCount);
-      }
-      return;
+// Device->app notification names (XBRW docs/machine-integration/ble-protocol.md, "Notifications").
+const char* rxName(uint16_t c) {
+  switch (c) {
+    case 0x1FA4: return "8100 handshake ack";
+    case 0x1F4B: return "8011 machine awake";
+    case 0x1F49: return "8009 machine sleeping";
+    case 0x1F57: return "8023 state";
+    case 0x9E49: return "40521 machine info";
+    case 0x9E4B: return "40523 water volume (dispensed, f32 mg)";
+    case 0x5015: return "20501 scale/cup weight (f32 g)";
+    case 0x290B: return "10507 scale weight (alt)";
+    case 0x2CF7: return "11511 mode switch ack";
+    case 0x2CF6: return "11510 easy recipe ack";
+    case 0x2CF8: return "11512 recipe order ack";
+    case 0x9E4E: return "40526 back to normal";
+    case 0x9E36: return "40502 grinder start";
+    case 0x9E3A: return "40506 brewer start";
+    case 0x9E3B: return "40507 grinder stop";
+    case 0x9E3E: return "40510 pour start";
+    case 0x9E3F: return "40511 brewer stop";
+    case 0x9E40: return "40512 enjoy";
+    case 0x9E41: return "40513 enjoy (2)";
+    case 0x9E43: return "40515 pour volume at pause";
+    case 0x9E44: return "40516 pour resumed";
+    case 0x9E45: return "40517 error: idling";
+    case 0x9E48: return "40520 bypass";
+    case 0x9E4A: return "40522 no water";
+    case 0x200B: return "8203 error: gear position";
+    default: {
+      const char* n = codeName(c);
+      return n[0] ? n : "(unnamed)";
     }
-    ++weightShown;
   }
-  uint8_t tmp[96];
-  const size_t c = n < sizeof tmp ? n : sizeof tmp;
-  memcpy(tmp, v, c);
-  if (c >= 23 && tmp[0] == 0x58 && uint16_t(tmp[3] | (tmp[4] << 8)) == xb::EVT_INFO)
-    for (size_t i = 10; i < 23; ++i) tmp[i] = '*';  // serial
-  Serial.printf("[ble] rx ffe%u len %u: ", unsigned(chan), unsigned(n));
-  hexOut(tmp, c, sizeof tmp);
-  if (n > c) Serial.printf("..(+%u)", unsigned(n - c));
+}
+
+// RX log: every distinct code is printed once (raw hex + name); repeats of streams and awake
+// pings are only counted, with a one-line summary every 10 s. A state frame is printed whenever
+// the state value changes; info and brew events are printed every time (they matter and are rare).
+uint32_t s_rxFrames = 0;
+struct SeenCode {
+  uint16_t code;
+  uint32_t count;
+};
+SeenCode s_seen[32];
+int s_seenN = 0;
+uint32_t s_lastSummary = 0;
+int s_lastStateLogged = -1;
+uint32_t s_ffe3Count = 0;
+
+void rxSeenReset() {
+  s_seenN = 0;
+  s_lastStateLogged = -1;
+  s_ffe3Count = 0;
+}
+
+bool isQuietRepeat(uint16_t c) {
+  return c == xb::EVT_WATER || c == xb::EVT_CUP || c == 0x1F4B || c == 0x290B || c == 0x1FA4 || c == 0x1F49;
+}
+
+// Returns true the first time a code is seen on this connection.
+bool noteCode(uint16_t c) {
+  for (int i = 0; i < s_seenN; ++i)
+    if (s_seen[i].code == c) {
+      ++s_seen[i].count;
+      return false;
+    }
+  if (s_seenN < int(sizeof s_seen / sizeof s_seen[0])) s_seen[s_seenN++] = {c, 1};
+  return true;
+}
+
+void rxSummary(uint32_t now) {
+  if (now - s_lastSummary < 10000 || !s_seenN) return;
+  s_lastSummary = now;
+  Serial.print("[ble] rx counts:");
+  for (int i = 0; i < s_seenN; ++i) Serial.printf(" 0x%04X x%lu", s_seen[i].code, (unsigned long)s_seen[i].count);
+  if (s_ffe3Count) Serial.printf(" ffe3 x%lu", (unsigned long)s_ffe3Count);
   Serial.println();
 }
 
-void logRxParsed(const xb::RxFrame& f) {
-  if (f.code == xb::EVT_WATER || f.code == xb::EVT_CUP) return;
+void logRxFrame(const xb::RxFrame& f, const uint8_t* raw, size_t rawLen) {
+  const bool first = noteCode(f.code);
+  bool show = first;
+  if (f.code == xb::EVT_STATE && f.bodyLen >= 1 && int(f.body[0]) != s_lastStateLogged) show = true;
+  if (!isQuietRepeat(f.code) && f.code != xb::EVT_STATE) show = true;  // events / info: always
+  if (!show) return;
   if (f.code == xb::EVT_STATE && f.bodyLen >= 1) {
+    s_lastStateLogged = f.body[0];
     const char* nm = xb::stateName(f.body[0]);
-    Serial.printf("[ble] rx state 0x%02X %s\n", f.body[0], nm ? nm : "(unknown)");
+    Serial.printf("[ble] rx 0x1F57 8023 state 0x%02X %s : ", f.body[0], nm ? nm : "(unknown)");
   } else {
-    Serial.printf("[ble] rx code 0x%04X %s status 0x%02X body %u\n", f.code, codeName(f.code), f.status,
-                  unsigned(f.bodyLen));
+    Serial.printf("[ble] rx 0x%04X %s status 0x%02X body %u%s : ", f.code, rxName(f.code), f.status,
+                  unsigned(f.bodyLen), first && isQuietRepeat(f.code) ? " (repeats counted only)" : "");
+  }
+  uint8_t tmp[96];
+  const size_t c = rawLen < sizeof tmp ? rawLen : sizeof tmp;
+  memcpy(tmp, raw, c);
+  if (c >= 23 && f.code == xb::EVT_INFO)
+    for (size_t i = 10; i < 23; ++i) tmp[i] = '*';  // serial
+  hexOut(tmp, c, sizeof tmp);
+  Serial.println();
+}
+
+// ffe3 is undocumented (XBRW ble-protocol.md: "no source documents what this is used for"; its
+// frames are not 0x58-framed). Print the first one, then only count.
+void logFfe3(const uint8_t* v, size_t n) {
+  if (s_ffe3Count++ == 0) {
+    Serial.printf("[ble] rx ffe3 len %u (undocumented, ignored; further ffe3 frames counted only): ", unsigned(n));
+    hexOut(v, n, 48);
+    Serial.println();
   }
 }
 
@@ -172,14 +243,19 @@ void task(void*) {
         const uint8_t chan = rec[8];
         const uint8_t* v = rec + kRxRecordHeader;
         const size_t vn = n - kRxRecordHeader;
-        logRxRaw(chan, v, vn);
-        size_t off = 0;
+        if (chan == 3) {  // undocumented aux channel: never parsed, never affects control state
+          logFfe3(v, vn);
+          wait = 0;
+          continue;
+        }
+        size_t off = 0, start = 0;
         xb::RxFrame f;
         xb::RxResult r;
         while ((r = xb::nextRxFrame(v, vn, off, f)) == xb::RxResult::Ok) {
           ++s_rxFrames;
           logRx(f);
-          logRxParsed(f);
+          logRxFrame(f, v + start, off - start);
+          start = off;
           fsm.onFrame(f, at, gen);
           if (fsm.takeMachineBrewStarted()) {
             radio::noteMachineActivity();
@@ -187,16 +263,19 @@ void task(void*) {
           }
         }
         if (r != xb::RxResult::End) {
-          Serial.printf("[ble] rx ffe%u unparsed at %u/%u (result %u)%s\n", unsigned(chan), unsigned(off),
-                        unsigned(vn), unsigned(r), chan == 3 ? " - ffe3 ignored" : "");
-          // ffe3 content is unknown (XBRW): never let it invalidate the ffe2 control state.
-          if (chan == 2 && gen == fsm.generation() && fsm.link() != xb::LinkState::Down) fsm.onBadFrame();
+          Serial.printf("[ble] rx ffe2 unparsed at %u/%u (result %u): ", unsigned(off), unsigned(vn), unsigned(r));
+          hexOut(v, vn, 48);
+          Serial.println();
+          if (gen == fsm.generation() && fsm.link() != xb::LinkState::Down) fsm.onBadFrame();
         }
       }
       wait = 0;
     }
+    rxSummary(millis());
     const uint32_t ov = s_link.rxOverflow();
     if (ov != seenOverflow) {
+      Serial.printf("[ble] rx OVERFLOW (%lu records dropped) - state forgotten until the machine reports again\n",
+                    (unsigned long)(ov - seenOverflow));
       seenOverflow = ov;
       fsm.onRxOverflow(millis());
     }
@@ -237,6 +316,7 @@ void task(void*) {
           backoff = 2000;
           s_linkUi = LinkUi::Connecting;
           s_rxFrames = 0;
+          rxSeenReset();
           fsm.onLinkUp(s_link.mtu(), now, s_link.generation());
         } else {
           const AttachFail af = s_link.lastAttachFail();

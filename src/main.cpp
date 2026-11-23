@@ -113,7 +113,7 @@ void setup() {
   g_q.appEvt = xQueueCreate(24, sizeof(AppEvent));
   g_q.machineSnap = xQueueCreate(1, sizeof(MachineSnapshot));
   g_q.netSnap = xQueueCreate(1, sizeof(NetSnapshot));
-  g_q.bleRx = xMessageBufferCreate(4096);
+  g_q.bleRx = xMessageBufferCreate(8192);  // weight streams ~20 frames/s at idle too
   if (!g_q.machineCmd || !g_q.netCmd || !g_q.appEvt || !g_q.machineSnap || !g_q.netSnap || !g_q.bleRx)
     haltDiagnostic("out of memory (queues)", true);
   radio::begin();

@@ -197,10 +197,25 @@ static void test_no_fresh_idle_zero_staging_writes() {
   TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
   h.state(0x01);
   h.advance(550);
+  h.fsm.onRxOverflow(h.now);  // the last idle report can no longer be trusted
   h.advance(2100);  // no state frame after the query
   TEST_ASSERT_TRUE(h.popUntil(FsmEvt::LoadFailed));
-  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(int(LoadFail::RxLost), int(h.fsm.lastLoadFail()));
   TEST_ASSERT_EQUAL(0, h.countCode(CMD_BYPASS_DOSE) + h.countCode(CMD_SET_CUP) + h.countCode(CMD_POURS_GRIND));
+}
+
+// The machine pushes 8023 on change only: no new report after 8022 while the last one was idle
+// (nothing non-idle, nothing lost) still counts as idle, and the load goes on to the info step.
+static void test_idle_without_new_report_after_home_continues() {
+  Harness h;
+  h.connectIdle();
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.state(0x41);
+  h.advance(550);   // 8022 written
+  h.advance(2100);  // silence
+  TEST_ASSERT_EQUAL(int(LoadState::InfoWait), int(h.fsm.loadState()));
+  TEST_ASSERT_EQUAL(int(LoadFail::None), int(h.fsm.lastLoadFail()));
 }
 
 static void test_non_idle_before_staging_aborts() {
@@ -237,9 +252,24 @@ static void test_preflight_no_water_and_stale_info() {
   h2.advance(550);
   h2.state(0x01);
   h2.advance(2000);
-  h2.advance(3100);  // no info reply (one resend at 1.2 s)
-  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h2.fsm.lastLoadFail()));
-  TEST_ASSERT_EQUAL(0, h2.countCode(CMD_BYPASS_DOSE));
+  h2.advance(1000);
+  TEST_ASSERT_EQUAL(0, h2.countCode(CMD_BYPASS_DOSE));  // still waiting for the info answer
+  h2.advance(2100);  // no info reply (one resend at 1.2 s): the known idle state is enough
+  TEST_ASSERT_EQUAL(int(LoadFail::None), int(h2.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(1, h2.countCode(CMD_BYPASS_DOSE));
+
+  // Same, but the state was lost (rx overflow) and never re-reported: no info -> Preflight.
+  Harness h3;
+  h3.connectIdle();
+  h3.fsm.requestLoad(sendable(), h3.now, why);
+  h3.state(0x01);
+  h3.advance(550);
+  h3.state(0x01);
+  h3.advance(2000);
+  h3.fsm.onRxOverflow(h3.now);
+  h3.advance(3100);
+  TEST_ASSERT_NOT_EQUAL(int(LoadFail::None), int(h3.fsm.lastLoadFail()));
+  TEST_ASSERT_EQUAL(0, h3.countCode(CMD_BYPASS_DOSE));
 }
 
 static void test_missing_dose_ack_stops() {
@@ -535,11 +565,24 @@ static void test_stale_idle_never_sends_home() {
   LoadFail why;
   TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));  // A4 only: harmless, asks for state
   TEST_ASSERT_EQUAL(n + 1, h.t.sent.size());
-  h.advance(5000);  // no state, no info: info asked twice, never 8022
+  h.advance(5000);  // no new state, no info: info asked twice, never 8022
   TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
-  TEST_ASSERT_EQUAL(n + 3, h.t.sent.size());
-  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h.fsm.lastLoadFail()));
+  // The last report (idle) stands - the link never dropped and nothing was lost - so staging
+  // begins without info (dose only so far; the machine button is still needed to brew).
+  TEST_ASSERT_EQUAL(n + 4, h.t.sent.size());
+  TEST_ASSERT_EQUAL(1, stagingWrites(h));
+}
+
+// Lost records make the cached idle worthless: no new report and no info -> nothing staged.
+static void test_lost_state_without_info_never_stages() {
+  Harness h;
+  h.connectIdle();
+  h.fsm.onRxOverflow(h.now);
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.advance(6000, 100);
   TEST_ASSERT_EQUAL(0, stagingWrites(h));
+  TEST_ASSERT_NOT_EQUAL(int(LoadFail::None), int(h.fsm.lastLoadFail()));
 }
 
 static void test_delayed_tick_cannot_send_home() {
@@ -577,9 +620,9 @@ static void test_preflight_reply_queued_before_request_does_not_stage() {
   h.now -= 10;
   h.info();
   h.now = requestAt;
-  h.advance(3100);
-  TEST_ASSERT_EQUAL(0, stagingWrites(h));
-  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h.fsm.lastLoadFail()));
+  h.advance(1000);
+  TEST_ASSERT_EQUAL(0, stagingWrites(h));  // the stale reply did not count as the answer
+  TEST_ASSERT_EQUAL(int(LoadState::InfoWait), int(h.fsm.loadState()));
 }
 
 static void test_bad_record_after_cup_ack_invalidates_staging() {
@@ -606,10 +649,9 @@ static void test_idle_arrived_before_write_is_not_fresh() {
   TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
   h.feedGen(rxFrame(EVT_STATE, {0x01, 0, 0, 0}), 0, before);
   const size_t homes = h.countCode(CMD_STATUS_QUERY);
-  h.advance(5000);
-  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
+  h.advance(1500);
+  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));  // not fresh: never 8022
   TEST_ASSERT_EQUAL(0, stagingWrites(h));
-  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h.fsm.lastLoadFail()));  // no info answer
 
   Harness h2;
   h2.connectIdle();
@@ -617,10 +659,8 @@ static void test_idle_arrived_before_write_is_not_fresh() {
   h2.state(0x01);
   h2.advance(550);  // 8022 written now
   h2.feedGen(rxFrame(EVT_STATE, {0x01, 0, 0, 0}), 0, h2.now - 100);
-  h2.advance(2500);
-  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h2.fsm.lastLoadFail()));
-  TEST_ASSERT_EQUAL(0, h2.countCode(CMD_INFO_REQUEST) - 1);  // only the session info request
-  TEST_ASSERT_EQUAL(0, stagingWrites(h2));
+  h2.advance(1000);
+  TEST_ASSERT_EQUAL(0, stagingWrites(h2));  // not counted as fresh; continues on the known idle only
 }
 
 // Idle queued just before a disconnect is drained after the reconnect, while the machine is
@@ -757,6 +797,8 @@ int main() {
   RUN_TEST(test_happy_path_arms_and_writes_nothing_more);
   RUN_TEST(test_ack_pacing_floor);
   RUN_TEST(test_no_fresh_idle_zero_staging_writes);
+  RUN_TEST(test_idle_without_new_report_after_home_continues);
+  RUN_TEST(test_lost_state_without_info_never_stages);
   RUN_TEST(test_non_idle_before_staging_aborts);
   RUN_TEST(test_preflight_no_water_and_stale_info);
   RUN_TEST(test_missing_dose_ack_stops);
