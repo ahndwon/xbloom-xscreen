@@ -1,0 +1,101 @@
+// events.h — everything that crosses a task boundary, by value (PLAN.md §3).
+// There is no start / commit / pause / resume message anywhere (§0).
+#pragma once
+#include <freertos/FreeRTOS.h>
+#include <freertos/message_buffer.h>
+#include <freertos/queue.h>
+#include <stdint.h>
+
+#include "xb_machine_fsm.h"
+#include "xb_notify.h"
+#include "xb_tracker.h"
+
+// ---------------- UI -> Machine
+enum class MachineCmdType : uint8_t { Connect, Disconnect, LoadRecipe, Cancel, RefreshInfo, Forget, Acknowledge };
+struct MachineCmd {
+  MachineCmdType type;
+  uint32_t recipeId;  // LoadRecipe
+  bool bypassAcknowledged;  // only meaningful with XB_ALLOW_BYPASS_ACK
+};
+
+// ---------------- UI / portal / machine -> Net
+enum class NetCmdType : uint8_t {
+  WifiConnect, StartPortal, StopPortal, Login, SyncRecipes, AbortSync, ImportShare,
+  Logout, ForgetWifi, ForgetAll, WebSetup, WebSetupOff,
+};
+struct NetCmd {
+  NetCmdType type;
+  char arg[72];  // ImportShare: share id / URL. Login carries NO credentials (CredentialSlot).
+};
+
+// ---------------- -> UI
+enum class AppEvtType : uint8_t {
+  LinkChanged, MachineState, InfoUpdated, LoadStep, LoadArmed, LoadFailed, LoadAmbiguous, LoadNotLoaded,
+  BrewStarted, BrewTerminal, CancelConfirmed, CancelNotConfirmed, CancelLinkLost,
+  SyncStarted, SyncDone, SyncFailed, LoginOk, LoginFailed, ImportDone, ImportFailed,
+  PortalUp, PortalDown, WifiUp, WifiDown, RecipesChanged, Busy, Toast,
+};
+struct AppEvent {
+  AppEvtType type;
+  uint8_t arg;
+  int16_t n;
+  char text[64];
+};
+
+enum class LinkUi : uint8_t { Off, Scanning, Connecting, Ready, Unsupported, NotFound };
+
+// Published by the Machine task at <= 10 Hz (xQueueOverwrite, length 1).
+struct MachineSnapshot {
+  LinkUi link;
+  int8_t rssi;
+  uint16_t mtu;
+  bool stateKnown;
+  uint8_t state;
+  bool canLoad;
+  uint8_t loadBlock;      // xb::LoadFail why canLoad is false
+  bool canCancel;
+  xb::LoadState load;
+  xb::LoadFail lastFail;
+  int8_t loadStep;
+  xb::CancelState cancel;
+  xb::BrewView brew;
+  xb::MachineInfo info;
+  bool infoFresh;
+  uint32_t loadedRecipeId;
+  uint32_t rxOverflow, rxBad, txRejected, txSent;
+  uint32_t nowMs;
+};
+
+enum class WifiUi : uint8_t { Off, Connecting, Up, Failed, Portal };
+struct NetSnapshot {
+  WifiUi wifi;
+  bool haveWifiCreds;
+  bool loggedIn;
+  bool sessionSuspect;
+  char emailMasked[40];
+  bool syncing;
+  uint32_t lastSyncEpoch;
+  uint8_t lastErr;           // xc::CloudErr
+  char lastErrText[64];
+  char portalSsid[33];
+  char portalPass[17];
+  char staIp[16];
+  bool webSetup;
+  char webPin[7];
+  uint16_t recipeCount;
+  uint32_t storeVersion;
+};
+
+struct Queues {
+  QueueHandle_t machineCmd;
+  QueueHandle_t netCmd;
+  QueueHandle_t appEvt;
+  QueueHandle_t machineSnap;  // length 1
+  QueueHandle_t netSnap;      // length 1
+  MessageBufferHandle_t bleRx;
+};
+extern Queues g_q;
+
+void postAppEvent(AppEvtType t, uint8_t arg = 0, int16_t n = 0, const char* text = nullptr);
+bool postNet(NetCmdType t, const char* arg = nullptr);
+bool postMachine(MachineCmdType t, uint32_t recipeId = 0, bool bypassAck = false);

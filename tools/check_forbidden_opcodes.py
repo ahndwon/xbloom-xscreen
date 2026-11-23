@@ -45,8 +45,25 @@ def scan(root):
     return hits
 
 
+def write_sites(root):
+    """Exactly one NimBLE writeValue call in the firmware: BleLink::send (PLAN.md §0)."""
+    sites = []
+    for dirpath, _, files in os.walk(os.path.join(root, "src")):
+        for fn in files:
+            if fn.endswith(EXTS):
+                path = os.path.join(dirpath, fn)
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    for no, line in enumerate(fh, 1):
+                        if re.search(r"\bwriteValue\s*\(", line) and not line.strip().startswith("//"):
+                            sites.append(f"{os.path.relpath(path, root)}:{no}")
+    return sites
+
+
 def main(root):
     hits = scan(root)
+    sites = write_sites(root)
+    if len(sites) != 1 or not sites[0].startswith(os.path.join("src", "machine", "ble_link.cpp")):
+        hits.append("writeValue call sites must be exactly one, in src/machine/ble_link.cpp; found: " + ", ".join(sites))
     if hits:
         sys.stderr.write("FORBIDDEN OPCODE LITERAL(S) FOUND (PLAN.md §0):\n" + "\n".join(hits) + "\n")
         return 1

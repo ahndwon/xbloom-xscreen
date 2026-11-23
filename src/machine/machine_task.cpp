@@ -1,0 +1,258 @@
+#include "machine_task.h"
+
+#include <Arduino.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <string.h>
+
+#include "app/events.h"
+#include "app/radio_arbiter.h"
+#include "app/settings.h"
+#include "ble_link.h"
+#include "net/cloud_client.h"
+#include "net/recipe_store.h"
+#include "xb_codes.h"
+#include "xb_machine_fsm.h"
+
+namespace machine {
+
+namespace {
+constexpr size_t kTxLog = 48, kRxLog = 12;
+TxLogEntry s_tx[kTxLog];
+RxLogEntry s_rxl[kRxLog];
+size_t s_txHead = 0, s_txCount = 0, s_rxHead = 0, s_rxCount = 0;
+portMUX_TYPE s_logMux = portMUX_INITIALIZER_UNLOCKED;
+
+void logTx(void*, const uint8_t* d, size_t n, xb::TxResult r) {
+  TxLogEntry e = {millis(), uint16_t(n >= 5 ? d[3] | (d[4] << 8) : 0), uint8_t(n > 255 ? 255 : n), uint8_t(r)};
+  portENTER_CRITICAL(&s_logMux);
+  s_tx[s_txHead] = e;
+  s_txHead = (s_txHead + 1) % kTxLog;
+  if (s_txCount < kTxLog) ++s_txCount;
+  portEXIT_CRITICAL(&s_logMux);
+#ifdef XB_BENCH
+  Serial.printf("[tx] %08lu code=0x%04X len=%u %s\n", (unsigned long)e.ms, e.code, e.len, xb::txResultName(r));
+#endif
+}
+
+void logRx(const xb::RxFrame& f) {
+  RxLogEntry e = {};
+  e.ms = millis();
+  e.code = f.code;
+  e.len = uint8_t(f.bodyLen > 255 ? 255 : f.bodyLen);
+  const size_t n = f.bodyLen < sizeof e.bytes ? f.bodyLen : sizeof e.bytes;
+  memcpy(e.bytes, f.body, n);
+  if (f.code == xb::EVT_INFO) xb::maskInfoSerialInPlace(e.bytes, n);  // raw serial never stored
+  portENTER_CRITICAL(&s_logMux);
+  s_rxl[s_rxHead] = e;
+  s_rxHead = (s_rxHead + 1) % kRxLog;
+  if (s_rxCount < kRxLog) ++s_rxCount;
+  portEXIT_CRITICAL(&s_logMux);
+}
+
+BleLink s_link;
+LinkUi s_linkUi = LinkUi::Off;
+uint32_t s_loadedId = 0;
+
+void translate(const xb::FsmEvent& e) {
+  using xb::FsmEvt;
+  switch (e.type) {
+    case FsmEvt::LinkReady: postAppEvent(AppEvtType::LinkChanged, uint8_t(LinkUi::Ready)); break;
+    case FsmEvt::LinkUnsupported: postAppEvent(AppEvtType::LinkChanged, uint8_t(LinkUi::Unsupported)); break;
+    case FsmEvt::LinkDown: postAppEvent(AppEvtType::LinkChanged, uint8_t(LinkUi::Connecting)); break;
+    case FsmEvt::StateChanged: postAppEvent(AppEvtType::MachineState, e.arg); break;
+    case FsmEvt::InfoUpdated: postAppEvent(AppEvtType::InfoUpdated); break;
+    case FsmEvt::LoadStep: postAppEvent(AppEvtType::LoadStep, e.arg); break;
+    case FsmEvt::LoadArmed: postAppEvent(AppEvtType::LoadArmed); break;
+    case FsmEvt::LoadFailed: postAppEvent(AppEvtType::LoadFailed, e.arg); break;
+    case FsmEvt::LoadAmbiguous: postAppEvent(AppEvtType::LoadAmbiguous); break;
+    case FsmEvt::LoadNotLoaded: postAppEvent(AppEvtType::LoadNotLoaded); break;
+    case FsmEvt::BrewStarted: postAppEvent(AppEvtType::BrewStarted); break;
+    case FsmEvt::BrewTerminal: postAppEvent(AppEvtType::BrewTerminal, e.arg); break;
+    case FsmEvt::CancelConfirmed: postAppEvent(AppEvtType::CancelConfirmed); break;
+    case FsmEvt::CancelNotConfirmed: postAppEvent(AppEvtType::CancelNotConfirmed); break;
+    case FsmEvt::CancelLinkLost: postAppEvent(AppEvtType::CancelLinkLost); break;
+    case FsmEvt::MachineBrewStarted:
+      // A brew started on the machine (e.g. from the dial) during a sync: abort it at once (§3).
+      cloud::abort();
+      postNet(NetCmdType::AbortSync);
+      radio::tryAcquire(radio::Owner::Machine);
+      break;
+  }
+}
+
+void task(void*) {
+  static xb::TxGate gate(s_link.gateTransport());
+  gate.setLogger(logTx, nullptr);
+  static xb::MachineFsm fsm(gate);
+  s_link.begin(g_q.bleRx);
+
+  bool want = true;
+  uint32_t nextAttempt = 0, backoff = 2000, lastSnap = 0, seenOverflow = 0;
+  int failures = 0;
+  static uint8_t rec[520];
+
+  for (;;) {
+    uint32_t now = millis();
+
+    // ---- link management
+    if (!s_link.connected()) {
+      if (s_link.takeDisconnected()) fsm.onLinkDown(now);
+      if (want && int32_t(now - nextAttempt) >= 0 && !radio::tlsActive()) {
+        s_linkUi = LinkUi::Scanning;
+        char mac[24] = {0}, got[24] = {0};
+        uint8_t type = 0, gotType = 0;
+        settings::machine(mac, sizeof mac, type);
+        bool found = false;
+        const bool ok = s_link.connect(mac, type, got, sizeof got, gotType, found);
+        now = millis();
+        if (ok) {
+          if (strcmp(mac, got) != 0) settings::setMachine(got, gotType);
+          failures = 0;
+          backoff = 2000;
+          s_linkUi = LinkUi::Connecting;
+          fsm.onLinkUp(s_link.mtu(), now);
+        } else {
+          s_linkUi = found ? LinkUi::Connecting : LinkUi::NotFound;  // phone app may hold the link
+          nextAttempt = now + backoff;
+          backoff = backoff < 60000 ? backoff * 2 : 60000;
+          if (++failures % 3 == 0) s_link.restartStack();  // never a silent reboot mid-brew
+        }
+      } else if (!want) {
+        s_linkUi = LinkUi::Off;
+      }
+    } else if (s_link.takeDisconnected()) {
+      fsm.onLinkDown(now);
+    }
+    if (s_link.connected() && fsm.link() == xb::LinkState::Ready) s_linkUi = LinkUi::Ready;
+    if (s_link.connected() && fsm.link() == xb::LinkState::Unsupported) s_linkUi = LinkUi::Unsupported;
+
+    // ---- receive: one ordered consumer of every frame
+    size_t n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, pdMS_TO_TICKS(20));
+    while (n > 0) {
+      size_t off = 0;
+      xb::RxFrame f;
+      xb::RxResult r;
+      while ((r = xb::nextRxFrame(rec, n, off, f)) == xb::RxResult::Ok) {
+        logRx(f);
+        fsm.onFrame(f, millis());
+      }
+      if (r != xb::RxResult::End) fsm.countBadFrame();
+      n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, 0);
+    }
+    const uint32_t ov = s_link.rxOverflow();
+    if (ov != seenOverflow) {
+      seenOverflow = ov;
+      fsm.onRxOverflow(millis());
+    }
+
+    // ---- commands
+    MachineCmd c;
+    while (xQueueReceive(g_q.machineCmd, &c, 0) == pdTRUE) {
+      now = millis();
+      switch (c.type) {
+        case MachineCmdType::Connect: want = true; nextAttempt = now; backoff = 2000; break;
+        case MachineCmdType::Disconnect: want = false; s_link.disconnect(); break;
+        case MachineCmdType::Forget:
+          settings::forgetMachine();
+          s_link.disconnect();
+          want = true;
+          nextAttempt = now + 500;
+          break;
+        case MachineCmdType::RefreshInfo: fsm.requestRefreshInfo(now); break;
+        case MachineCmdType::Acknowledge: fsm.acknowledgeOutcome(); break;
+        case MachineCmdType::Cancel: fsm.requestCancel(now); break;  // user-initiated only
+        case MachineCmdType::LoadRecipe: {
+          xb::Recipe r;
+          if (!store::byId(c.recipeId, r)) {
+            postAppEvent(AppEvtType::LoadFailed, uint8_t(xb::LoadFail::Unsendable));
+            break;
+          }
+          if (r.needsBypassAck && !c.bypassAcknowledged) {
+            postAppEvent(AppEvtType::LoadFailed, uint8_t(xb::LoadFail::Unsendable));
+            break;
+          }
+          if (radio::portalUp()) {
+            postAppEvent(AppEvtType::Busy, 1, 0, "Close Wi-Fi setup first");
+            break;
+          }
+          if (!radio::tryAcquire(radio::Owner::Machine)) {
+            postAppEvent(AppEvtType::Busy, 2, 0, "Sync in progress");  // UI offers "stop sync and send"
+            break;
+          }
+          xb::LoadFail why;
+          if (fsm.requestLoad(r, now, why)) {
+            s_loadedId = r.id;
+          } else {
+            radio::release(radio::Owner::Machine);
+            postAppEvent(AppEvtType::LoadFailed, uint8_t(why));
+          }
+          break;
+        }
+      }
+    }
+
+    // ---- time
+    now = millis();
+    fsm.tick(now);
+    xb::FsmEvent e;
+    while (fsm.popEvent(e)) translate(e);
+
+    // Release the radio once nothing is staged or brewing.
+    const xb::BrewView bv = fsm.tracker().view(now);
+    if (radio::owner() == radio::Owner::Machine && fsm.loadState() == xb::LoadState::None && !bv.active &&
+        bv.phase != xb::BrewPhase::Armed && fsm.cancelState() != xb::CancelState::Requested &&
+        fsm.cancelState() != xb::CancelState::Retrying && !(fsm.stateKnown() && xb::stateIsActive(fsm.state())))
+      radio::release(radio::Owner::Machine);
+
+    // ---- snapshot <= 10 Hz
+    if (now - lastSnap >= 100) {
+      lastSnap = now;
+      MachineSnapshot s = {};
+      s.link = s_linkUi;
+      s.rssi = s_link.connected() ? s_link.rssi() : 0;
+      s.mtu = s_link.mtu();
+      s.stateKnown = fsm.stateKnown();
+      s.state = fsm.state();
+      xb::LoadFail why = xb::LoadFail::None;
+      s.canLoad = fsm.canLoad(&why) && !radio::portalUp();
+      s.loadBlock = uint8_t(why);
+      s.canCancel = fsm.canCancel();
+      s.load = fsm.loadState();
+      s.lastFail = fsm.lastLoadFail();
+      s.loadStep = int8_t(fsm.loadStep());
+      s.cancel = fsm.cancelState();
+      s.brew = bv;
+      s.info = fsm.info();
+      s.infoFresh = fsm.infoFresh(now);
+      s.loadedRecipeId = s_loadedId;
+      s.rxOverflow = fsm.rxOverflows();
+      s.rxBad = fsm.rxBadFrames();
+      s.txRejected = gate.rejectedCount();
+      s.txSent = gate.sentCount();
+      s.nowMs = now;
+      xQueueOverwrite(g_q.machineSnap, &s);
+    }
+  }
+}
+}  // namespace
+
+void start() { xTaskCreatePinnedToCore(task, "machine", 8192, nullptr, 3, nullptr, 1); }
+
+size_t txLog(TxLogEntry* out, size_t n) {
+  portENTER_CRITICAL(&s_logMux);
+  const size_t c = n < s_txCount ? n : s_txCount;
+  for (size_t i = 0; i < c; ++i) out[i] = s_tx[(s_txHead + kTxLog - 1 - i) % kTxLog];
+  portEXIT_CRITICAL(&s_logMux);
+  return c;
+}
+
+size_t rxLog(RxLogEntry* out, size_t n) {
+  portENTER_CRITICAL(&s_logMux);
+  const size_t c = n < s_rxCount ? n : s_rxCount;
+  for (size_t i = 0; i < c; ++i) out[i] = s_rxl[(s_rxHead + kRxLog - 1 - i) % kRxLog];
+  portEXIT_CRITICAL(&s_logMux);
+  return c;
+}
+
+}  // namespace machine

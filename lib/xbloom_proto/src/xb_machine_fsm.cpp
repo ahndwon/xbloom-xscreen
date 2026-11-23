@@ -347,6 +347,7 @@ bool MachineFsm::requestLoad(const Recipe& r, uint32_t now, LoadFail& why) {
   if (frames_.maxLen() + 3 > mtu_) { why = LoadFail::TooLong; return false; }  // never fragmented
   pourCount_ = r.pourCount;
   lastFail_ = LoadFail::None;
+  cancel_ = CancelState::None;  // a previous (finished) cancel outcome does not carry over
   doseWritten_ = false;
   tracker_.reset();
   brewReported_ = false;
