@@ -82,12 +82,15 @@ Notification parseNotification(const RxFrame& f) {
   }
 }
 
+// Info text fields are fixed-width and padded with 0x00 or 0xFF (an unset model is six 0xFF
+// bytes on V12.0D.500, which used to show as "??????" on the home screen). Padding ends the
+// field; any other non-printable byte is dropped, never shown as '?'.
 static void copyAscii(char* dst, size_t cap, const uint8_t* src, size_t n) {
   size_t o = 0;
   for (size_t i = 0; i < n && o + 1 < cap; ++i) {
     const uint8_t c = src[i];
-    if (c == 0) break;
-    dst[o++] = (c >= 0x20 && c < 0x7F) ? char(c) : '?';
+    if (c == 0 || c == 0xFF) break;
+    if (c >= 0x20 && c < 0x7F) dst[o++] = char(c);
   }
   while (o > 0 && dst[o - 1] == ' ') --o;
   dst[o] = '\0';
@@ -116,10 +119,14 @@ MachineInfo decodeInfo(const uint8_t* body, size_t n) {
   mi.weightUnit = body[41];
   // Mode: eight ASCII characters at 51..58; "91327856" -> Easy; other printable -> Pro;
   // non-printable -> Unknown.
+  // V12.0D.500 sends the mode code as four packed bytes instead (91 32 78 56 = Easy, captured on
+  // the owner's machine 2026-11-23). The packed Pro form is not captured yet: stays Unknown.
+  static const uint8_t kEasyPacked[4] = {0x91, 0x32, 0x78, 0x56};
   bool printable = true;
   for (size_t i = 51; i < 59; ++i)
     if (body[i] < 0x20 || body[i] >= 0x7F) printable = false;
-  if (!printable) mi.mode = Mode::Unknown;
+  if (!printable && std::memcmp(body + 51, kEasyPacked, 4) == 0) mi.mode = Mode::Easy;
+  else if (!printable) mi.mode = Mode::Unknown;
   else if (std::memcmp(body + 51, "91327856", 8) == 0) mi.mode = Mode::Easy;
   else mi.mode = Mode::Pro;
   mi.valid = true;

@@ -203,7 +203,7 @@ void fill() {
     const bool knownFw = strcmp(mi.firmware, "V12.0D.500") == 0;
     snprintf(v, sizeof v, "%s%s", mi.firmware, knownFw ? "" : " (untested firmware)");
     row("FIRMWARE", v, knownFw ? theme::text() : theme::warn());
-    row("MODEL", mi.model, theme::text());
+    row("MODEL", mi.model[0] ? mi.model : "Studio (not reported)", theme::text());
     row("SERIAL", mi.serialMasked, theme::dim());
     row("MODE", mi.mode == xb::Mode::Easy ? "[AUTO]  pro" : mi.mode == xb::Mode::Pro ? "auto  [PRO]" : "unknown",
         theme::text());

@@ -111,17 +111,32 @@ static void test_synced_names_are_drawable_at_20_and_28() {
   while (std::getline(ss, line)) {
     if (line.empty() || line[0] == '#') continue;
     ++names;
+    // Names with emoji (outside every font) must come out of the sanitizer drawable and
+    // otherwise intact; every other name must be drawable as-is.
+    bool emoji = false;
+    for (const char* p = line.c_str(); *p;) {
+      size_t n;
+      const uint32_t cp = decodeUtf8(p, &n);
+      if (cp >= 0x1F000 || (cp >= 0x2600 && cp <= 0x27BF && cp != 0x2605 && cp != 0x2606) || cp == 0xFE0F) emoji = true;
+      p += n;
+    }
     for (auto has : {drawable20, drawable28}) {
-      const auto m = missing(line.c_str(), has);
-      char msg[200];
-      std::snprintf(msg, sizeof msg, "U+%04X not drawable in \"%s\"", m.empty() ? 0u : unsigned(m[0]), line.c_str());
-      TEST_ASSERT_TRUE_MESSAGE(m.empty(), msg);
       char out[256];
-      TEST_ASSERT_EQUAL(0, sanitize(line.c_str(), out, sizeof out, has, nullptr));
-      TEST_ASSERT_EQUAL_STRING(line.c_str(), out);
+      const size_t changed = sanitize(line.c_str(), out, sizeof out, has, nullptr);
+      const auto m = missing(out, has);
+      char msg[200];
+      std::snprintf(msg, sizeof msg, "U+%04X not drawable in \"%s\"", m.empty() ? 0u : unsigned(m[0]), out);
+      TEST_ASSERT_TRUE_MESSAGE(m.empty(), msg);
+      TEST_ASSERT_TRUE_MESSAGE(std::strchr(out, '?') == nullptr || std::strchr(line.c_str(), '?'), line.c_str());
+      if (!emoji) {
+        TEST_ASSERT_EQUAL(0, changed);
+        TEST_ASSERT_EQUAL_STRING(line.c_str(), out);
+      } else {
+        TEST_ASSERT_TRUE(changed > 0 && out[0]);
+      }
     }
   }
-  TEST_ASSERT_TRUE(names >= 3);
+  TEST_ASSERT_TRUE(names >= 13);
 }
 
 static void test_sanitize_replaces_or_drops() {

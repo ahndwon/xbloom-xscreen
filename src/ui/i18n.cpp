@@ -104,7 +104,13 @@ void setPref(Pref p) {
 const char* display(const char* txt, const lv_font_t* font, char* buf, size_t cap) {
   const char* t = tr(txt ? txt : "");
   const size_t dropped = sanitize(t, buf, cap, hasGlyph, const_cast<lv_font_t*>(font));
-  (void)dropped;
+  // Diagnostics: which on-screen text lost glyphs (or carries literal '?' runs), first 24 only.
+  static uint8_t logged = 0;
+  if ((dropped || strstr(buf, "??")) && logged < 24) {
+    ++logged;
+    Serial.printf("[i18n] glyphs: %u replaced/dropped, font line_height %d: \"%s\" -> \"%s\"\n", unsigned(dropped),
+                  font ? int(font->line_height) : -1, t, buf);
+  }
   return buf;
 }
 

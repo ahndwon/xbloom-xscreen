@@ -108,6 +108,26 @@ static void test_info_other_modes() {
   TEST_ASSERT_EQUAL(int(Tri::Unknown), int(decodeInfo(body.data(), body.size()).waterOk));
 }
 
+// Real 40521 answer from the owner's machine (V12.0D.500, 2026-11-23; serial already masked in
+// the log): model is six 0xFF filler bytes, mode is the packed Easy code 91 32 78 56.
+static void test_info_real_frame_blank_model_packed_mode() {
+  const auto f = hx("580207499e4b000000c12a2a2a2a2a2a2a2a2a2a2a2a2affffffffffff5631322e30442e3530308076c447010001005d0fdc01010a3c03"
+                    "00004006574391327856da020000e80300007168");
+  std::vector<uint8_t> body(f.begin() + 10, f.end() - 2);
+  TEST_ASSERT_EQUAL(63, body.size());
+  MachineInfo mi = decodeInfo(body.data(), body.size());
+  TEST_ASSERT_TRUE(mi.valid);
+  TEST_ASSERT_EQUAL_STRING("", mi.model);  // was "??????" on the home screen
+  TEST_ASSERT_NULL(std::strchr(mi.model, '?'));
+  TEST_ASSERT_EQUAL_STRING("V12.0D.500", mi.firmware);
+  TEST_ASSERT_EQUAL(int(Mode::Easy), int(mi.mode));
+  TEST_ASSERT_EQUAL(int(Tri::Yes), int(mi.waterOk));
+  TEST_ASSERT_FALSE(mi.tapFeed);
+  // a non-printable byte inside a text field is dropped, never shown as '?'
+  body[13] = 'J'; body[14] = 0x07; body[15] = '1'; body[16] = 0xFF;
+  TEST_ASSERT_EQUAL_STRING("J1", decodeInfo(body.data(), body.size()).model);
+}
+
 static void test_binary_mode_event_separate_decoder() {
   auto v = hx(V_PACKED_MODE_WATER);
   size_t off = 0;
@@ -128,5 +148,6 @@ int main() {
   RUN_TEST(test_info_easy_mode_and_masking);
   RUN_TEST(test_info_other_modes);
   RUN_TEST(test_binary_mode_event_separate_decoder);
+  RUN_TEST(test_info_real_frame_blank_model_packed_mode);
   return UNITY_END();
 }
