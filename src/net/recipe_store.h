@@ -23,8 +23,10 @@ constexpr size_t kMaxAccountRecipes = 2000;  // bound on a synced collection (PS
 
 // Replaces the account cache (only called after BOTH partitions completed). The new file is
 // streamed to a temporary, read back and verified, then renamed over the old one; only after
-// that is the in-memory collection replaced. false = nothing changed, the prior cache is kept.
-bool replaceAccount(const RecipeVec& items, uint32_t member, uint32_t syncedAt);
+// that is the in-memory collection swapped with items. claimCommit runs immediately before the
+// rename and refuses it if cancellation won. false = the prior collection is kept.
+bool replaceAccount(RecipeVec& items, uint32_t member, uint32_t syncedAt,
+                    bool (*cancelled)(), bool (*claimCommit)());
 // share import / manual JSON (kept across logout); false = not stored, collection unchanged.
 bool addLocal(xb::Recipe r);
 uint32_t nextLocalId();

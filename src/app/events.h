@@ -21,7 +21,7 @@ struct MachineCmd {
 
 // ---------------- UI / portal / machine -> Net
 enum class NetCmdType : uint8_t {
-  WifiConnect, StartPortal, StopPortal, Login, SyncRecipes, AbortSync, ImportShare,
+  WifiConnect, StartPortal, StopPortal, Login, SyncRecipes, ImportShare,
   Logout, ForgetWifi, ForgetAll, WebSetup, WebSetupOff,
 };
 struct NetCmd {

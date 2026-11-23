@@ -64,7 +64,6 @@ void backCb(lv_event_t*) { home(); }
 // starts from a fresh idle observation. Still the user's SEND — never an automatic replay of a load.
 void stopSyncCb(lv_event_t*) {
   cloud::abort();
-  postNet(NetCmdType::AbortSync);
   s_retry = true;
   s_retryAt = millis();
   lv_obj_add_flag(s_stopSync, LV_OBJ_FLAG_HIDDEN);

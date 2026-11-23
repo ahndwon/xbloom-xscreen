@@ -41,7 +41,8 @@ struct PageResult {
 };
 using RecipeSink = void (*)(void* ctx, const xb::Recipe& r);
 PageResult parseListPage(int httpStatus, bool jsonOk, JsonVariantConst root, int adaptedModel,
-                         RecipeSink sink, void* ctx, const xb::ValidateOptions& opt = xb::ValidateOptions());
+                         RecipeSink sink, void* ctx, const xb::ValidateOptions& opt = xb::ValidateOptions(),
+                         bool (*cancelled)() = nullptr);
 
 // Public detail envelope {result, recipeVo:{...}, shareMemberName, ...}.
 Envelope parseDetail(int httpStatus, bool jsonOk, JsonVariantConst root, xb::Recipe& out,

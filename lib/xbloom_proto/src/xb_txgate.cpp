@@ -104,7 +104,10 @@ TxResult TxGate::write(const uint8_t* data, size_t len) {
   TxResult r = check(data, len, code);
   if (r == TxResult::Sent) {
     if (code == CMD_CANCEL) cancelToken_ = false;  // one-shot
-    if (!t_.send(data, len)) r = TxResult::TransportFail;
+    const bool requireDrainedRx = phase_ == GatePhase::Staging ||
+        (code == CMD_STATUS_QUERY && phase_ != GatePhase::Cancelling) ||
+        (code == CMD_INFO_REQUEST && phase_ == GatePhase::Loading);
+    if (!t_.send(data, len, requireDrainedRx)) r = TxResult::TransportFail;
   }
   if (r == TxResult::Sent) {
     ++sent_;

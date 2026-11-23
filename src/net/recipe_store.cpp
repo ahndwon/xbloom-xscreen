@@ -46,23 +46,25 @@ struct FileSink {
   File* f;
   uint32_t hash;
   size_t n;
+  bool (*cancelled)();
 };
 bool fileWrite(void* ctx, const char* d, size_t n) {
   FileSink* s = static_cast<FileSink*>(ctx);
+  if (s->cancelled && s->cancelled()) return false;
   for (size_t i = 0; i < n; ++i) s->hash = (s->hash ^ uint8_t(d[i])) * 16777619u;
   s->n += n;
   return s->f->write(reinterpret_cast<const uint8_t*>(d), n) == n;
 }
 
 // Re-reads the file and checks its length and FNV-1a against what the encoder produced.
-bool verifyFile(const char* path, size_t n, uint32_t hash) {
+bool verifyFile(const char* path, size_t n, uint32_t hash, bool (*cancelled)()) {
   File f = LittleFS.open(path, "r");
   if (!f) return false;
   if (f.size() != n) { f.close(); return false; }
   uint8_t buf[256];
   uint32_t h = 2166136261u;
   size_t got = 0;
-  for (;;) {
+  while (!cancelled || !cancelled()) {
     const int k = f.read(buf, sizeof buf);
     if (k <= 0) break;
     for (int i = 0; i < k; ++i) h = (h ^ buf[i]) * 16777619u;
@@ -75,12 +77,13 @@ bool verifyFile(const char* path, size_t n, uint32_t hash) {
 // Streams the cache to path.tmp, verifies it, then replaces path. Never deletes the committed
 // copy first: rename over the target; if the FS refuses, a two-generation swap via path.bak that
 // load() can recover from after a power cut.
-bool writeCache(const char* path, uint32_t member, uint32_t syncedAt, const xb::Recipe* items, size_t n) {
-  if (!s_fsOk) return false;
+bool writeCache(const char* path, uint32_t member, uint32_t syncedAt, const xb::Recipe* items, size_t n,
+                bool (*cancelled)() = nullptr, bool (*claimCommit)() = nullptr) {
+  if (!s_fsOk || (cancelled && cancelled())) return false;
   const std::string tmp = std::string(path) + ".tmp", bak = std::string(path) + ".bak";
   File f = LittleFS.open(tmp.c_str(), "w");
   if (!f) return false;
-  FileSink sink{&f, 2166136261u, 0};
+  FileSink sink{&f, 2166136261u, 0, cancelled};
   bool ok = false;
   try {
     ok = xc::encodeCacheStream(member, syncedAt, items, n, fileWrite, &sink);
@@ -88,7 +91,7 @@ bool writeCache(const char* path, uint32_t member, uint32_t syncedAt, const xb::
     ok = false;
   }
   f.close();
-  if (!ok || !verifyFile(tmp.c_str(), sink.n, sink.hash)) {
+  if (!ok || !verifyFile(tmp.c_str(), sink.n, sink.hash, cancelled) || (claimCommit && !claimCommit())) {
     LittleFS.remove(tmp.c_str());
     return false;
   }
@@ -196,21 +199,20 @@ bool byId(uint32_t id, xb::Recipe& out) {
   return false;
 }
 
-bool replaceAccount(const RecipeVec& items, uint32_t member, uint32_t syncedAt) {
+bool replaceAccount(RecipeVec& items, uint32_t member, uint32_t syncedAt,
+                    bool (*cancelled)(), bool (*claimCommit)()) {
   if (items.size() > kMaxAccountRecipes) return false;
   // Streamed straight from the collection: no second full copy, no full JSON tree.
-  if (!writeCache(kAccountPath, member, syncedAt, items.data(), items.size())) return false;
   try {
-    RecipeVec fresh(items);
-    Lock l;
-    s_account->swap(fresh);
-    s_member = member;
-    s_lastSync = syncedAt;
-    ++s_version;
+    if (!writeCache(kAccountPath, member, syncedAt, items.data(), items.size(), cancelled, claimCommit)) return false;
   } catch (...) {
-    // File committed, memory not: the next boot loads the new file; keep serving the old list.
     return false;
   }
+  Lock l;
+  s_account->swap(items);
+  s_member = member;
+  s_lastSync = syncedAt;
+  ++s_version;
   return true;
 }
 

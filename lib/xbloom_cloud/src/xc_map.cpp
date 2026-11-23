@@ -226,7 +226,7 @@ void makeDetailFilter(JsonDocument& f) {
 }
 
 PageResult parseListPage(int httpStatus, bool jsonOk, JsonVariantConst root, int adaptedModel, RecipeSink sink,
-                         void* ctx, const xb::ValidateOptions& opt) {
+                         void* ctx, const xb::ValidateOptions& opt, bool (*cancelled)()) {
   PageResult r;
   r.env = classify(httpStatus, jsonOk, root);
   if (r.env.err != CloudErr::None) return r;
@@ -247,6 +247,10 @@ PageResult parseListPage(int httpStatus, bool jsonOk, JsonVariantConst root, int
     return r;
   }
   for (JsonVariantConst row : list.as<JsonArrayConst>()) {
+    if (cancelled && cancelled()) {
+      r.env.err = CloudErr::Network;
+      return r;
+    }
     ++r.rows;
     xb::Recipe rec;
     MapIssues iss;

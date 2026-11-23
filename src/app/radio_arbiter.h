@@ -9,6 +9,7 @@ enum class Owner : uint8_t { Idle, Net, Machine };
 
 void begin();
 bool tryAcquire(Owner o);   // false if the other side holds it
+void noteMachineActivity();  // a physical start can take place while Net owns the radio
 void release(Owner o);
 Owner owner();
 // TLS handshake in progress: the Machine task does not start a BLE scan meanwhile.

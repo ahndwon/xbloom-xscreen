@@ -31,13 +31,16 @@ class BleLink : private xb::Transport {
   uint16_t mtu() const { return mtu_; }
   int8_t rssi();
   uint32_t rxOverflow() const;
+  uint32_t rxEpoch() const;
+  void noteRxDrained(uint32_t epoch) { drainedEpoch_ = epoch; }
   uint32_t generation() const;       // generation of the current (or last) connection
   AttachFail lastAttachFail() const { return attachFail_; }
   xb::Transport& gateTransport() { return *this; }
 
  private:
-  bool send(const uint8_t* data, size_t len) override;
+  bool send(const uint8_t* data, size_t len, bool requireDrainedRx) override;
   bool attach();
   uint16_t mtu_ = 23;
+  uint32_t drainedEpoch_ = 1;  // an odd epoch cannot authorize a state-dependent write
   AttachFail attachFail_ = AttachFail::None;
 };

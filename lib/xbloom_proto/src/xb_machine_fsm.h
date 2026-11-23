@@ -45,7 +45,6 @@ enum class FsmEvt : uint8_t {
   LinkReady, LinkUnsupported, LinkDown, StateChanged, InfoUpdated,
   LoadStep, LoadArmed, LoadFailed, LoadAmbiguous, LoadNotLoaded,
   BrewStarted, BrewTerminal, CancelConfirmed, CancelNotConfirmed, CancelLinkLost,
-  MachineBrewStarted,   // a brew started on the machine (e.g. from the dial) — abort sync
 };
 
 struct FsmEvent {
@@ -119,7 +118,12 @@ class MachineFsm {
   uint32_t rxBadFrames() const { return rxBad_; }
   uint32_t staleFramesDropped() const { return staleDropped_; }
   uint32_t generation() const { return gen_; }
-  void countBadFrame() { ++rxBad_; }
+  void onBadFrame();
+  bool takeMachineBrewStarted() {
+    const bool started = machineBrewStarted_;
+    machineBrewStarted_ = false;
+    return started;
+  }
 
  private:
   // WaitState: A4 sent, waiting for the first state. IdleSeen: that state was idle; 8022 is sent
@@ -140,7 +144,8 @@ class MachineFsm {
   void cancelTick(uint32_t now);
   void checkTracker(uint32_t now);
   void sessionDone();
-  bool afterStep(uint32_t now) const { return int32_t(now - stepAt_) >= 0; }
+  void onRxLoss();
+  bool afterStep(uint32_t now) const { return int32_t(now - stepAt_) > 0; }
   bool loadWriting() const {
     return load_ == LoadState::Handshake || load_ == LoadState::Settle || load_ == LoadState::InfoWait ||
            load_ == LoadState::StageDose || load_ == LoadState::StageCup;
@@ -151,6 +156,7 @@ class MachineFsm {
   LinkState link_ = LinkState::Down;
   size_t mtu_ = 23;
   bool stateKnown_ = false;
+  bool machineBrewStarted_ = false;  // safety signal independent of the lossy UI event queue
   uint8_t state_ = 0;
   uint32_t stateAt_ = 0;
   MachineInfo info_;

@@ -85,9 +85,9 @@ void MachineFsm::onLinkUp(size_t mtu, uint32_t now, uint32_t gen) {
     TxFrame f;
     buildHandshake(f);
     stepAt_ = now;
-    send(f);
-    sess_ = Sess::WaitState;
     sessAt_ = now;
+    if (send(f)) sess_ = Sess::WaitState;
+    else sessionDone();
   } else {
     // Reconnecting into an armed/brewing session we know about: observe only, no handshake.
     sess_ = Sess::Done;
@@ -126,9 +126,17 @@ void MachineFsm::onLinkDown(uint32_t now) {
   push(FsmEvt::LinkDown);
 }
 
-void MachineFsm::onRxOverflow(uint32_t now) {
-  (void)now;
+void MachineFsm::onRxOverflow(uint32_t) {
   ++rxOverflow_;
+  onRxLoss();
+}
+
+void MachineFsm::onBadFrame() {
+  ++rxBad_;
+  onRxLoss();
+}
+
+void MachineFsm::onRxLoss() {
   stateKnown_ = false;  // a control frame may have been lost: state Unknown until re-read
   gate_.forgetState();
   tracker_.onGap();
@@ -186,12 +194,14 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
       onState(n.u8, now);
       break;
     case NKind::Info:
+      if (load_ == LoadState::InfoWait && !afterStep(now)) break;
       info_ = decodeInfo(f.body, f.bodyLen);
       infoAt_ = now ? now : 1;
       if (load_ == LoadState::InfoWait) infoSinceRequest_ = true;
       push(FsmEvt::InfoUpdated);
       break;
     case NKind::InfoShort:
+      if (load_ == LoadState::InfoWait && !afterStep(now)) break;
       info_ = MachineInfo();  // malformed -> Unknown, fails preflight closed
       infoAt_ = now ? now : 1;
       if (load_ == LoadState::InfoWait) infoSinceRequest_ = true;
@@ -285,13 +295,13 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
     push(FsmEvt::CancelConfirmed);
   }
 
-  if (!wasActive && stateIsActive(s) && load_ == LoadState::None) push(FsmEvt::MachineBrewStarted, s);
+  if (!wasActive && stateIsActive(s) && load_ == LoadState::None) machineBrewStarted_ = true;
 
   // Session start: the first state after A4 decides whether 8022 may be sent. The write itself
   // is deferred to tick(), after every queued frame has been consumed.
   if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen) {
     if (idle) {
-      if (sess_ == Sess::WaitState) sess_ = Sess::IdleSeen;
+      if (sess_ == Sess::WaitState && int32_t(now - sessAt_) > 0) sess_ = Sess::IdleSeen;
     } else {
       sessionDone();  // non-idle: send nothing more, track passively
     }
@@ -308,7 +318,7 @@ void MachineFsm::onBrewEvent(const Notification& n, uint32_t now) {
   } else if (load_ == LoadState::Armed) {
     load_ = LoadState::Brewing;
   } else if (load_ == LoadState::None && !tracker_.view(now).active) {
-    push(FsmEvt::MachineBrewStarted, 0);
+    machineBrewStarted_ = true;
   }
 }
 
@@ -474,12 +484,15 @@ void MachineFsm::tick(uint32_t now) {
     if (sess_ == Sess::IdleSeen) {
       // Every frame queued so far has been consumed and the latest state is still idle.
       updateGate();
-      if (stateKnown_ && isIdleState(state_)) {
+      if (now - sessAt_ <= t_.sessionStateWaitMs && stateKnown_ && isIdleState(state_)) {
         TxFrame f;
         buildStatusQuery(f);
-        send(f);
-        sess_ = Sess::Home;
-        sessAt_ = now;
+        if (send(f)) {
+          sess_ = Sess::Home;
+          sessAt_ = now;
+        } else {
+          sessionDone();
+        }
       } else {
         sessionDone();
       }
@@ -512,11 +525,11 @@ void MachineFsm::tick(uint32_t now) {
 void MachineFsm::loadTick(uint32_t now) {
   const uint32_t dt = now - stepAt_;
   switch (load_) {
-    case LoadState::Handshake:
+    case LoadState::Handshake: {
       // 8022 means "back to home": send it only on an idle report that arrived after this
       // load's own A4 (never on cached, arbitrarily old evidence). No such report -> stop, unwritten.
-      if (dt >= t_.handshakeWaitMs && !(idleSinceA4_ && stateKnown_ && isIdleState(state_))) {
-        const uint32_t limit = t_.sessionStateWaitMs > t_.handshakeWaitMs ? t_.sessionStateWaitMs : t_.handshakeWaitMs;
+      const uint32_t limit = t_.sessionStateWaitMs > t_.handshakeWaitMs ? t_.sessionStateWaitMs : t_.handshakeWaitMs;
+      if (dt > limit || !(idleSinceA4_ && stateKnown_ && isIdleState(state_))) {
         if (dt >= limit) failLoad(LoadFail::NotIdle);
         break;
       }
@@ -530,6 +543,7 @@ void MachineFsm::loadTick(uint32_t now) {
         load_ = LoadState::Settle;
       }
       break;
+    }
     case LoadState::Settle:
       if (dt >= t_.settleMs) {
         if (!freshIdle_) { failLoad(LoadFail::NotIdle); return; }
@@ -545,7 +559,9 @@ void MachineFsm::loadTick(uint32_t now) {
       }
       break;
     case LoadState::InfoWait:
-      if (infoSinceRequest_) {
+      if (dt >= t_.infoWaitMs) {
+        failLoad(LoadFail::Preflight);
+      } else if (infoSinceRequest_) {
         if (!stateKnown_ || !isIdleState(state_)) { failLoad(LoadFail::NotIdle); return; }
         if (!info_.valid || info_.mode == Mode::Unknown) { failLoad(LoadFail::Preflight); return; }
         if (!info_.tapFeed && info_.waterOk == Tri::No) { failLoad(LoadFail::NoWater); return; }
@@ -560,8 +576,6 @@ void MachineFsm::loadTick(uint32_t now) {
         stepAt_ = now;
         doseWritten_ = true;
         if (!send(frames_.frames[1])) { toAmbiguous(); return; }
-      } else if (dt >= t_.infoWaitMs) {
-        failLoad(LoadFail::Preflight);
       }
       break;
     case LoadState::StageDose:

@@ -49,7 +49,7 @@ class Transport {
 
  private:
   friend class TxGate;
-  virtual bool send(const uint8_t* data, size_t len) = 0;
+  virtual bool send(const uint8_t* data, size_t len, bool requireDrainedRx) = 0;
 };
 
 enum class TxResult : uint8_t {

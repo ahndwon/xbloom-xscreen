@@ -449,6 +449,60 @@ static void test_stale_idle_never_sends_home() {
   TEST_ASSERT_EQUAL(0, stagingWrites(h));
 }
 
+static void test_delayed_tick_cannot_send_home() {
+  Harness h;
+  h.connectIdle();
+  const size_t homes = h.countCode(CMD_STATUS_QUERY);
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.now += 100;
+  h.state(0x01);
+  h.now += 2000;
+  h.fsm.tick(h.now);
+  TEST_ASSERT_EQUAL(homes, h.countCode(CMD_STATUS_QUERY));
+  TEST_ASSERT_EQUAL(int(LoadFail::NotIdle), int(h.fsm.lastLoadFail()));
+}
+
+static void test_session_idle_queued_before_handshake_does_not_send_home() {
+  Harness h;
+  h.fsm.onLinkUp(247, h.now, 7);
+  h.feedGen(rxFrame(EVT_STATE, {0x01, 0, 0, 0}), 7, h.now - 1);
+  h.advance(1500);
+  assertCodes(h, {CMD_HANDSHAKE});
+}
+
+static void test_preflight_reply_queued_before_request_does_not_stage() {
+  Harness h;
+  h.connectIdle();
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(sendable(), h.now, why));
+  h.state(0x01);
+  h.advance(500);
+  h.state(0x01);
+  h.advance(2000);  // just sent the preflight request
+  const uint32_t requestAt = h.now;
+  h.now -= 10;
+  h.info();
+  h.now = requestAt;
+  h.advance(2100);
+  TEST_ASSERT_EQUAL(0, stagingWrites(h));
+  TEST_ASSERT_EQUAL(int(LoadFail::Preflight), int(h.fsm.lastLoadFail()));
+}
+
+static void test_bad_record_after_cup_ack_invalidates_staging() {
+  Harness h;
+  h.connectIdle();
+  loadToDose(h);
+  h.ack(CMD_BYPASS_DOSE);
+  h.advance(400);
+  h.ack(CMD_SET_CUP);
+  h.fsm.onBadFrame();  // e.g. the next frame in the notification failed its CRC
+  h.advance(400);
+  TEST_ASSERT_EQUAL(0, h.countCode(CMD_POURS_GRIND));
+  TEST_ASSERT_EQUAL(1, h.fsm.rxBadFrames());
+  TEST_ASSERT_EQUAL(int(LoadState::Ambiguous), int(h.fsm.loadState()));
+}
+
 // An idle that arrived before the A4 (but is processed after it) is not fresh evidence; nor is
 // an idle that arrived before the 8022 but is processed during settle.
 static void test_idle_arrived_before_write_is_not_fresh() {
@@ -555,6 +609,23 @@ static void test_pre_blob_armed_state_drops_pending_write() {
   }
 }
 
+static void test_arming_state_must_be_after_blob_with_unambiguous_time() {
+  Harness h;
+  h.connectIdle();
+  loadToDose(h);
+  h.ack(CMD_BYPASS_DOSE);
+  h.advance(400);
+  h.ack(CMD_SET_CUP);
+  h.advance(400);
+  h.feedGen(rxFrame(EVT_STATE, {ST_ARMED, 0, 0, 0}), 0, h.now);
+  h.ack(CMD_POURS_GRIND);
+  h.advance(100);
+  TEST_ASSERT_EQUAL(int(LoadState::ArmWait), int(h.fsm.loadState()));
+  h.state(ST_ARMED);
+  h.advance(100);
+  TEST_ASSERT_EQUAL(int(LoadState::Armed), int(h.fsm.loadState()));
+}
+
 // The terminal result is frozen with the outcome; later frames/acknowledge do not change it.
 static void test_terminal_result_is_frozen_with_seq() {
   Harness h;
@@ -607,10 +678,15 @@ int main() {
   RUN_TEST(test_overflow_before_each_write);
   RUN_TEST(test_gate_rejects_staging_with_unknown_state);
   RUN_TEST(test_stale_idle_never_sends_home);
+  RUN_TEST(test_delayed_tick_cannot_send_home);
+  RUN_TEST(test_session_idle_queued_before_handshake_does_not_send_home);
+  RUN_TEST(test_preflight_reply_queued_before_request_does_not_stage);
+  RUN_TEST(test_bad_record_after_cup_ack_invalidates_staging);
   RUN_TEST(test_idle_arrived_before_write_is_not_fresh);
   RUN_TEST(test_reconnect_with_queued_prior_generation_idle);
   RUN_TEST(test_session_home_deferred_until_batch_consumed);
   RUN_TEST(test_pre_blob_armed_state_drops_pending_write);
+  RUN_TEST(test_arming_state_must_be_after_blob_with_unambiguous_time);
   RUN_TEST(test_terminal_result_is_frozen_with_seq);
   return UNITY_END();
 }

@@ -23,7 +23,6 @@ namespace net {
 namespace {
 constexpr uint32_t kPortalIdleMs = 10UL * 60UL * 1000UL;
 constexpr uint32_t kPortalMaxMs = 30UL * 60UL * 1000UL;  // hard expiry, status polling cannot extend it
-constexpr uint32_t kWebSetupMs = 10UL * 60UL * 1000UL;
 
 xc::Session s_session;
 char s_email[96] = "";
@@ -32,7 +31,6 @@ bool s_syncing = false;
 xc::CloudErr s_lastErr = xc::CloudErr::None;
 char s_lastErrText[64] = "";
 char s_apSsid[33] = "", s_apPass[17] = "";
-uint32_t s_webSetupAt = 0;
 WifiUi s_wifi = WifiUi::Off;
 uint32_t s_portalCloseAt = 0;  // close the SoftAP portal shortly after a successful login
 
@@ -52,6 +50,7 @@ void setErr(xc::CloudErr e, const char* where, int http = 0, const char* info = 
 }
 
 bool keepWifi() { return portal::mode() != portal::Mode::Off; }
+void publish();
 
 void wifiDoneIfIdle() {
   if (!keepWifi()) {
@@ -61,10 +60,10 @@ void wifiDoneIfIdle() {
   }
 }
 
-bool ensureOnline() {
+bool ensureOnline(bool (*cancelled)() = nullptr) {
   if (!wifi::staUp()) {
     s_wifi = WifiUi::Connecting;
-    if (!wifi::staConnect(20000)) {
+    if (!wifi::staConnect(20000, cancelled)) {
       s_wifi = WifiUi::Failed;
       setErr(xc::CloudErr::Network, "Wi-Fi");
       return false;
@@ -72,7 +71,7 @@ bool ensureOnline() {
     s_wifi = WifiUi::Up;
     postAppEvent(AppEvtType::WifiUp);
   }
-  if (!wifi::syncTime(10000)) {
+  if (!wifi::syncTime(10000, cancelled)) {
     setErr(xc::CloudErr::Time, "Clock");
     return false;
   }
@@ -101,7 +100,7 @@ struct SyncAcc {
 };
 void collect(void* ctx, const xb::Recipe& r) {
   SyncAcc* a = static_cast<SyncAcc*>(ctx);
-  if (a->overflow) return;
+  if (a->overflow || cloud::aborted()) return;
   for (const auto& x : *a->v)
     if (x.id == r.id) { ++a->dupes; return; }
   if (a->v->size() >= store::kMaxAccountRecipes) { a->overflow = true; return; }
@@ -131,18 +130,23 @@ xc::PageResult fetchPage(void* ctx, int model, int page) {
 // Both partitions must complete or the previous cache stays (PLAN.md §5.3).
 void doSync() {
   if (!s_session.valid()) { setErr(xc::CloudErr::Shape, "Sync", 0, nullptr); return; }
-  cloud::clearAbort();  // before acquiring: an abort raised after this point always counts
+  cloud::Operation operation;  // cancellation applies as soon as the radio can be acquired
   if (!acquire("Sync")) return;
   s_syncing = true;
+  publish();
   postAppEvent(AppEvtType::SyncStarted);
   auto finish = [&](bool failed) {
+    if (cloud::aborted()) {
+      s_lastErr = xc::CloudErr::Network;
+      strlcpy(s_lastErrText, "Sync stopped", sizeof s_lastErrText);
+      failed = true;
+    }
     if (failed) postAppEvent(AppEvtType::SyncFailed, uint8_t(s_lastErr), 0, s_lastErrText);
     s_syncing = false;
     radio::release(radio::Owner::Net);
     wifiDoneIfIdle();
   };
-  if (!ensureOnline()) { finish(true); return; }
-  if (cloud::aborted()) { setErr(xc::CloudErr::Network, "Sync", 0, nullptr); strlcpy(s_lastErrText, "Sync stopped: machine in use", sizeof s_lastErrText); finish(true); return; }
+  if (!ensureOnline(cloud::aborted) || cloud::aborted()) { finish(true); return; }
   store::RecipeVec* acc = new (std::nothrow) store::RecipeVec();
   if (!acc) { setErr(xc::CloudErr::NoMemory, "Sync"); finish(true); return; }
   SyncAcc sa{acc};
@@ -155,7 +159,9 @@ void doSync() {
     o.err = xc::CloudErr::NoMemory;
   }
   bool ok = o.ok && !sa.overflow;
-  if (!o.ok) {
+  if (cloud::aborted()) {
+    ok = false;
+  } else if (!o.ok) {
     char where[24];
     snprintf(where, sizeof where, "%s list", o.failedModel == 2 ? "Original" : "Studio");
     setErr(o.err, where, sa.last.http, sa.last.info);
@@ -163,13 +169,9 @@ void doSync() {
   } else if (sa.overflow) {
     setErr(xc::CloudErr::NoMemory, "Sync");
   }
-  // A machine start during the final request/parse must not commit a "successful" sync.
-  if (ok && cloud::aborted()) {
-    ok = false;
-    setErr(xc::CloudErr::Network, "Sync");
-    strlcpy(s_lastErrText, "Sync stopped: machine in use", sizeof s_lastErrText);
-  }
-  if (ok && !store::replaceAccount(*acc, s_session.memberId, uint32_t(time(nullptr)))) {
+  const size_t syncedCount = acc->size();
+  if (ok && !store::replaceAccount(*acc, s_session.memberId, uint32_t(time(nullptr)),
+                                   cloud::aborted, cloud::claimCommit)) {
     ok = false;  // storage failed: prior cache and collection kept
     setErr(xc::CloudErr::NoMemory, "Sync");
     strlcpy(s_lastErrText, "Sync: could not save recipes (storage)", sizeof s_lastErrText);
@@ -177,7 +179,7 @@ void doSync() {
   if (ok) {
     setErr(xc::CloudErr::None, "");
     s_suspect = false;
-    postAppEvent(AppEvtType::SyncDone, 0, int16_t(acc->size()));
+    postAppEvent(AppEvtType::SyncDone, 0, int16_t(syncedCount));
     const int skipped = o.unreadable + sa.dupes;
     if (skipped) {
       char m[48];
@@ -197,19 +199,20 @@ void doLogin() {
     postAppEvent(AppEvtType::LoginFailed, uint8_t(xc::CloudErr::Format), 0, "No credentials");
     return;
   }
-  if (!acquire("Login")) { creds::zero(pass, sizeof pass); return; }
-  if (!ensureOnline()) {
-    creds::zero(pass, sizeof pass);
-    radio::release(radio::Owner::Net);
-    postAppEvent(AppEvtType::LoginFailed, uint8_t(s_lastErr), 0, s_lastErrText);
-    portal::setStatus(s_lastErrText);
-    wifiDoneIfIdle();
-    return;
-  }
   xc::Session fresh;
-  cloud::Result r = cloud::login(email, pass, fresh);  // zeroizes pass + body on every path
+  cloud::Result r;
+  {
+    cloud::Operation operation;
+    if (!acquire("Login")) { creds::zero(pass, sizeof pass); return; }
+    if (ensureOnline(cloud::aborted)) {
+      r = cloud::login(email, pass, fresh);  // zeroizes pass + body on every path
+    } else {
+      r.err = s_lastErr;
+    }
+    if (cloud::aborted()) r.err = xc::CloudErr::Network;
+    radio::release(radio::Owner::Net);
+  }
   creds::zero(pass, sizeof pass);
-  radio::release(radio::Owner::Net);
   if (r.err != xc::CloudErr::None) {
     // Rejected = wrong credentials: nothing stored, no second attempt of any kind.
     setErr(r.err, "Login", r.http, r.info);
@@ -243,8 +246,9 @@ void doImport(const char* arg) {
     postAppEvent(AppEvtType::ImportFailed, 0, 0, "Invalid share link");
     return;
   }
+  cloud::Operation operation;
   if (!acquire("Import")) return;
-  if (!ensureOnline()) {
+  if (!ensureOnline(cloud::aborted)) {
     radio::release(radio::Owner::Net);
     postAppEvent(AppEvtType::ImportFailed, uint8_t(s_lastErr), 0, s_lastErrText);
     wifiDoneIfIdle();
@@ -349,7 +353,6 @@ void task(void*) {
         case NetCmdType::StopPortal: stopPortal(); break;
         case NetCmdType::Login: doLogin(); break;
         case NetCmdType::SyncRecipes: doSync(); break;
-        case NetCmdType::AbortSync: cloud::abort(); break;
         case NetCmdType::ImportShare: doImport(c.arg); break;
         case NetCmdType::Logout:
           actions::logout();
@@ -373,20 +376,21 @@ void task(void*) {
           delay(300);
           ESP.restart();
           break;
-        case NetCmdType::WebSetup:
+        case NetCmdType::WebSetup: {
           // Hold Net ownership for the whole bring-up, and mark setup open atomically against a
           // machine load before releasing it (loads stay disabled while web setup is open).
+          cloud::Operation operation;
           if (!acquire("Web setup")) break;
           if (!radio::tryStartPortal()) { radio::release(radio::Owner::Net); break; }
-          if (ensureOnline()) {
+          if (ensureOnline(cloud::aborted) && !cloud::aborted()) {
             portal::start(portal::Mode::StaWebSetup);
-            s_webSetupAt = millis();
           } else {
-            radio::setPortalUp(false);
+            radio::setPortalUp(keepWifi());
             wifiDoneIfIdle();
           }
           radio::release(radio::Owner::Net);
           break;
+        }
         case NetCmdType::WebSetupOff:
           portal::stop();
           radio::setPortalUp(false);
@@ -400,7 +404,7 @@ void task(void*) {
       s_portalCloseAt = 0;
       stopPortal();
     }
-    if (portal::mode() == portal::Mode::StaWebSetup && millis() - s_webSetupAt > kWebSetupMs) {
+    if (portal::staExpired()) {
       portal::stop();
       radio::setPortalUp(false);
       wifiDoneIfIdle();

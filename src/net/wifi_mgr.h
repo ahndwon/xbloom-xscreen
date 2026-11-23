@@ -5,9 +5,9 @@
 namespace wifi {
 
 void begin();
-bool staConnect(uint32_t timeoutMs);   // credentials from NVS
+bool staConnect(uint32_t timeoutMs, bool (*cancelled)() = nullptr);  // credentials from NVS
 bool staUp();
-bool syncTime(uint32_t timeoutMs);     // SNTP; on success writes the RTC; else falls back to the RTC
+bool syncTime(uint32_t timeoutMs, bool (*cancelled)() = nullptr);    // SNTP with RTC fallback
 void restoreTimeFromRtc();
 bool apStart(char* ssidOut, char* passOut);  // per-session random WPA2 passphrase; AP+STA
 void apStop();

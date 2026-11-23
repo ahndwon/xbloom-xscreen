@@ -1,0 +1,301 @@
+#include "cloud_tls.h"
+
+#include <Arduino.h>
+#include <esp_crt_bundle.h>
+#include <lwip/dns.h>
+#include <lwip/sockets.h>
+#include <lwip/tcpip.h>
+#include <time.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstring>
+
+#include "app/radio_arbiter.h"
+#include "cloud_client.h"
+
+extern const uint8_t rootca_crt_bundle_start[] asm("_binary_data_x509_crt_bundle_bin_start");
+extern const uint8_t rootca_crt_bundle_end[] asm("_binary_data_x509_crt_bundle_bin_end");
+
+namespace cloud {
+namespace {
+constexpr uint32_t kPollMs = 10;
+constexpr uint32_t kDnsMs = 5000;
+constexpr uint32_t kConnectMs = 5000;
+constexpr uint32_t kHandshakeMs = 15000;
+constexpr uint32_t kIoMs = 30000;  // whole HTTP exchange, even if a peer keeps trickling bytes
+
+// lwIP runs DNS on its own task. Static storage lets the Net task return immediately from
+// an aborted lookup. A late result cannot touch a closed connection or its stack.
+enum class DnsState { Idle, Pending, Ready, Failed };
+std::atomic<DnsState> s_dns{DnsState::Idle};
+uint32_t s_addr = 0;  // published by s_dns; only the Net task consumes it
+
+void dnsDone(const char*, const ip_addr_t* ip, void*) {
+  if (ip && IP_IS_V4(ip)) {
+    s_addr = ip4_addr_get_u32(ip_2_ip4(ip));
+    s_dns.store(DnsState::Ready);
+  } else {
+    s_dns.store(DnsState::Failed);
+  }
+}
+
+void startDns(void*) {
+  ip_addr_t ip;
+  const err_t err = dns_gethostbyname_addrtype(xc::kHost, &ip, dnsDone, nullptr, LWIP_DNS_ADDRTYPE_IPV4);
+  if (err == ERR_OK) dnsDone(nullptr, &ip, nullptr);
+  else if (err != ERR_INPROGRESS) dnsDone(nullptr, nullptr, nullptr);
+}
+
+bool resolve(uint32_t& addr) {
+  if (aborted()) return false;
+  auto idle = DnsState::Idle;
+  if (s_dns.compare_exchange_strong(idle, DnsState::Pending) &&
+      tcpip_try_callback(startDns, nullptr) != ERR_OK) {
+    s_dns.store(DnsState::Idle);
+    return false;
+  }
+  const uint32_t started = millis();
+  while (!aborted() && millis() - started < kDnsMs) {
+    const auto state = s_dns.load();
+    if (state == DnsState::Ready || state == DnsState::Failed) {
+      if (state == DnsState::Ready) addr = s_addr;
+      s_dns.store(DnsState::Idle);
+      return state == DnsState::Ready;
+    }
+    delay(kPollMs);
+  }
+  return false;
+}
+
+bool connectSocket(mbedtls_net_context& net) {
+  sockaddr_in peer{};
+  peer.sin_family = AF_INET;
+  peer.sin_port = htons(443);
+  if (!resolve(peer.sin_addr.s_addr) || aborted()) return false;
+  net.fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  if (net.fd < 0 || mbedtls_net_set_nonblock(&net) != 0) return false;
+  // lwIP also uses SO_SNDTIMEO for close retries if it cannot allocate a FIN.
+  const timeval closeLimit{0, 50000};
+  if (lwip_setsockopt(net.fd, SOL_SOCKET, SO_SNDTIMEO, &closeLimit, sizeof closeLimit) != 0) return false;
+  if (lwip_connect(net.fd, reinterpret_cast<const sockaddr*>(&peer), sizeof peer) == 0) return !aborted();
+  if (errno != EINPROGRESS) return false;
+  const uint32_t started = millis();
+  while (!aborted() && millis() - started < kConnectMs) {
+    fd_set writes, errors;
+    FD_ZERO(&writes);
+    FD_ZERO(&errors);
+    FD_SET(net.fd, &writes);
+    FD_SET(net.fd, &errors);
+    timeval wait{0, kPollMs * 1000};
+    const int ready = lwip_select(net.fd + 1, nullptr, &writes, &errors, &wait);
+    if (ready < 0) return false;
+    if (ready > 0) {
+      int error = 0;
+      socklen_t size = sizeof error;
+      return lwip_getsockopt(net.fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && !error && !aborted();
+    }
+  }
+  return false;
+}
+
+bool wantsIo(int err) {
+  return err == MBEDTLS_ERR_SSL_WANT_READ || err == MBEDTLS_ERR_SSL_WANT_WRITE;
+}
+
+const xc::CaBundle& caBundle() {
+  static const xc::CaBundle bundle(rootca_crt_bundle_start,
+      reinterpret_cast<uintptr_t>(rootca_crt_bundle_end) - reinterpret_cast<uintptr_t>(rootca_crt_bundle_start));
+  return bundle;
+}
+
+xc::CertTime certTime(const mbedtls_x509_time& t) { return {t.year, t.mon, t.day, t.hour, t.min, t.sec}; }
+}  // namespace
+
+CloudTls::CloudTls() {
+  // HTTPClient reads header lines through Stream. read() below does the actual cancellable
+  // waiting, so Stream itself only needs a single attempt at each byte.
+  Stream::setTimeout(0);
+  mbedtls_net_init(&net_);
+  mbedtls_ssl_init(&ssl_);
+  mbedtls_ssl_config_init(&config_);
+  mbedtls_ctr_drbg_init(&drbg_);
+  mbedtls_entropy_init(&entropy_);
+}
+
+CloudTls::~CloudTls() {
+  stop();
+  mbedtls_ssl_free(&ssl_);
+  mbedtls_ssl_config_free(&config_);
+  mbedtls_ctr_drbg_free(&drbg_);
+  mbedtls_entropy_free(&entropy_);
+}
+
+bool CloudTls::prepareTrust() {
+#ifdef XB_TLS_INSECURE
+  Serial.println("!!! XB_TLS_INSECURE: certificate validation is OFF (bench build only) !!!");
+  mbedtls_ssl_conf_authmode(&config_, MBEDTLS_SSL_VERIFY_NONE);
+#else
+  const auto& bundle = caBundle();
+  if (!bundle.trustSize()) return false;
+  arduino_esp_crt_bundle_set(rootca_crt_bundle_start);
+  if (arduino_esp_crt_bundle_attach(&config_) != ESP_OK) return false;
+  bundleVerify_ = config_.f_vrfy;
+  bundleCtx_ = config_.p_vrfy;
+  if (!bundleVerify_) return false;
+  mbedtls_ssl_conf_authmode(&config_, MBEDTLS_SSL_VERIFY_REQUIRED);
+  mbedtls_ssl_conf_verify(&config_, verify, this);
+#endif
+  return true;
+}
+
+int CloudTls::verify(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
+  auto& self = *static_cast<CloudTls*>(ctx);
+  if (aborted()) return MBEDTLS_ERR_X509_FATAL_ERROR;
+  const bool untrusted = *flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+  xc::CertValidity validity;
+  if (untrusted && !caBundle().validityForIssuer(crt->issuer_raw.p, crt->issuer_raw.len, validity))
+    return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+  // The pinned ESP-IDF callback looks up the unique DER issuer and verifies this child's
+  // signature with its key. Clearing NOT_TRUSTED proves the matching bundle entry was used.
+  const int ret = self.bundleVerify_(self.bundleCtx_, crt, depth, flags);
+  if (!ret && untrusted && !(*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED)) {
+    if (self.anchorSeen_) return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+    self.anchor_ = validity;
+    self.anchorSeen_ = true;
+  }
+  return ret;
+}
+
+bool CloudTls::datesValid() {
+  const time_t wall = time(nullptr);
+  tm utc{};
+  if (!anchorSeen_ || !gmtime_r(&wall, &utc)) return false;
+  const xc::CertTime now{utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec};
+  if (!xc::certTimeValid(anchor_.from, anchor_.to, now)) return false;
+  const mbedtls_x509_crt* crt = mbedtls_ssl_get_peer_cert(&ssl_);
+  if (!crt) return false;
+  for (; crt; crt = crt->next) {
+    if (aborted() || !xc::certTimeValid(certTime(crt->valid_from), certTime(crt->valid_to), now)) return false;
+  }
+  return true;
+}
+
+int CloudTls::sendBio(void* ctx, const unsigned char* data, size_t size) {
+  return aborted() ? MBEDTLS_ERR_NET_SEND_FAILED : mbedtls_net_send(ctx, data, size);
+}
+
+int CloudTls::recvBio(void* ctx, unsigned char* data, size_t size) {
+  return aborted() ? MBEDTLS_ERR_NET_RECV_FAILED : mbedtls_net_recv(ctx, data, size);
+}
+
+xc::CloudErr CloudTls::open() {
+  using xc::CloudErr;
+  active_ = true;
+  radio::setTlsActive(true);
+  if (!connectSocket(net_)) return CloudErr::Network;
+  if (mbedtls_ctr_drbg_seed(&drbg_, mbedtls_entropy_func, &entropy_, nullptr, 0) != 0 ||
+      mbedtls_ssl_config_defaults(&config_, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                  MBEDTLS_SSL_PRESET_DEFAULT) != 0 ||
+      !prepareTrust()) return CloudErr::Tls;
+  mbedtls_ssl_conf_rng(&config_, mbedtls_ctr_drbg_random, &drbg_);
+#ifdef MBEDTLS_SSL_RENEGOTIATION
+  mbedtls_ssl_conf_renegotiation(&config_, MBEDTLS_SSL_RENEGOTIATION_DISABLED);
+#endif
+  if (mbedtls_ssl_setup(&ssl_, &config_) != 0 || mbedtls_ssl_set_hostname(&ssl_, xc::kHost) != 0)
+    return CloudErr::Tls;
+  mbedtls_ssl_set_bio(&ssl_, &net_, sendBio, recvBio, nullptr);
+
+  const uint32_t started = millis();
+  while (!aborted() && millis() - started < kHandshakeMs) {
+    const int ret = mbedtls_ssl_handshake(&ssl_);
+    if (ret == 0) {
+#ifndef XB_TLS_INSECURE
+      if (mbedtls_ssl_get_verify_result(&ssl_) != 0 || !datesValid()) return CloudErr::Tls;
+#endif
+      if (aborted()) break;
+      ioStarted_ = millis();
+      handshakeDone_ = true;
+      return CloudErr::None;
+    }
+    if (!wantsIo(ret)) return aborted() ? CloudErr::Network : CloudErr::Tls;
+    delay(kPollMs);
+  }
+  return CloudErr::Network;
+}
+
+bool CloudTls::withinIoDeadline() const {
+  return handshakeDone_ && !aborted() && millis() - ioStarted_ < kIoMs;
+}
+
+uint8_t CloudTls::connected() { return withinIoDeadline() && !ended_; }
+
+size_t CloudTls::write(const uint8_t* data, size_t size) {
+  size_t sent = 0;
+  while (sent < size && connected()) {
+    const int ret = mbedtls_ssl_write(&ssl_, data + sent, size - sent);
+    if (ret > 0) sent += size_t(ret);
+    else if (wantsIo(ret)) delay(kPollMs);
+    else ended_ = true;
+  }
+  if (aborted()) stop();  // HTTPClient can retry a zero-length write after a short delay
+  return sent;
+}
+
+int CloudTls::available() {
+  if (!withinIoDeadline()) return 0;
+  if (pos_ < size_) return size_ - pos_;
+  if (ended_) return 0;
+  const int ret = mbedtls_ssl_read(&ssl_, buffer_, sizeof buffer_);
+  if (ret > 0) {
+    pos_ = 0;
+    size_ = ret;
+    return ret;
+  }
+  if (!wantsIo(ret)) ended_ = true;
+  return 0;
+}
+
+bool CloudTls::waitForInput() {
+  while (!available()) {
+    if (!connected()) return false;
+    delay(kPollMs);
+  }
+  return true;
+}
+
+int CloudTls::peek() { return waitForInput() ? buffer_[pos_] : -1; }
+
+int CloudTls::read() { return waitForInput() ? buffer_[pos_++] : -1; }
+
+int CloudTls::read(uint8_t* data, size_t size) {
+  if (!size || !waitForInput()) return 0;
+  size = std::min(size, size_ - pos_);
+  std::memcpy(data, buffer_ + pos_, size);
+  pos_ += size;
+  return size;
+}
+
+size_t CloudTls::readBody(char* data, size_t size) {
+  size_t got = 0;
+  while (got < size) {
+    const int n = read(reinterpret_cast<uint8_t*>(data) + got, size - got);
+    if (n <= 0) break;
+    got += size_t(n);
+  }
+  return got;
+}
+
+void CloudTls::stop() {
+  handshakeDone_ = false;
+  if (net_.fd >= 0) {
+    lwip_close(net_.fd);
+    net_.fd = -1;
+  }
+  if (active_) {
+    radio::setTlsActive(false);
+    active_ = false;
+  }
+}
+}  // namespace cloud

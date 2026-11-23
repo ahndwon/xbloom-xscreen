@@ -22,7 +22,8 @@ void begin() {
   WiFi.mode(WIFI_OFF);
 }
 
-bool staConnect(uint32_t timeoutMs) {
+bool staConnect(uint32_t timeoutMs, bool (*cancelled)()) {
+  if (cancelled && cancelled()) return false;
   char ssid[33] = {0}, pass[65] = {0};
   if (!settings::wifi(ssid, sizeof ssid, pass, sizeof pass)) return false;
   WiFi.mode(s_ap ? WIFI_AP_STA : WIFI_STA);
@@ -30,7 +31,11 @@ bool staConnect(uint32_t timeoutMs) {
   WiFi.begin(ssid, pass);
   creds::zero(pass, sizeof pass);
   const uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) delay(100);
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) {
+    if (cancelled && cancelled()) return false;
+    delay(50);
+  }
+  if (cancelled && cancelled()) return false;
   const bool ok = WiFi.status() == WL_CONNECTED;
   if (ok) strlcpy(s_ip, WiFi.localIP().toString().c_str(), sizeof s_ip);
   return ok;
@@ -49,10 +54,15 @@ void restoreTimeFromRtc() {
   settimeofday(&tv, nullptr);
 }
 
-bool syncTime(uint32_t timeoutMs) {
+bool syncTime(uint32_t timeoutMs, bool (*cancelled)()) {
+  if (cancelled && cancelled()) return false;
   configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
   const uint32_t t0 = millis();
-  while (time(nullptr) < 1700000000 && millis() - t0 < timeoutMs) delay(200);
+  while (time(nullptr) < 1700000000 && millis() - t0 < timeoutMs) {
+    if (cancelled && cancelled()) return false;
+    delay(50);
+  }
+  if (cancelled && cancelled()) return false;
   if (time(nullptr) >= 1700000000) {
     time_t now = time(nullptr);
     struct tm t;

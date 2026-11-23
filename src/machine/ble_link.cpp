@@ -3,6 +3,8 @@
 #include <NimBLEDevice.h>
 #include <string.h>
 
+#include <atomic>
+
 namespace {
 const NimBLEUUID kService("0000e0ff-3c17-d293-8e48-14fe2e4da212");
 const NimBLEUUID kCharCommand("0000ffe1-0000-1000-8000-00805f9b34fb");
@@ -11,16 +13,22 @@ const NimBLEUUID kCharStatus("0000ffe2-0000-1000-8000-00805f9b34fb");
 MessageBufferHandle_t s_rx = nullptr;
 NimBLEClient* s_client = nullptr;
 NimBLERemoteCharacteristic* s_cmd = nullptr;
-volatile bool s_disconnected = false;
-volatile uint32_t s_rxOverflow = 0;
-volatile uint32_t s_gen = 0;
-uint16_t s_maxRecord = 514;
+std::atomic<bool> s_disconnected{false};
+std::atomic<uint32_t> s_rxOverflow{0};
+std::atomic<uint32_t> s_rxEpoch{0};
+std::atomic<uint32_t> s_gen{0};
+std::atomic<uint16_t> s_maxRecord{514};
 uint8_t s_rec[514 + kRxRecordHeader];  // used only from the NimBLE host task
 
 // Runs in the NimBLE host task: copy only. No parsing, no LVGL, no blocking (PLAN.md §3).
 void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
   if (!s_rx || !len) return;
-  if (len > s_maxRecord) len = s_maxRecord;  // bounded by MTU-3; a cut frame fails its LEN check later
+  ++s_rxEpoch;  // odd until the record, or its loss, has been published
+  if (len > s_maxRecord) {
+    ++s_rxOverflow;
+    ++s_rxEpoch;
+    return;
+  }
   const uint32_t g = s_gen, ms = millis();
   for (int i = 0; i < 4; ++i) {
     s_rec[i] = uint8_t(g >> (8 * i));
@@ -28,7 +36,8 @@ void onNotify(NimBLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
   }
   memcpy(s_rec + kRxRecordHeader, data, len);
   const size_t n = len + kRxRecordHeader;
-  if (xMessageBufferSend(s_rx, s_rec, n, 0) != n) s_rxOverflow = s_rxOverflow + 1;  // new record lost
+  if (xMessageBufferSend(s_rx, s_rec, n, 0) != n) ++s_rxOverflow;  // new record lost
+  ++s_rxEpoch;
 }
 
 class ClientCb : public NimBLEClientCallbacks {
@@ -113,7 +122,8 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
   if (!haveTarget) return false;
   found = true;
   attachFail_ = AttachFail::None;
-  s_gen = s_gen + 1;  // new generation before any notification of this connection can arrive
+  ++s_gen;  // new generation before any notification of this connection can arrive
+  drainedEpoch_ = 1;
   if (!s_client->connect(target, true)) return false;
   if (!attach()) {
     s_client->disconnect();
@@ -121,15 +131,13 @@ bool BleLink::connect(const char* rememberedMac, uint8_t addrType, char* macOut,
   }
   strlcpy(macOut, target.toString().c_str(), macCap);
   typeOut = target.getType();
-  s_disconnected = false;
-  return true;
+  return s_client->isConnected();
 }
 
 bool BleLink::connected() const { return s_client && s_client->isConnected() && s_cmd; }
 
 bool BleLink::takeDisconnected() {
-  if (!s_disconnected) return false;
-  s_disconnected = false;
+  if (!s_disconnected.exchange(false)) return false;
   s_cmd = nullptr;
   return true;
 }
@@ -143,11 +151,14 @@ int8_t BleLink::rssi() { return connected() ? int8_t(s_client->getRssi()) : 0; }
 
 uint32_t BleLink::rxOverflow() const { return s_rxOverflow; }
 
+uint32_t BleLink::rxEpoch() const { return s_rxEpoch; }
+
 uint32_t BleLink::generation() const { return s_gen; }
 
 // THE single outbound write. Reached only through TxGate (allowlist already enforced).
 // Write-without-response: the command characteristic rejects Write Requests (PLAN.md §4.1).
-bool BleLink::send(const uint8_t* data, size_t len) {
+bool BleLink::send(const uint8_t* data, size_t len, bool requireDrainedRx) {
   if (!connected()) return false;
+  if (requireDrainedRx && ((drainedEpoch_ & 1) || drainedEpoch_ != rxEpoch())) return false;
   return s_cmd->writeValue(data, len, false);
 }

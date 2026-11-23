@@ -13,6 +13,7 @@ Mode mode();
 void loop();                 // call often from the Net task
 uint32_t idleMs();           // since the last deliberate setup action (status polls excluded)
 uint32_t ageMs();            // since start(): hard session expiry, independent of activity
+bool staExpired();           // hard setup expiry, session expiry or PIN lockout
 const char* pin();           // "" once exchanged for a client-bound session (STA)
 void setStatus(const char* msg);
 

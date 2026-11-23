@@ -1,0 +1,64 @@
+#pragma once
+
+#include <WiFiClient.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/net_sockets.h>
+#include <mbedtls/ssl.h>
+
+#include "xc_ca_bundle.h"
+#include "xc_forms.h"
+
+namespace cloud {
+
+// A single verified connection. HTTPClient gets a WiFiClient facade with reconnect disabled.
+class CloudTls : public WiFiClient {
+ public:
+  CloudTls();
+  ~CloudTls() override;
+  xc::CloudErr open();
+
+  int connect(IPAddress, uint16_t) override { return 0; }
+  int connect(IPAddress, uint16_t, int32_t) override { return 0; }
+  int connect(const char*, uint16_t) override { return 0; }
+  int connect(const char*, uint16_t, int32_t) override { return 0; }
+  int setTimeout(uint32_t) override { return 0; }
+  size_t write(uint8_t byte) override { return write(&byte, 1); }
+  size_t write(const uint8_t* data, size_t size) override;
+  int available() override;
+  int read() override;
+  int read(uint8_t* data, size_t size) override;
+  size_t readBody(char* data, size_t size);
+  int peek() override;
+  void flush() override { pos_ = size_ = 0; }
+  void stop() override;
+  uint8_t connected() override;
+
+ private:
+  bool prepareTrust();
+  bool datesValid();
+  static int verify(void* ctx, mbedtls_x509_crt* crt, int depth, uint32_t* flags);
+  static int sendBio(void* ctx, const unsigned char* data, size_t size);
+  static int recvBio(void* ctx, unsigned char* data, size_t size);
+  bool waitForInput();
+  bool withinIoDeadline() const;
+
+  mbedtls_net_context net_{};
+  mbedtls_ssl_context ssl_{};
+  mbedtls_ssl_config config_{};
+  mbedtls_ctr_drbg_context drbg_{};
+  mbedtls_entropy_context entropy_{};
+  xc::CertValidity anchor_{};
+  bool anchorSeen_ = false;
+  bool handshakeDone_ = false;
+  bool active_ = false;
+  bool ended_ = false;
+  uint32_t ioStarted_ = 0;
+  uint8_t buffer_[1024];
+  size_t pos_ = 0;
+  size_t size_ = 0;
+  int (*bundleVerify_)(void*, mbedtls_x509_crt*, int, uint32_t*) = nullptr;
+  void* bundleCtx_ = nullptr;
+};
+
+}  // namespace cloud

@@ -13,6 +13,7 @@
 #include "portal_html.h"
 #include "psram_alloc.h"
 #include "recipe_store.h"
+#include "sta_setup_session.h"
 #include "xc_map.h"
 
 namespace portal {
@@ -26,8 +27,7 @@ uint32_t s_startedAt = 0;   // session expiry is independent of activity
 char s_pin[7] = "";
 char s_status[64] = "";
 // STA web setup: the PIN is exchanged once for a random session token bound to the client IP.
-char s_sess[33] = "";
-IPAddress s_sessIp;
+StaSetupSession s_staSession;
 
 // Fixed buffer for credential uploads; wiped after every use.
 char s_up[256];
@@ -39,35 +39,53 @@ bool onApInterface() {
   return s_mode == Mode::SoftAp && s_srv->client().localIP() == WiFi.softAPIP();
 }
 
+bool onStaInterface() {
+  return s_mode == Mode::StaWebSetup && WiFi.status() == WL_CONNECTED &&
+         s_srv->client().localIP() == WiFi.localIP();
+}
+
+void noStore() { s_srv->sendHeader("Cache-Control", "no-store"); }
+
 void reply(int code, bool ok, const char* msg) {
+  noStore();
   char b[128];
   snprintf(b, sizeof b, "{\"ok\":%s,\"msg\":\"%s\"}", ok ? "true" : "false", msg);
   s_srv->send(code, "application/json", b);
 }
 
-bool pinOk() {
-  if (s_mode == Mode::SoftAp && onApInterface()) return true;  // inside the WPA2 setup network
-  if (s_mode != Mode::StaWebSetup || !s_sess[0]) return false;
-  return s_srv->client().remoteIP() == s_sessIp && s_srv->hasHeader("X-Session") &&
-         s_srv->header("X-Session") == s_sess;
+bool authorized() {
+  if (onApInterface()) return true;
+  if (!onStaInterface() || !s_srv->hasHeader("X-Session")) return false;
+  const String token = s_srv->header("X-Session");
+  return s_staSession.accepts(millis(), uint32_t(s_srv->client().remoteIP()), token.c_str(), token.length());
 }
 
-// POST /api/session with X-PIN: one exchange per web-setup period. The PIN is consumed so a
-// second LAN client cannot reuse it; the token only works from the IP that obtained it.
 void handleSession() {
-  s_lastReq = millis();
-  if (s_mode != Mode::StaWebSetup || !s_pin[0] || !s_srv->hasHeader("X-PIN") || s_srv->header("X-PIN") != s_pin) {
-    reply(403, false, "Wrong or used PIN");
-    return;
+  if (!onStaInterface()) { reply(403, false, "Web setup unavailable"); return; }
+  const uint32_t now = millis();
+  const bool matches = s_pin[0] && s_srv->hasHeader("X-PIN") && s_srv->header("X-PIN") == s_pin;
+  switch (s_staSession.attempt(now, matches)) {
+    case StaSetupSession::Attempt::Closed: reply(403, false, "Turn Web Setup off and back on for a new PIN"); return;
+    case StaSetupSession::Attempt::Wait: reply(429, false, "Wait a second before retrying"); return;
+    case StaSetupSession::Attempt::Wrong:
+      if (s_staSession.expired(now)) reply(429, false, "Too many attempts. Turn Web Setup back on.");
+      else reply(403, false, "Wrong PIN");
+      return;
+    case StaSetupSession::Attempt::Granted: break;
   }
-  uint8_t rnd[16];
+  uint8_t rnd[StaSetupSession::kTokenChars / 2];
+  char token[StaSetupSession::kTokenChars + 1];
   esp_fill_random(rnd, sizeof rnd);
-  for (int i = 0; i < 16; ++i) snprintf(s_sess + 2 * i, 3, "%02x", rnd[i]);
-  s_sessIp = s_srv->client().remoteIP();
-  creds::zero(s_pin, sizeof s_pin);  // single use
+  for (size_t i = 0; i < sizeof rnd; ++i) snprintf(token + 2 * i, 3, "%02x", rnd[i]);
+  s_staSession.grant(now, uint32_t(s_srv->client().remoteIP()), token);
+  creds::zero(s_pin, sizeof s_pin);
   char b[96];
-  snprintf(b, sizeof b, "{\"ok\":true,\"msg\":\"Unlocked\",\"session\":\"%s\"}", s_sess);
+  snprintf(b, sizeof b, "{\"ok\":true,\"msg\":\"Unlocked\",\"session\":\"%s\"}", token);
+  noStore();
   s_srv->send(200, "application/json", b);
+  creds::zero(rnd, sizeof rnd);
+  creds::zero(token, sizeof token);
+  creds::zero(b, sizeof b);
 }
 
 void uploadWipe() {
@@ -111,8 +129,8 @@ bool splitUpload(char*& a, char*& b) {
 }
 
 void handleWifi() {
-  s_lastReq = millis();
   if (!onApInterface()) { creds::zero(s_up, sizeof s_up); s_srv->send(404, "text/plain", "Not found"); return; }
+  s_lastReq = millis();
   char *ssid, *pass;
   const bool ok = !s_upReject && splitUpload(ssid, pass) && strlen(ssid) <= 32 && strlen(pass) <= 63;
   if (ok) settings::setWifi(ssid, pass);
@@ -123,8 +141,8 @@ void handleWifi() {
 }
 
 void handleLogin() {
-  s_lastReq = millis();
   if (!onApInterface()) { creds::zero(s_up, sizeof s_up); s_srv->send(404, "text/plain", "Not found"); return; }
+  s_lastReq = millis();
   char *email, *pass;
   const bool parsed = !s_upReject && splitUpload(email, pass);
   // Slot reservation and the (data-less) Login enqueue succeed or roll back together.
@@ -134,27 +152,30 @@ void handleLogin() {
 }
 
 void handleImport() {
+  if (!authorized()) { reply(403, false, "Setup session required"); return; }
   s_lastReq = millis();
-  if (!pinOk()) { reply(403, false, "PIN required"); return; }
   JsonDocument d;
   if (deserializeJson(d, s_srv->arg("plain")) != DeserializationError::Ok || !d["share"].is<const char*>()) {
     reply(400, false, "Invalid request");
     return;
   }
+  if (!authorized()) { reply(403, false, "Setup session expired"); return; }
   if (!postNet(NetCmdType::ImportShare, d["share"].as<const char*>())) { reply(503, false, "Busy - try again"); return; }
   reply(200, true, "Importing...");
 }
 
 void handleRecipe() {
+  if (!authorized()) { reply(403, false, "Setup session required"); return; }
   s_lastReq = millis();
-  if (!pinOk()) { reply(403, false, "PIN required"); return; }
   const String& body = s_srv->arg("plain");
   if (body.length() > 8192) { reply(413, false, "Too large"); return; }
   JsonDocument d(SpiRamJsonAllocator::instance());
   if (deserializeJson(d, body) != DeserializationError::Ok) { reply(400, false, "Not valid JSON"); return; }
   xb::Recipe r;
-  xc::parseManualRecipe(d.as<JsonVariantConst>(), store::nextLocalId(), xb::Source::Manual, r);
+  xc::parseManualRecipe(d.as<JsonVariantConst>(), 0, xb::Source::Manual, r);
   if (r.unsendable == xb::Unsendable::Unreadable) { reply(400, false, "Recipe needs a name and pours"); return; }
+  if (!authorized()) { reply(403, false, "Setup session expired"); return; }
+  r.id = store::nextLocalId();
   if (!store::addLocal(r)) { reply(507, false, "Could not save (storage)"); return; }
   postAppEvent(AppEvtType::RecipesChanged);
   char msg[96];
@@ -166,18 +187,22 @@ void handleRecipe() {
 
 void handleState() {
   // Passive status polling does not renew the inactivity deadline (review #19).
-  NetSnapshot ns = {};
-  xQueuePeek(g_q.netSnap, &ns, 0);
   JsonDocument d;
-  d["wifi"] = ns.wifi == WifiUi::Up ? "connected" : ns.haveWifiCreds ? "saved" : "not set";
-  d["loggedIn"] = ns.loggedIn;
-  d["email"] = static_cast<const char*>(ns.emailMasked);
-  d["recipes"] = ns.recipeCount;
-  d["msg"] = static_cast<const char*>(s_status);
-  d["ap"] = s_mode == Mode::SoftAp && onApInterface();
-  d["locked"] = !pinOk();
+  const bool allowed = authorized();
+  d["ap"] = onApInterface();
+  d["locked"] = !allowed;
+  if (allowed) {
+    NetSnapshot ns = {};
+    xQueuePeek(g_q.netSnap, &ns, 0);
+    d["wifi"] = ns.wifi == WifiUi::Up ? "connected" : ns.haveWifiCreds ? "saved" : "not set";
+    d["loggedIn"] = ns.loggedIn;
+    d["email"] = static_cast<const char*>(ns.emailMasked);
+    d["recipes"] = ns.recipeCount;
+    d["msg"] = static_cast<const char*>(s_status);
+  }
   String out;
   serializeJson(d, out);
+  noStore();
   s_srv->send(200, "application/json", out);
 }
 }  // namespace
@@ -187,7 +212,7 @@ bool start(Mode m) {
   s_srv = new WebServer(80);
   const char* hdrs[] = {"X-PIN", "X-Session"};
   s_srv->collectHeaders(hdrs, 2);
-  s_srv->on("/", HTTP_GET, [] { s_lastReq = millis(); s_srv->send_P(200, "text/html", kPortalHtml); });
+  s_srv->on("/", HTTP_GET, [] { noStore(); s_srv->send_P(200, "text/html", kPortalHtml); });
   s_srv->on("/api/state", HTTP_GET, handleState);
   s_srv->on("/api/import", HTTP_POST, handleImport);
   s_srv->on("/api/recipe", HTTP_POST, handleRecipe);
@@ -210,6 +235,7 @@ bool start(Mode m) {
   s_srv->begin();
   s_mode = m;
   s_lastReq = s_startedAt = millis();
+  if (m == Mode::StaWebSetup) s_staSession.open(s_startedAt);
   return true;
 }
 
@@ -227,7 +253,7 @@ void stop() {
   if (s_mode == Mode::StaWebSetup) MDNS.end();
   uploadWipe();
   creds::zero(s_pin, sizeof s_pin);
-  creds::zero(s_sess, sizeof s_sess);
+  s_staSession.clear();
   s_mode = Mode::Off;
 }
 
@@ -235,12 +261,13 @@ Mode mode() { return s_mode; }
 
 void loop() {
   if (s_dns) s_dns->processNextRequest();
-  if (s_srv) s_srv->handleClient();
+  if (s_srv && !staExpired()) s_srv->handleClient();
 }
 
 uint32_t idleMs() { return millis() - s_lastReq; }
 uint32_t ageMs() { return s_mode == Mode::Off ? 0 : millis() - s_startedAt; }
-const char* pin() { return s_pin; }
+bool staExpired() { return s_mode == Mode::StaWebSetup && s_staSession.expired(millis()); }
+const char* pin() { return staExpired() ? "" : s_pin; }
 void setStatus(const char* msg) { strlcpy(s_status, msg ? msg : "", sizeof s_status); }
 
 }  // namespace portal

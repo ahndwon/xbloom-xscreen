@@ -12,7 +12,7 @@
 struct RecTransport : xb::Transport {
   std::vector<std::vector<uint8_t>> sent;
   bool up = true;
-  bool send(const uint8_t* d, size_t n) override {
+  bool send(const uint8_t* d, size_t n, bool) override {
     if (!up) return false;
     sent.emplace_back(d, d + n);
     return true;
@@ -31,6 +31,7 @@ struct Harness {
   uint32_t now = 1000;
 
   void feed(const std::vector<uint8_t>& v) {
+    ++now;  // each simulated notification arrives after any write at the previous tick
     size_t off = 0;
     xb::RxFrame f;
     while (xb::nextRxFrame(v.data(), v.size(), off, f) == xb::RxResult::Ok) fsm.onFrame(f, now);

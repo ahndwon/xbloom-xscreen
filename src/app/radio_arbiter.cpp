@@ -25,6 +25,12 @@ bool tryAcquire(Owner o) {
   return ok;
 }
 
+void noteMachineActivity() {
+  xSemaphoreTake(s_mx, portMAX_DELAY);
+  s_owner = Owner::Machine;
+  xSemaphoreGive(s_mx);
+}
+
 void release(Owner o) {
   xSemaphoreTake(s_mx, portMAX_DELAY);
   if (s_owner == o) s_owner = Owner::Idle;

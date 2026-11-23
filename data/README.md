@@ -1,15 +1,16 @@
 # data/
 
-`x509_crt_bundle.bin` — trust store for HTTPS to the xBloom cloud, embedded into the firmware with
-`board_build.embed_files` and passed to `WiFiClientSecure::setCACertBundle()` via the linker symbol
-`_binary_data_x509_crt_bundle_bin_start`.
+`x509_crt_bundle.bin` is the HTTPS trust store embedded by `board_build.embed_files`. Its prefix
+contains the subjects and public keys for Arduino-ESP32's bundle verifier. A date record for each
+entry follows the prefix in the same order. The TLS client checks the record for the entry that
+verified the chain before it sends an HTTP request.
 
 | Field | Value |
 |---|---|
-| Input | Mozilla CA certificate store, `https://curl.se/ca/cacert.pem` |
-| Input date | "Certificate data from Mozilla as of: Thu Nov  5 04:12:01 2026 GMT" |
-| Input SHA-256 | `427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285` |
+| Input | Mozilla CA certificates from certifi 2026.10.23 |
+| Input SHA-256 | `2ef52ad56b4803e264045c915e55c236cbfa045b84b81efefc218a19eb44bd2b` |
 | Certificates | 118 |
-| Generator | `tools/gen_ca_bundle.py` (format of the Arduino-ESP32 2.0.14 `esp_crt_bundle.c`) |
+| Generator | `tools/gen_ca_bundle.py` |
 
-Regenerate with `tools/gen_ca_bundle.sh` and update this table. The Mozilla data is under MPL-2.0.
+The 118 trust entries in the prefix match the previous curl.se Mozilla bundle byte for byte.
+Regenerate with `tools/gen_ca_bundle.sh` and update the table. The Mozilla data is under MPL-2.0.

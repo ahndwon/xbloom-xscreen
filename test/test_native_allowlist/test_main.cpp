@@ -15,7 +15,9 @@ using namespace xb;
 
 struct FakeTransport : Transport {
   std::vector<std::vector<uint8_t>> sent;
-  bool send(const uint8_t* d, size_t n) override {
+  bool pendingRx = false;
+  bool send(const uint8_t* d, size_t n, bool requireDrainedRx) override {
+    if (requireDrainedRx && pendingRx) return false;
     sent.emplace_back(d, d + n);
     return true;
   }
@@ -119,6 +121,31 @@ static void test_mtu_never_fragmented() {
   TEST_ASSERT_EQUAL(0, t.sent.size());
 }
 
+static void test_state_dependent_writes_require_drained_rx_at_transport() {
+  FakeTransport t;
+  TxGate g(t);
+  g.setMtu(517);
+  g.observeState(0x01);
+  t.pendingRx = true;
+  TxFrame home, info, dose, cancel;
+  buildStatusQuery(home);
+  buildInfoRequest(info);
+  buildBypassDose(dose, 16);
+  buildCancel(cancel);
+  g.setPhase(GatePhase::Session);
+  TEST_ASSERT_EQUAL(int(TxResult::TransportFail), int(g.write(home)));
+  g.setPhase(GatePhase::Loading);
+  TEST_ASSERT_EQUAL(int(TxResult::TransportFail), int(g.write(home)));
+  TEST_ASSERT_EQUAL(int(TxResult::TransportFail), int(g.write(info)));
+  g.setPhase(GatePhase::Staging);
+  TEST_ASSERT_EQUAL(int(TxResult::TransportFail), int(g.write(dose)));
+  TEST_ASSERT_EQUAL(0, t.sent.size());
+  g.setPhase(GatePhase::Cancelling);
+  g.grantCancelToken();
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(cancel)));
+  TEST_ASSERT_EQUAL(int(TxResult::Sent), int(g.write(home)));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_allowlist_is_exactly_the_command_set);
@@ -126,5 +153,6 @@ int main() {
   RUN_TEST(test_unknown_and_malformed_refused);
   RUN_TEST(test_phase_rules);
   RUN_TEST(test_mtu_never_fragmented);
+  RUN_TEST(test_state_dependent_writes_require_drained_rx_at_transport);
   return UNITY_END();
 }

@@ -42,6 +42,18 @@ static void test_filter_drops_pods_and_maps_rows() {
   TEST_ASSERT_EQUAL(1, out[0].model);
 }
 
+static void test_cancel_during_page_mapping_skips_remaining_rows() {
+  JsonDocument doc;
+  TEST_ASSERT_TRUE(deserializeJson(doc, pageJson(3)) == DeserializationError::Ok);
+  static unsigned calls;
+  calls = 0;
+  std::vector<Recipe> out;
+  const PageResult r = parseListPage(200, true, doc.as<JsonVariantConst>(), 1, collect, &out, {},
+                                     [] { return ++calls > 1; });
+  TEST_ASSERT_EQUAL(1, out.size());
+  TEST_ASSERT_EQUAL(int(CloudErr::Network), int(r.env.err));
+}
+
 static void test_walk_short_page_ends() {
   PartitionWalk w(1);
   std::vector<Recipe> out;
@@ -210,6 +222,7 @@ static void test_cert_time_window() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_filter_drops_pods_and_maps_rows);
+  RUN_TEST(test_cancel_during_page_mapping_skips_remaining_rows);
   RUN_TEST(test_walk_short_page_ends);
   RUN_TEST(test_walk_exactly_full_then_empty);
   RUN_TEST(test_walk_missing_list_page1_empty_vs_midwalk_error);

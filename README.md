@@ -38,7 +38,7 @@ compiler as `g++`. Every dependency is pinned; `docs/build-lock.md` records what
 
 ```sh
 pio run                              # = pio run -e tdisplay_amoled_175 (the default env)
-pio test -e native                   # 118 host-side unit tests (protocol, safety, cloud mapping)
+pio test -e native                   # 131 host-side unit tests
 pio test -e tdisplay_amoled_175      # on-device tests (needs the board attached)
 ```
 
@@ -102,14 +102,19 @@ Nothing secret is in the firmware; Wi-Fi and the xBloom login are entered at run
 skips a step.
 
 **No account / recipes not in your account:** the device ships three sample recipes (from xbloom-ble's
-examples). In Settings turn **WEB SETUP** on: the screen shows `http://<ip>/` and a 6-digit PIN. Type the
-PIN once on the page; it is exchanged for a session bound to that phone and is then used up (Settings shows
-"PIN used"). That page (on your home network) can **import a share link** (`https://share-h5.xbloom.com/?id=…`) or **add a recipe as
-JSON** (schema in `lib/xbloom_cloud/src/xc_map.h`; `tools/yaml2recipe.py` converts xbloom-ble YAML).
-It has no Wi-Fi/login fields — credentials are only accepted on the SoftAP portal. Web setup turns
-itself off after 10 minutes; **SEND is disabled while web setup or the SoftAP portal is open.** The SoftAP
-portal closes after 10 min without a setup action (the page's status polling does not count) and after
-30 min in any case.
+examples). Turn **WEB SETUP** on in Settings, open the displayed `http://<ip>/`, and enter the six-digit PIN.
+One client can exchange the PIN for a token bound to its IP address. Keep that browser tab open. Reloading
+it loses the token and requires a new PIN from the device. Web Setup closes after three minutes, two minutes
+after unlocking, or five wrong PINs, whichever comes first. A wrong PIN imposes a one-second wait between
+attempts across all clients.
+
+The page can **import a share link** (`https://share-h5.xbloom.com/?id=…`) or **add a recipe as JSON**
+(schema in `lib/xbloom_cloud/src/xc_map.h`). Submit Wi-Fi and account credentials through the WPA2 SoftAP
+portal or the on-screen keyboard. **SEND is disabled while either setup mode is open.**
+
+STA Web Setup uses plain HTTP. Someone who can observe or modify LAN traffic can read the PIN and token,
+alter the page or requests, and replay the token from the bound IP while it is valid. Another LAN client
+can also exhaust the PIN attempts. Use Web Setup on a trusted local network and close it when finished.
 
 **Using it:** Home → **RECIPES** → tap a card → **SEND TO MACHINE** → the screen says
 **APPROVE ON MACHINE** → press the machine's control. The brew screen follows automatically (also for
@@ -174,8 +179,9 @@ only; **no part of it has run on a T-Display-S3 or talked to an xBloom yet.** In
 * Cloud: TLS with the embedded bundle, the plain-JSON login, the quoted encrypted list body, paging. The
   firmware has **never contacted** `client-api.xbloom.com`. The pinned SDK's mbedTLS cannot check
   certificate dates, so the firmware checks the validity period of every certificate the server sends
-  before writing a request; this still has to be exercised with expired, future-dated, wrong-host and
-  untrusted chains against the board binary before real credentials are used.
+  and of the CA bundle entry that verified the chain before writing a request. Board qualification still
+  needs expired, future-dated, wrong-host and untrusted TLS chains and cancellation during a stalled
+  connect, handshake, and response.
 * SoftAP portal + QR on a phone, captive DNS, keyboard usability (52 px keys), dim/off, heap/coexistence
   thresholds of PLAN §3, the on-device tests in `test/test_embedded_*` (built, not run; the wipe and
   credential suites call the production handlers and use the `xbtest` NVS namespace / `/xbtest` files).

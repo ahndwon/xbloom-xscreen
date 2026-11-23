@@ -72,12 +72,6 @@ void translate(const xb::FsmEvent& e) {
     case FsmEvt::CancelConfirmed: postAppEvent(AppEvtType::CancelConfirmed); break;
     case FsmEvt::CancelNotConfirmed: postAppEvent(AppEvtType::CancelNotConfirmed); break;
     case FsmEvt::CancelLinkLost: postAppEvent(AppEvtType::CancelLinkLost); break;
-    case FsmEvt::MachineBrewStarted:
-      // A brew started on the machine (e.g. from the dial) during a sync: abort it at once (§3).
-      cloud::abort();
-      postNet(NetCmdType::AbortSync);
-      radio::tryAcquire(radio::Owner::Machine);
-      break;
   }
 }
 
@@ -96,8 +90,15 @@ void task(void*) {
   // generation and its arrival time; records from a previous connection are discarded by the
   // FSM. An overflow is reported only after the records that did arrive were consumed.
   auto drainRx = [&](TickType_t wait) {
-    size_t n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, wait);
-    while (n > 0) {
+    for (;;) {
+      const uint32_t epoch = s_link.rxEpoch();
+      const size_t n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, wait);
+      if (n == 0) {
+        // A receive that began with this epoch found nothing. BleLink rechecks the epoch just
+        // before a state-dependent write, including for records that could not be queued.
+        s_link.noteRxDrained(epoch);
+        break;
+      }
       if (n > kRxRecordHeader) {
         const uint32_t gen = xb::rdU32(rec), at = xb::rdU32(rec + 4);
         const uint8_t* v = rec + kRxRecordHeader;
@@ -108,10 +109,15 @@ void task(void*) {
         while ((r = xb::nextRxFrame(v, vn, off, f)) == xb::RxResult::Ok) {
           logRx(f);
           fsm.onFrame(f, at, gen);
+          if (fsm.takeMachineBrewStarted()) {
+            radio::noteMachineActivity();
+            cloud::abort();
+          }
         }
-        if (r != xb::RxResult::End) fsm.countBadFrame();
+        if (r != xb::RxResult::End && gen == fsm.generation() && fsm.link() != xb::LinkState::Down)
+          fsm.onBadFrame();
       }
-      n = xMessageBufferReceive(g_q.bleRx, rec, sizeof rec, 0);
+      wait = 0;
     }
     const uint32_t ov = s_link.rxOverflow();
     if (ov != seenOverflow) {
