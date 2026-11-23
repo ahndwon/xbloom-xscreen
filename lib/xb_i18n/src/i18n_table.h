@@ -189,6 +189,7 @@ inline constexpr Pair kKo[] = {
   {"RATIO", "비율"},
   {"WATER ML", "물 ML"},
   {"TIME", "시간"},
+  {"TEMP", "온도"},
   {"RPM 120 (DEFAULT)", "RPM 120 (기본값)"},
   {"BP AS 95\xC2\xB0", "BP 95\xC2\xB0로 대체"},
   {"GRINDER OFF", "그라인더 끔"},

@@ -57,6 +57,16 @@ void setUi(const Ui& u) {
   s_p.putUChar("lang", u.lang);
 }
 
+bool swipeSeen() {
+  Lock l;
+  return s_p.getBool("swipe_seen", false);
+}
+
+void setSwipeSeen() {
+  Lock l;
+  if (!s_p.getBool("swipe_seen", false)) s_p.putBool("swipe_seen", true);  // one write, this key only
+}
+
 bool region(char* cc, size_t cap) {
   Lock l;
   return getStr("region", cc, cap);

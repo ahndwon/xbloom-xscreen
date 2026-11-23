@@ -422,11 +422,19 @@ void rowTap(lv_event_t* e) {
   drawRim();
 }
 
-// One vertical scroll column on the round panel (no tiles): every row has an explicit or measured
-// height (fitLabel: Pretendard-aware pads), so nothing can stack; the first view (cup .. buttons)
-// stays inside a 220 px circle, the pours follow below. Checked by test_native_ui_list for every
-// synced name in EN and KO. Budget (2-line title, 2 chip rows): 36 .. ~416 px.
-constexpr int kColTop = 36, kColGap = 4, kRowW = 320, kFigW = 106, kChipW = 340, kTitleW = 270;
+// One vertical scroll column on the round panel (no tiles), two parts:
+//  - the first view: a full-panel box. Three large figures (dose, water, temperature; small labels
+//    under them) anchored in the wide middle band; cup tag + title above, growing upwards; below,
+//    the "why not" line, SEND and - only for a grinder recipe - a quiet NO GRIND text button.
+//    Generous fixed gaps between the blocks.
+//  - below the fold (scroll): ratio / grind / time as label-value rows, one muted line for
+//    remaps and omissions, the pours, a trailing spacer.
+// Every row has an explicit or measured height (fitLabel: Pretendard-aware pads), so nothing can
+// stack. Checked by test_native_ui_list for every synced name in EN and KO (220 px circle, block
+// gaps >= 14 px, no label overlap).
+constexpr int kTitleW = 270, kRowW = 320, kKvW = 300, kGapBig = 20, kGapMid = 16, kGapSmall = 8;
+constexpr int kPourH = 60, kFigTop = 180;  // figures at y 180..~269: the circle is >400 px wide there
+constexpr uintptr_t kPourTag = 0x9042;  // lv_obj user_data marking a pour row (the native test finds them)
 
 lv_obj_t* row(lv_obj_t* col, int w, int h) {
   lv_obj_t* r = box(col, w, h);
@@ -434,12 +442,62 @@ lv_obj_t* row(lv_obj_t* col, int w, int h) {
   lv_obj_add_flag(r, LV_OBJ_FLAG_GESTURE_BUBBLE);
   return r;
 }
+lv_obj_t* gap(lv_obj_t* col, int h) { return row(col, 1, h); }
 
-lv_obj_t* figRow(lv_obj_t* col) {
-  lv_obj_t* r = row(col, kRowW, LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(r, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-  return r;
+// Large Doto 72 digits with a small unit on their baseline, a one-word dim label under them.
+// The column is as wide as its widest line. figWidth() measures first: a row that would not fit
+// the circle (4-digit water) drops to Doto 32 instead of being clipped.
+constexpr int kUnitGap = 2, kFigGap = 20, kFigRowMax = 416;  // 3-digit water: ~415
+int figWidth(const char* value, const char* unit, const char* lt, const lv_font_t* fv) {
+  const lv_font_t* fl = theme::dotoLabel();
+  return LV_MAX(lv_txt_get_width(value, strlen(value), fv, 0, LV_TEXT_FLAG_NONE) + kUnitGap +
+                    lv_txt_get_width(unit, strlen(unit), fl, 0, LV_TEXT_FLAG_NONE) + 2,
+                lv_txt_get_width(lt, strlen(lt), fl, 1, LV_TEXT_FLAG_NONE) + 4);
+}
+void bigFigure(lv_obj_t* p, const char* value, const char* unit, const char* lt, const lv_font_t* fv) {
+  const lv_font_t* fl = theme::dotoLabel();
+  const int vw = lv_txt_get_width(value, strlen(value), fv, 0, LV_TEXT_FLAG_NONE);
+  const int uw = lv_txt_get_width(unit, strlen(unit), fl, 0, LV_TEXT_FLAG_NONE) + 2;
+  const int w = figWidth(value, unit, lt, fv);
+  lv_obj_t* c = row(p, w, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  const CardText mv = cardTextMetrics(fv), mu = cardTextMetrics(fl);
+  const int vh = mv.padTop + mv.lineH + mv.padBottom, uh = mu.padTop + mu.lineH + mu.padBottom;
+  lv_obj_t* vr = row(c, vw + kUnitGap + uw, vh);
+  lv_obj_t* v = fitLabel(vr, value, fv, theme::text(), vw, 1, 0);
+  lv_obj_align(v, LV_ALIGN_TOP_LEFT, 0, 0);
+  // unit baseline = digit baseline (both boxes end at their font's descent + fallback pad)
+  lv_obj_t* u = fitLabel(vr, unit, fl, theme::dim(), uw, 1, 0);
+  lv_obj_align(u, LV_ALIGN_TOP_LEFT, vw + kUnitGap, vh - mv.padBottom - fv->base_line + fl->base_line + mu.padBottom - uh);
+  lv_obj_t* l = fitLabel(c, lt, fl, theme::dim(), w, 1, 1);
+  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+}
+
+// The temperature that carries the most water (a recipe is usually one temperature; a hot bloom
+// + cooler main pours shows the main one).
+uint8_t mainTempC(const xb::Recipe& r) {
+  uint8_t best = r.pourCount ? r.pours[0].tempC : 0;
+  uint32_t bestMl = 0;
+  for (int i = 0; i < r.pourCount; ++i) {
+    uint32_t ml = 0;
+    for (int j = 0; j < r.pourCount; ++j)
+      if (r.pours[j].tempC == r.pours[i].tempC) ml += r.pours[j].ml;
+    if (ml > bestMl) { bestMl = ml; best = r.pours[i].tempC; }
+  }
+  return best;
+}
+
+// Below the fold: dim label left, value right, one line each.
+void kvRow(lv_obj_t* col, const char* k, const char* v, lv_color_t vc) {
+  const lv_font_t* f = theme::dotoLabel();
+  lv_obj_t* r = row(col, kKvW, 10);
+  lv_obj_t* kl = fitLabel(r, k, f, theme::dim(), kKvW / 2 - 8, 1, 1);
+  lv_obj_align(kl, LV_ALIGN_LEFT_MID, 0, 0);
+  lv_obj_t* vl = fitLabel(r, v, f, vc, kKvW / 2 - 8, 1, 1);
+  lv_obj_set_style_text_align(vl, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_align(vl, LV_ALIGN_RIGHT_MID, 0, 0);
+  lv_obj_set_height(r, LV_MAX(lv_obj_get_style_height(kl, 0), lv_obj_get_style_height(vl, 0)) + 14);  // airy rows
 }
 
 void build(lv_obj_t* scr) {
@@ -453,105 +511,141 @@ void build(lv_obj_t* scr) {
   lv_obj_center(s_col);
   lv_obj_set_flex_flow(s_col, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(s_col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_top(s_col, kColTop, 0);
-  lv_obj_set_style_pad_row(s_col, kColGap, 0);
   lv_obj_set_scroll_dir(s_col, LV_DIR_VER);
   lv_obj_add_flag(s_col, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
-  // cup tag in the narrow top cap (a chip would cost a whole chip row below)
+  // ---- first view: one full-panel box. The three figures (the widest block) sit at a fixed y in
+  // the wide middle band of the circle; the title grows upwards from them, the actions hang below.
+  lv_obj_t* hero = row(s_col, theme::kSize, theme::kSize);
+  auto stack = [&](int w) {
+    lv_obj_t* c = row(hero, w, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    return c;
+  };
+  lv_obj_t* head = stack(kTitleW);
   const char* cup = cupName(r.cupType);
-  lv_obj_t* tag = fitLabel(s_col, strcmp(cup, "?") ? i18n::tr(cup) : "", theme::dotoLabel(), theme::dim(), 140, 1, 2);
-  lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
+  if (strcmp(cup, "?")) {  // small muted cup tag above the title
+    lv_obj_t* tag = fitLabel(head, i18n::tr(cup), theme::dotoLabel(), theme::muted(), 140, 1, 2);
+    lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
+    gap(head, kGapSmall);
+  }
   // title: up to two centred lines, ellipsis after that
-  lv_obj_t* name = fitLabel(s_col, r.name, theme::sans28(), theme::text(), kTitleW, 2, 0);
+  lv_obj_t* name = fitLabel(head, r.name, theme::sans28(), theme::text(), kTitleW, 2, 0);
   lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
-  char v[32];
-  // figures: two rows of three, 106 px columns (Doto 32 "1:16.5" / Hangul labels fit unclipped)
-  lv_obj_t* row1 = figRow(s_col);
-  snprintf(v, sizeof v, "%uG", r.doseG);
-  figure(row1, i18n::tr("DOSE"), v, theme::text(), theme::dotoValue(), kFigW);
-  if (r.grinderOn) snprintf(v, sizeof v, "%u", r.grind);
-  else snprintf(v, sizeof v, "%s", i18n::tr("OFF"));
-  figure(row1, i18n::tr("GRIND"), v, theme::text(), theme::dotoValue(), kFigW);
-  snprintf(v, sizeof v, r.grinderOn ? "%u" : "\xE2\x80\x93", r.rpm);
-  figure(row1, i18n::tr("RPM"), v, theme::text(), theme::dotoValue(), kFigW);
-  lv_obj_t* row2 = figRow(s_col);
+  char v[48];
+  lv_obj_t* figs = row(hero, kFigRowMax + 16, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(figs, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(figs, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  lv_obj_set_style_pad_column(figs, kFigGap, 0);
+  struct Fig { char v[12]; const char* unit; char lbl[32]; } fig[3];
+  snprintf(fig[0].v, sizeof fig[0].v, "%u", r.doseG);
+  snprintf(fig[1].v, sizeof fig[1].v, "%lu", (unsigned long)xb::totalPourMl(r));
+  snprintf(fig[2].v, sizeof fig[2].v, "%u", mainTempC(r));
+  fig[0].unit = "G";
+  fig[1].unit = "ML";
+  fig[2].unit = "\xC2\xB0" "C";
+  const char* const lbls[3] = {"DOSE", "WATER", "TEMP"};
+  const lv_font_t* fv = theme::dotoHero();
+  int rowW = 2 * kFigGap;
+  for (int i = 0; i < 3; ++i) {
+    i18n::display(lbls[i], theme::dotoLabel(), fig[i].lbl, sizeof fig[i].lbl);
+    rowW += figWidth(fig[i].v, fig[i].unit, fig[i].lbl, fv);
+  }
+  if (rowW > kFigRowMax) fv = theme::dotoValue();
+  for (int i = 0; i < 3; ++i) bigFigure(figs, fig[i].v, fig[i].unit, fig[i].lbl, fv);
+  lv_obj_t* foot = stack(300);
+  // why sending is blocked (one line, fixed slot so the layout never jumps; empty when sendable)
+  s_reason = fitLabel(foot, "", theme::dotoLabel(), theme::warn(), 300, 1, 1);
+  lv_obj_set_style_text_align(s_reason, LV_TEXT_ALIGN_CENTER, 0);
+  gap(foot, kGapMid);
+  s_send = pill(foot, i18n::tr(r.grinderOn ? "SEND" : "SEND TO MACHINE"), theme::text(), theme::onAccent(), 240, 64,
+                send, nullptr);
+  s_noGrind = nullptr;
+  if (r.grinderOn) {
+    // same recipe, grinder off, one shot: a quiet text button, never a second pill next to SEND
+    gap(foot, kGapSmall);
+    s_noGrind = lv_btn_create(foot);
+    lv_obj_remove_style_all(s_noGrind);
+    lv_obj_set_size(s_noGrind, 180, 40);
+    lv_obj_set_ext_click_area(s_noGrind, (theme::kMinTouch - 40) / 2);  // still a 64 px touch target
+    lv_obj_set_style_radius(s_noGrind, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_noGrind, theme::raised(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(s_noGrind, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(s_noGrind, send, LV_EVENT_CLICKED, reinterpret_cast<void*>(1));
+    lv_obj_t* l = fitLabel(s_noGrind, i18n::tr("NO GRIND"), theme::dotoLabel(), theme::dim(), 172, 1, 2);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(l, theme::muted(), LV_STATE_DISABLED);
+    lv_obj_center(l);
+  }
+  lv_obj_align(figs, LV_ALIGN_TOP_MID, 0, kFigTop);
+  lv_obj_update_layout(hero);
+  lv_obj_align_to(head, figs, LV_ALIGN_OUT_TOP_MID, 0, -kGapBig);
+  lv_obj_align_to(foot, figs, LV_ALIGN_OUT_BOTTOM_MID, 0, kGapMid);
+
+  // ---- below the fold: details, one muted warning line, the pours
+  gap(s_col, 24);
   fmtRatio(v, sizeof v, xb::totalPourMl(r), r.doseG);
-  figure(row2, i18n::tr("RATIO"), v, theme::text(), theme::dotoValue(), kFigW);
-  snprintf(v, sizeof v, "%luML", (unsigned long)xb::totalPourMl(r));
-  figure(row2, i18n::tr("WATER"), v, theme::text(), theme::dotoValue(), kFigW);
+  kvRow(s_col, i18n::tr("RATIO"), v, theme::text());
+  if (r.grinderOn) {
+    snprintf(v, sizeof v, "%u \xC2\xB7 %u RPM", r.grind, r.rpm);
+    kvRow(s_col, i18n::tr("GRIND"), v, theme::text());
+  }
   uint32_t est = 0;
   for (int i = 0; i < r.pourCount; ++i)
     est += r.pours[i].flow10 ? (r.pours[i].ml * 10 * 1000 / r.pours[i].flow10) + r.pours[i].pauseS * 1000 : 0;
   fmtTime(v, sizeof v, est, est > 0);  // an estimate: shown dim
-  figure(row2, i18n::tr("TIME"), v, theme::dim(), theme::dotoValue(), kFigW);
-  // chips: every remap / omission is visible before sending (tracking 1: two chips share a row)
-  lv_obj_t* chips = row(s_col, kChipW, LV_SIZE_CONTENT);
-  lv_obj_set_flex_flow(chips, LV_FLEX_FLOW_ROW_WRAP);
-  lv_obj_set_flex_align(chips, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_gap(chips, 4, 0);
-  auto addChip = [&](const char* t, lv_color_t c) {
-    lv_obj_t* ch = chip(chips, t, c);
-    lv_obj_set_style_pad_hor(ch, 8, 0);
-    lv_obj_set_height(ch, 28);  // label + Hangul pads is 24
-    lv_obj_set_style_text_letter_space(lv_obj_get_child(ch, 0), 1, 0);
+  kvRow(s_col, i18n::tr("TIME"), v, theme::dim());
+  // every remap / omission in one short muted line (nothing to say: no line at all)
+  char warn[160] = "";
+  auto add = [&](const char* t) {
+    const size_t n = strlen(warn);
+    snprintf(warn + n, sizeof warn - n, "%s%s", n ? " \xC2\xB7 " : "", t);
   };
-  if (r.bpRemapped) addChip(i18n::tr("BP AS 95\xC2\xB0"), theme::text());
-  if (r.rpmDefaulted) addChip(i18n::tr("RPM 120 (DEFAULT)"), theme::text());
-  if (!r.grinderOn) addChip(i18n::tr("GRINDER OFF"), theme::text());
+  if (r.bpRemapped) add(i18n::tr("BP AS 95\xC2\xB0"));
+  if (r.rpmDefaulted) add(i18n::tr("RPM 120 (DEFAULT)"));
+  if (!r.grinderOn) add(i18n::tr("GRINDER OFF"));
   if (r.bypassMl) {
     snprintf(v, sizeof v, i18n::tr("BYPASS %u ML"), r.bypassMl);
-    addChip(v, theme::info());
+    add(v);
   }
-  if (r.model == 2) addChip(i18n::tr("ORIGINAL"), theme::warn());
-  if (!lv_obj_get_child_cnt(chips)) lv_obj_add_flag(chips, LV_OBJ_FLAG_HIDDEN);  // no empty gap
-  // why sending is blocked (one line, fixed height; empty when sendable)
-  s_reason = fitLabel(s_col, "", theme::dotoLabel(), theme::warn(), 280, 1, 1);
-  lv_obj_set_style_text_align(s_reason, LV_TEXT_ALIGN_CENTER, 0);
-  // buttons: SEND (+ NO GRIND for a grinder recipe: same recipe, grinder off, one shot). 288 px
-  // wide: the pill ends stay inside 220 px down to y ~420; tracking 1 fits "NO GRIND" / "분쇄 없이".
-  lv_obj_t* btns = row(s_col, kRowW, 64);
-  lv_obj_set_flex_flow(btns, LV_FLEX_FLOW_ROW);
-  lv_obj_set_flex_align(btns, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_column(btns, 8, 0);
-  if (r.grinderOn) {
-    s_send = pill(btns, i18n::tr("SEND"), theme::text(), theme::onAccent(), 150, 64, send, nullptr);
-    s_noGrind = outlinePill(btns, i18n::tr("NO GRIND"), theme::text(), 130, 64, send, reinterpret_cast<void*>(1));
-    lv_obj_set_style_text_letter_space(lv_obj_get_child(s_noGrind, 0), 1, 0);
-  } else {
-    s_noGrind = nullptr;
-    s_send = pill(btns, i18n::tr("SEND TO MACHINE"), theme::text(), theme::onAccent(), 250, 64, send, nullptr);
+  if (r.model == 2) add(i18n::tr("ORIGINAL"));
+  if (*warn) {
+    gap(s_col, kGapMid);
+    lv_obj_t* w = fitLabel(s_col, warn, theme::dotoLabel(), theme::muted(), kKvW, 2, 1);
+    lv_obj_set_style_text_align(w, LV_TEXT_ALIGN_CENTER, 0);
   }
-
-  // pours (scroll down): a lead spacer, sized after layout, puts the header at the bottom of the
-  // first view (a hint) and the first row below the panel, so no row is half cut by the bezel
-  lv_obj_t* lead = row(s_col, 10, 10);
-  lv_obj_t* ph = fitLabel(s_col, i18n::tr("POURS"), theme::dotoLabel(), theme::dim(), 120, 1, 2);
+  gap(s_col, 28);
+  lv_obj_t* ph = fitLabel(s_col, i18n::tr("POURS"), theme::dotoLabel(), theme::muted(), 120, 1, 2);
   lv_obj_set_style_text_align(ph, LV_TEXT_ALIGN_CENTER, 0);
+  // pour rows: number | pattern | ml | temp | pause, fixed columns, agitation as a small dot icon
+  // at the far right (never over the text)
   for (int i = 0; i < r.pourCount; ++i) {
     const xb::Pour& p = r.pours[i];
-    lv_obj_t* pr = row(s_col, kRowW, 52);
+    lv_obj_t* pr = row(s_col, kRowW, kPourH);
+    lv_obj_set_user_data(pr, reinterpret_cast<void*>(kPourTag));
     lv_obj_add_flag(pr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(pr, 16, 0);
+    lv_obj_set_style_bg_color(pr, theme::raised(), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(pr, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_add_event_cb(pr, rowTap, LV_EVENT_CLICKED, reinterpret_cast<void*>(intptr_t(i)));
+    auto cell = [&](const char* t, lv_color_t c, int x, int w, lv_text_align_t al) {
+      lv_obj_t* l = fitLabel(pr, t, theme::dotoLabel(), c, w, 1, 1);
+      lv_obj_set_style_text_align(l, al, 0);
+      lv_obj_align(l, LV_ALIGN_LEFT_MID, x, 0);
+    };
     snprintf(v, sizeof v, "%02d", i + 1);
-    lv_obj_t* idx = fitLabel(pr, v, theme::dotoLabel(), theme::dim(), 30, 1, 2);
-    lv_obj_align(idx, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t* ic = dotIcon(pr, pourIcon(p.pattern), 3, recipeAccent(r));
-    lv_obj_align(ic, LV_ALIGN_LEFT_MID, 36, 0);
-    if (p.vib) {
-      lv_obj_t* ag = dotIcon(pr, Icon::Agitate, 2, theme::dim());
-      lv_obj_align(ag, LV_ALIGN_LEFT_MID, 68, 0);
-    }
-    char t[48];
-    snprintf(t, sizeof t, "%uML  %u\xC2\xB0  ||%u", p.ml, p.tempC, p.pauseS);
-    lv_obj_t* tl = fitLabel(pr, t, theme::dotoLabel(), theme::text(), kRowW - 96, 1, 1);
-    lv_obj_align(tl, LV_ALIGN_LEFT_MID, 96, 0);
+    cell(v, theme::muted(), 12, 28, LV_TEXT_ALIGN_LEFT);
+    lv_obj_align(dotIcon(pr, pourIcon(p.pattern), 3, recipeAccent(r)), LV_ALIGN_LEFT_MID, 50, 0);
+    snprintf(v, sizeof v, "%uML", p.ml);
+    cell(v, theme::text(), 88, 76, LV_TEXT_ALIGN_RIGHT);
+    snprintf(v, sizeof v, "%u\xC2\xB0", p.tempC);
+    cell(v, theme::text(), 176, 52, LV_TEXT_ALIGN_RIGHT);
+    snprintf(v, sizeof v, "%uS", p.pauseS);  // the wait after this pour
+    cell(v, theme::muted(), 236, 56, LV_TEXT_ALIGN_RIGHT);
+    if (p.vib) lv_obj_align(dotIcon(pr, Icon::Agitate, 2, theme::dim()), LV_ALIGN_RIGHT_MID, -4, 0);
   }
-  row(s_col, 10, 220);  // lets the last pour scroll up to the middle of the circle
-  lv_obj_update_layout(s_col);
-  lv_area_t b;
-  lv_obj_get_coords(btns, &b);
-  lv_obj_set_height(lead, LV_MAX(10, theme::kSize - 40 - (b.y2 + 1) - 2 * kColGap));
+  row(s_col, 10, theme::kCenter - kPourH / 2);  // lets the last pour scroll up to the middle
   s_arc = scrollArc(scr, s_col);
   lv_obj_update_layout(s_col);
   scrollArcRefresh(s_arc);

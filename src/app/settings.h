@@ -23,6 +23,11 @@ void begin(const char* ns = "xb");  // tests pass their own namespace
 Ui ui();
 void setUi(const Ui& u);
 
+// One-shot onboarding flag: the user has swiped the home screen at least once, so the swipe hint
+// never plays again. NVS "swipe_seen"; read / written on its own (never through setUi()).
+bool swipeSeen();
+void setSwipeSeen();
+
 bool wifi(char* ssid, size_t ssidCap, char* pass, size_t passCap);
 void setWifi(const char* ssid, const char* pass);
 void forgetWifi();

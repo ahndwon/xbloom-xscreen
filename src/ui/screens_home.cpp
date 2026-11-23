@@ -43,16 +43,81 @@ namespace homes {
 lv_obj_t *s_ring, *s_icon, *s_word, *s_sub, *s_wifi, *s_user, *s_batt, *s_banner, *s_bannerLbl;
 
 void toRecipes(lv_event_t*) { go(Scr::Categories); }
-// Swipe left = recipes (the page to the right), swipe right = machine status.
+// Swipe hints: drawn chevrons (4 px round-capped lines, 14x30) in the secondary text colour at full
+// opacity - clearly visible on black without competing with the state word. Until the user has
+// swiped home once (NVS "swipe_seen"), they slide outward ~14 px and back with a fade, inviting a
+// horizontal swipe: a few times on the first home screen after boot, again after 8 s idle on home.
+// Each frame moves only the two ~20x36 px chevrons (translate_x + line opacity); the home content
+// does not peek, so the hint never fights the real gesture. Once seen they sit still and quiet.
+lv_obj_t *s_hintL, *s_hintR;
+bool s_bootHintPlayed = false;
+int8_t s_swipeSeen = -1;    // -1 not read yet; NVS read once per boot
+uint32_t s_hintAt = 0;      // millis() of the last hint start (idle replays are spaced from it)
+constexpr int kHintDx = 14;
+constexpr uint32_t kHintMs = 650, kHintIdleMs = 8000;
+
+bool swipeSeen() {
+  if (s_swipeSeen < 0) s_swipeSeen = settings::swipeSeen() ? 1 : 0;
+  return s_swipeSeen > 0;
+}
+void hintFrame(void*, int32_t v) {  // v 0..256: 0 = at rest, 256 = fully out and faded
+  const lv_coord_t dx = lv_coord_t(kHintDx * v / 256);
+  const lv_opa_t opa = lv_opa_t(LV_OPA_COVER - (LV_OPA_COVER - LV_OPA_30) * v / 256);
+  if (s_hintL) {
+    lv_obj_set_style_translate_x(s_hintL, -dx, 0);
+    lv_obj_set_style_line_opa(s_hintL, opa, 0);
+  }
+  if (s_hintR) {
+    lv_obj_set_style_translate_x(s_hintR, dx, 0);
+    lv_obj_set_style_line_opa(s_hintR, opa, 0);
+  }
+}
+void hintStop() {
+  lv_anim_del(&s_hintL, hintFrame);
+  hintFrame(nullptr, 0);  // back at rest, full opacity
+}
+void hintPlay(uint16_t times, uint32_t delayMs) {
+  if (!s_hintL || !s_hintR || swipeSeen()) return;
+  lv_anim_del(&s_hintL, hintFrame);
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, &s_hintL);  // a stable key (not an lv_obj): the cb reads the live pointers
+  lv_anim_set_exec_cb(&a, hintFrame);
+  lv_anim_set_values(&a, 0, 256);
+  lv_anim_set_time(&a, kHintMs);
+  lv_anim_set_playback_time(&a, kHintMs);
+  lv_anim_set_repeat_count(&a, times);
+  lv_anim_set_repeat_delay(&a, 250);
+  lv_anim_set_delay(&a, delayMs);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+  lv_anim_start(&a);
+  s_hintAt = millis() + delayMs;
+}
+// Idle replay (home update tick): >= 8 s without input and since the last hint, only while the
+// display is fully on (no redraws for a dimmed / sleeping panel).
+void hintIdle() {
+  if (!s_hintL || swipeSeen() || lv_anim_get(&s_hintL, hintFrame)) return;
+  const uint32_t now = millis();
+  const uint32_t idle = now - hal::lastInputMs();
+  if (idle < kHintIdleMs || int32_t(now - s_hintAt) < int32_t(kHintIdleMs + 2 * kHintMs)) return;
+  if (dispcfg::powerFor(idle, settings::ui().screenOffS, false) != dispcfg::Power::Active) return;
+  hintPlay(2, 0);
+}
+
+// Swipe left = recipes (the page to the right), swipe right = machine status. The first real
+// swipe retires the hint for good (one NVS write).
 void swipe(lv_event_t*) {
   const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
-  if (d == LV_DIR_LEFT) go(Scr::Categories);
-  else if (d == LV_DIR_RIGHT) go(Scr::Status);
+  if (d != LV_DIR_LEFT && d != LV_DIR_RIGHT) return;
+  if (!swipeSeen()) {
+    s_swipeSeen = 1;
+    settings::setSwipeSeen();
+    Serial.printf("[ui] swipe_seen set: home swipe hint retired\n");
+  }
+  hintStop();
+  go(d == LV_DIR_LEFT ? Scr::Categories : Scr::Status);
 }
-// Swipe hints: drawn chevrons (4 px round-capped lines, 14x30) in the secondary text colour at full
-// opacity - clearly visible on black without competing with the state word. The first home screen
-// after boot pulses them twice (line opacity only: each frame redraws two ~20x36 px boxes).
-bool s_hintsPulsed = false;
+
 lv_obj_t* hint(lv_obj_t* scr, bool right) {
   static const lv_point_t kLeft[3] = {{12, 2}, {2, 15}, {12, 28}};
   static const lv_point_t kRight[3] = {{2, 2}, {12, 15}, {2, 28}};
@@ -65,19 +130,15 @@ lv_obj_t* hint(lv_obj_t* scr, bool right) {
   lv_obj_set_style_line_opa(l, LV_OPA_COVER, 0);
   lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_align(l, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -theme::scale(16) : theme::scale(16), -10);
-  if (!s_hintsPulsed) {
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, l);
-    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_20);
-    lv_anim_set_time(&a, 450);
-    lv_anim_set_playback_time(&a, 450);
-    lv_anim_set_repeat_count(&a, 2);
-    lv_anim_set_delay(&a, 600);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-    lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_obj_set_style_line_opa(static_cast<lv_obj_t*>(o), lv_opa_t(v), 0); });
-    lv_anim_start(&a);
-  }
+  (right ? s_hintR : s_hintL) = l;
+  // forget the pointer only if it is still ours (a newer home may already be built while this
+  // one fades out); with either chevron gone the hint stops
+  lv_obj_add_event_cb(l, [](lv_event_t* e) {
+    lv_obj_t* t = lv_event_get_target(e);
+    if (t != s_hintL && t != s_hintR) return;
+    lv_anim_del(&s_hintL, hintFrame);
+    s_hintL = s_hintR = nullptr;
+  }, LV_EVENT_DELETE, nullptr);
   return l;
 }
 void toStatus(lv_event_t*) { go(Scr::Status); }
@@ -120,7 +181,9 @@ void build(lv_obj_t* scr) {
   // swipe hints at the left / right edges
   hint(scr, false);
   hint(scr, true);
-  s_hintsPulsed = true;
+  s_hintAt = millis();  // idle replays count from (re)entering home
+  if (!s_bootHintPlayed && !swipeSeen()) hintPlay(3, 600);  // first home after boot
+  s_bootHintPlayed = true;
   lv_obj_add_event_cb(scr, swipe, LV_EVENT_GESTURE, nullptr);
   setHidden(s_banner, true);
   // bottom chord: RECIPES (primary) + status + settings
@@ -144,6 +207,7 @@ void build(lv_obj_t* scr) {
 }
 
 void update() {
+  hintIdle();
   lv_color_t c = theme::warn();
   switch (g.m.link) {
     case LinkUi::Ready: c = theme::success(); break;

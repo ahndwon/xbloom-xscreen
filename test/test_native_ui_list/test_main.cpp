@@ -529,9 +529,30 @@ static std::vector<std::string> syncedNames() {
   return v;
 }
 
-// Detail screen for every synced name, cycling grinder / bypass / remap chips, EN and KO:
-// the first view (title .. buttons) inside 220 px, no label overlap, every pour row readable
-// inside the circle when scrolled to the middle.
+static bool hasFont(lv_obj_t* o, const lv_font_t* f) {
+  if (lv_obj_check_type(o, &lv_label_class) && lv_obj_get_style_text_font(o, LV_PART_MAIN) == f) return true;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (hasFont(lv_obj_get_child(o, i), f)) return true;
+  return false;
+}
+static bool hasLabels(lv_obj_t* o) {
+  std::vector<lv_obj_t*> v;
+  collectByClass(o, &lv_label_class, v);
+  return !v.empty();
+}
+static void scrollToMiddle(lv_obj_t* col, lv_obj_t* c, lv_area_t& a) {
+  lv_obj_get_coords(c, &a);
+  lv_obj_scroll_by_bounded(col, 0, 240 - (a.y1 + a.y2) / 2, LV_ANIM_OFF);
+  lv_obj_update_layout(col);
+  lv_obj_get_coords(c, &a);
+}
+
+// Detail screen for every synced name, cycling grinder / bypass / remap / blocked states, EN and
+// KO. First view (cup tag .. SEND / NO GRIND, the full-panel first child of the column): inside
+// 220 px, no label overlap, title <= 2 lines, and the major blocks (title, figures, the "why"
+// line if shown, SEND) at least kMinGap apart - the point of the airy layout. Below the fold:
+// every row (details, warning line, pours) readable inside the circle when scrolled to the middle.
+static constexpr int kMinGap = 14;
 static void test_detail_layout_for_every_synced_recipe() {
   const std::vector<std::string> names = syncedNames();
   TEST_ASSERT_TRUE(names.size() >= 13);
@@ -544,24 +565,26 @@ static void test_detail_layout_for_every_synced_recipe() {
       r.rpm = 120;
       r.pourCount = uint8_t(2 + k % 5);
       for (int i = 0; i < r.pourCount; ++i) {
-        r.pours[i].ml = uint16_t(30 + 10 * i);
-        r.pours[i].tempC = 93;
+        r.pours[i].ml = uint16_t(30 + 10 * i + (k % 7 == 3 ? 300 : 0));  // some 4-digit water totals
+        r.pours[i].tempC = uint8_t(i == 0 && k % 2 ? 96 - 3 : 93 - (k % 3));
         r.pours[i].pauseS = 30;
         r.pours[i].flow10 = 35;
         r.pours[i].vib = i % 2;
+        r.pours[i].pattern = uint8_t(i % 3);
       }
       r.bypassMl = k % 3 == 0 ? 40 : 0;
       r.bpRemapped = k % 4 == 1;
       r.rpmDefaulted = k % 4 == 2;
+      r.model = k % 7 == 6 ? 2 : 1;
       if (k % 6 == 5) r.unsendable = xb::Unsendable::VesselUnqualified;
+      ui::g.m.canLoad = k % 3 == 1;  // sendable + ready: no "why" line
       ui::g.recipe = r;
       ui::g.haveRecipe = true;
       ui::go(ui::Scr::Detail);
       ui::detailUpdate();
       lv_refr_now(nullptr);
-      char what[96];
+      char what[96], msg[256];
       std::snprintf(what, sizeof what, "%s detail \"%s\"", lang == i18n::Lang::Ko ? "KO" : "EN", names[k].c_str());
-      // first view: everything above the POURS header
       lv_obj_t* col = nullptr;
       for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i)
         if (lv_obj_has_flag(lv_obj_get_child(ui::g_screen, i), LV_OBJ_FLAG_SCROLLABLE) &&
@@ -569,7 +592,12 @@ static void test_detail_layout_for_every_synced_recipe() {
           col = lv_obj_get_child(ui::g_screen, i);
       TEST_ASSERT_NOT_NULL_MESSAGE(col, what);
       TEST_ASSERT_EQUAL_MESSAGE(LV_SCROLLBAR_MODE_OFF, lv_obj_get_scrollbar_mode(col), what);
-      int poursY = 480;
+      TEST_ASSERT_TRUE_MESSAGE(lv_obj_get_scroll_bottom(col) > 0, what);  // scrollable: the edge arc shows
+      // the first view is the column's first child; the secondary section (POURS ..) starts below it
+      lv_obj_t* hero = lv_obj_get_child(col, 0);
+      lv_area_t ha;
+      lv_obj_get_coords(hero, &ha);
+      int poursY = 480 * 4;
       for (uint32_t i = 0; i < lv_obj_get_child_cnt(col); ++i) {
         lv_obj_t* c = lv_obj_get_child(col, i);
         if (lv_obj_check_type(c, &lv_label_class) && labelShows(c, i18n::tr("POURS"))) {
@@ -578,35 +606,114 @@ static void test_detail_layout_for_every_synced_recipe() {
           poursY = a.y1;
         }
       }
-      checkView(ui::g_screen, 0, poursY - 1, what);
+      TEST_ASSERT_TRUE_MESSAGE(poursY > ha.y2 && poursY < 480 * 4, what);
+      checkView(ui::g_screen, 0, ha.y2, what);
       // the title (the one sans28 label) shows two lines at most
+      std::vector<lv_obj_t*> heroLabels, heroBtns;
+      collectByClass(hero, &lv_label_class, heroLabels);
+      collectByClass(hero, &lv_btn_class, heroBtns);
       lv_obj_t* title = nullptr;
-      for (uint32_t i = 0; i < lv_obj_get_child_cnt(col); ++i) {
-        lv_obj_t* c = lv_obj_get_child(col, i);
-        if (lv_obj_check_type(c, &lv_label_class) && lv_obj_get_style_text_font(c, LV_PART_MAIN) == theme::sans28())
-          title = c;
-      }
+      for (lv_obj_t* l : heroLabels)
+        if (lv_obj_get_style_text_font(l, LV_PART_MAIN) == theme::sans28()) title = l;
       TEST_ASSERT_NOT_NULL_MESSAGE(title, what);
       TEST_ASSERT_TRUE_MESSAGE(lv_obj_get_height(title) <= 2 * 34 + 4, what);
-      // every pour row, scrolled into view, is inside the circle
+      // major first-view blocks in order: title, figures row, "why" line (if any), SEND
+      std::vector<std::pair<const char*, lv_area_t>> blocks;
+      lv_obj_t* send = heroBtns.empty() ? nullptr : heroBtns[0];
+      lv_obj_t* noGrind = heroBtns.size() > 1 ? heroBtns[1] : nullptr;
+      TEST_ASSERT_NOT_NULL_MESSAGE(send, what);
+      lv_area_t ta;
+      lv_obj_get_coords(title, &ta);
+      blocks.push_back({"title", ta});
+      // the figures row: the hero descendant with three children that each show Doto 72 / 32 digits
+      int figRows = 0;
+      lv_obj_t* figs = nullptr;
+      std::vector<lv_obj_t*> objs;
+      collectByClass(hero, &lv_obj_class, objs);
+      for (lv_obj_t* c : objs) {
+        if (lv_obj_check_type(c, &lv_label_class) || lv_obj_get_child_cnt(c) != 3) continue;
+        bool all = true;
+        for (uint32_t i = 0; i < 3; ++i)
+          all = all && (hasFont(lv_obj_get_child(c, i), theme::dotoHero()) ||
+                        hasFont(lv_obj_get_child(c, i), theme::dotoValue()));
+        if (!all) continue;
+        ++figRows;
+        figs = c;
+        // large digits; only a 4-digit water total may step down to Doto 32 to stay in the circle
+        if (xb::totalPourMl(r) < 1000) TEST_ASSERT_TRUE_MESSAGE(hasFont(c, theme::dotoHero()), what);
+      }
+      TEST_ASSERT_NOT_NULL_MESSAGE(figs, what);
+      lv_area_t fa, sa;
+      lv_obj_get_coords(figs, &fa);
+      blocks.push_back({"figures", fa});
+      // the "why" line: a shown label between the figures and SEND (not inside a button)
+      lv_obj_get_coords(send, &sa);
+      for (lv_obj_t* l : heroLabels) {
+        lv_area_t a;
+        lv_obj_get_coords(l, &a);
+        if (*lv_label_get_text(l) && a.y1 > fa.y2 && a.y2 < sa.y1 && !lv_obj_check_type(lv_obj_get_parent(l), &lv_btn_class))
+          blocks.push_back({"why", a});
+      }
+      TEST_ASSERT_TRUE_MESSAGE(blocks.size() <= 3, what);
+      blocks.push_back({"send", sa});
+      // the figures sit in the wide middle band, nothing of the first view below the panel
+      TEST_ASSERT_TRUE_MESSAGE(fa.y1 > ta.y2 && fa.y1 >= 120 && fa.y2 <= 300, what);
+      TEST_ASSERT_EQUAL_MESSAGE(1, figRows, what);
+      TEST_ASSERT_TRUE_MESSAGE(blocks.size() >= 3, what);
+      for (size_t i = 1; i < blocks.size(); ++i) {
+        const int gapPx = blocks[i].second.y1 - blocks[i - 1].second.y2 - 1;
+        std::snprintf(msg, sizeof msg, "%s: %s -> %s gap %d px < %d", what, blocks[i - 1].first, blocks[i].first, gapPx,
+                      kMinGap);
+        TEST_ASSERT_TRUE_MESSAGE(gapPx >= kMinGap, msg);
+      }
+      // NO GRIND only for a grinder recipe, and as a small text button below SEND (not a 2nd pill)
+      TEST_ASSERT_EQUAL_MESSAGE(r.grinderOn, noGrind != nullptr, what);
+      if (noGrind) {
+        lv_area_t s, n;
+        lv_obj_get_coords(send, &s);
+        lv_obj_get_coords(noGrind, &n);
+        TEST_ASSERT_TRUE_MESSAGE(n.y1 > s.y2 + 4 && lv_obj_get_height(noGrind) < lv_obj_get_height(send), what);
+        TEST_ASSERT_EQUAL_MESSAGE(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(noGrind, LV_PART_MAIN), what);
+      }
+      // nothing below the fold is a chip box
+      for (uint32_t i = 1; i < lv_obj_get_child_cnt(col); ++i)
+        TEST_ASSERT_FALSE_MESSAGE(lv_obj_get_style_bg_opa(lv_obj_get_child(col, i), LV_PART_MAIN) > 0, what);
+      // every pour row, scrolled to the middle of the screen, is inside the circle
+      int pours = 0;
       for (uint32_t i = 0; i < lv_obj_get_child_cnt(col); ++i) {
         lv_obj_t* c = lv_obj_get_child(col, i);
-        if (!lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE) || lv_obj_get_height(c) != 52) continue;
+        if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(c)) != 0x9042) continue;
+        ++pours;
+        TEST_ASSERT_TRUE_MESSAGE(lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_height(c) >= 56, what);
         lv_area_t a;
-        lv_obj_get_coords(c, &a);
-        lv_obj_scroll_by_bounded(col, 0, 240 - (a.y1 + a.y2) / 2, LV_ANIM_OFF);  // to the middle
-        lv_obj_update_layout(col);
-        lv_obj_get_coords(c, &a);
+        scrollToMiddle(col, c, a);
+        std::snprintf(msg, sizeof msg, "%s: pour %d not centred (y %d..%d)", what, pours, int(a.y1), int(a.y2));
+        TEST_ASSERT_TRUE_MESSAGE(std::abs((a.y1 + a.y2) / 2 - 240) <= 2, msg);  // even the last one
         checkView(c, a.y1, a.y2, what);
+        checkView(ui::g_screen, a.y1, a.y2, what);
+      }
+      TEST_ASSERT_EQUAL_MESSAGE(int(r.pourCount), pours, what);
+      // the other below-the-fold rows (details, warning line, POURS header), scrolled to the middle
+      for (uint32_t i = 1; i < lv_obj_get_child_cnt(col); ++i) {
+        lv_obj_t* c = lv_obj_get_child(col, i);
+        if (!hasLabels(c)) continue;
+        lv_area_t a;
+        scrollToMiddle(col, c, a);
+        checkView(ui::g_screen, a.y1, a.y2, what);
+      }
+      if (k == 0) {  // the busiest first view: grinder (NO GRIND), blocked ("why" line), bypass
+        lv_obj_scroll_to_y(col, 0, LV_ANIM_OFF);
+        dump(lang == i18n::Lang::Ko ? "detail_grind_ko" : "detail_grind_en");
       }
       if (k == 7) {
         lv_obj_scroll_to_y(col, 0, LV_ANIM_OFF);  // the first view, as opened
         dump(lang == i18n::Lang::Ko ? "detail_ko" : "detail_en");
-        lv_obj_scroll_to_y(col, 260, LV_ANIM_OFF);
+        lv_obj_scroll_to_y(col, poursY - 100 - ha.y1, LV_ANIM_OFF);  // POURS header in the upper third
         dump(lang == i18n::Lang::Ko ? "detail_pours_ko" : "detail_pours_en");
       }
     }
   }
+  ui::g.m.canLoad = false;
 }
 
 int main(int, char**) {
