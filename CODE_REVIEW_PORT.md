@@ -49,3 +49,20 @@ Reviewed `223e742..7d5952c` against LilyGO T-RGB `359c03f`, the installed Arduin
 10. **SD chip select.** The README and HAL comment describe IO7 as preserved and an input at expander power-on.
 
 All three requested firmware environments built and passed the forbidden-opcode check. All 133 native tests passed. A host LVGL run at 480 and 466 px verified that the address fits on a centered line and that a tap at the bottom center of the keyboard button opens the keyboard. A separate tap activated Skip on both sizes. Cold boot, I²C retry, physical touch continuity, PMIC failure handling, and heap headroom during a BLE-connected TLS handshake still need hardware verification.
+
+## Re-check (astra)
+
+Reviewed `a1be3cd..254b06b`. Findings 2 and 3 remain open on GT911. The fix diff introduces no new blocker or major issue.
+
+1. **Fixed.** Panel initialization defaults to 400 kHz and retries the full table at 400 kHz. The README identifies 1 MHz as an out-of-spec opt-in.
+2. **Partially.** Both GT911 addresses now get a reset attempt before the ID read. SensorLib waits only 120 µs between selecting INT and releasing RESET, with no preceding >10 ms reset-low hold in either attempt (`TouchDrvGT911.hpp:465–485`). The earlier 30 ms reset has already ended. Detection can still fail and select the 2.1-inch table on a 2.8-inch board. [Goodix reset sequence](https://github.com/goodix/gt9xx_driver_android/blob/master/gt9xx.c)
+3. **Partially.** Coordinates are read before acknowledgment, and a ready zero-contact report releases correctly. Two consecutive successful polls with the ready bit clear still release a held finger (`gt911_pointer.h:20`). The native test explicitly expects that false release. Preserve the press across valid no-data polls and handle I²C faults separately.
+4. **Partially.** One 23,040-byte RGB buffer with PSRAM fallback fixes the allocation. Minimum free internal heap and largest free block during BLE-connected TLS and redraw remain unmeasured on hardware.
+5. **Fixed.** Decorative boxes retain their requested dimensions. Recipe sync, paging and Stop sync and send have 64 px targets, with a gap before Home or Hold to cancel.
+6. **Fixed.** At 480 px, the keyboard button ends at y=403 and the 64×64 Skip target starts at y=407. Host LVGL taps activated the intended actions at both 480 and 466 px.
+7. **Fixed.** The setup URL fits on its own centered line at both display sizes.
+8. **Fixed.** Home skips the T-RGB ADC. Settings → About samples on demand with a 10-second cache.
+9. **Fixed.** AMOLED saves No-Battery Mode only after SY6970 readback succeeds. Failure preserves the saved selection and shows an error.
+10. **Fixed.** The README and HAL describe IO7 as preserved and an input at expander power-on.
+
+`pio run -e t_rgb_21` passed, including the opcode check. `pio test -e native` passed all 133 cases. Verification used build and host checks only.
