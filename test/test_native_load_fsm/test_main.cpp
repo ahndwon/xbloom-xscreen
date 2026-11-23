@@ -55,6 +55,26 @@ static void test_session_start_non_idle_sends_nothing_more() {
 
 // A machine that streams no state: 8022 is never sent; 40521 is asked (3 tries), and a totally
 // silent machine gets exactly one more handshake round (XBRW INFO_ATTEMPTS / BREW_INFO_ROUNDS).
+// The machine reports LOADING (0x1D) briefly while we connect: it must not count as a machine-side
+// brew (that signal aborts a running cloud sync), but a real brew state afterwards must.
+static void test_connect_loading_is_not_a_brew_start() {
+  Harness h;
+  h.fsm.onLinkUp(247, h.now);
+  h.state(ST_LOADING);
+  TEST_ASSERT_FALSE(h.fsm.takeMachineBrewStarted());
+  TEST_ASSERT_EQUAL_HEX8(ST_LOADING, h.fsm.takeTransientActive());
+  TEST_ASSERT_EQUAL_HEX8(0, h.fsm.takeTransientActive());
+  h.advance(100);
+  h.state(ST_IDLE_EASY);
+  TEST_ASSERT_FALSE(h.fsm.takeMachineBrewStarted());
+  h.advance(100);
+  h.state(ST_LOADING);
+  h.state(ST_BREWING_23);  // LOADING -> brewing is a real start
+  TEST_ASSERT_TRUE(h.fsm.takeMachineBrewStarted());
+  TEST_ASSERT_EQUAL_HEX8(ST_BREWING_23, h.fsm.brewStartedState());
+  TEST_ASSERT_FALSE(h.anyForbiddenSent());
+}
+
 static void test_session_start_no_state_never_sends_home() {
   Harness h;
   h.fsm.onLinkUp(247, h.now);
@@ -827,5 +847,6 @@ int main() {
   RUN_TEST(test_pre_blob_armed_state_drops_pending_write);
   RUN_TEST(test_arming_state_must_be_after_blob_with_unambiguous_time);
   RUN_TEST(test_terminal_result_is_frozen_with_seq);
+  RUN_TEST(test_connect_loading_is_not_a_brew_start);
   return UNITY_END();
 }

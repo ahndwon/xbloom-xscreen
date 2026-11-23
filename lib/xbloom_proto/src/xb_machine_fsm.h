@@ -13,6 +13,7 @@
 #include "xb_notify.h"
 #include "xb_recipe.h"
 #include "xb_tracker.h"
+#include "xb_codes.h"
 #include "xb_txgate.h"
 
 namespace xb {
@@ -133,6 +134,17 @@ class MachineFsm {
     machineBrewStarted_ = false;
     return started;
   }
+  // State that raised the last brew-start signal (0 = a brew event frame).
+  uint8_t brewStartedState() const { return brewStartedState_; }
+  // A non-brew active state (e.g. LOADING during connect) that did NOT raise the signal; 0 = none.
+  uint8_t takeTransientActive() {
+    const uint8_t s = transientActive_;
+    transientActive_ = 0;
+    return s;
+  }
+  // Active states that mean a brew is really under way on the machine (everything active except
+  // the connect-time LOADING state).
+  static bool isBrewActivity(uint8_t s) { return stateIsActive(s) && s != ST_LOADING; }
 
  private:
   // WaitState: A4 sent, waiting for the first state. IdleSeen: that state was idle; 8022 is sent
@@ -171,6 +183,8 @@ class MachineFsm {
   size_t mtu_ = 23;
   bool stateKnown_ = false;
   bool machineBrewStarted_ = false;  // safety signal independent of the lossy UI event queue
+  uint8_t brewStartedState_ = 0;
+  uint8_t transientActive_ = 0;
   uint8_t state_ = 0;
   uint32_t stateAt_ = 0;
   MachineInfo info_;

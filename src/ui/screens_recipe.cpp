@@ -94,7 +94,8 @@ namespace list {
 constexpr int kMaxCards = 60;  // rendered per page; PREVIOUS / NEXT pages through the category
 constexpr int kCardH = 132;
 constexpr int kTrackH = 56, kThumbH = 14;
-lv_obj_t *s_cont, *s_thumb;
+lv_obj_t *s_cont, *s_thumb, *s_empty;
+uint32_t s_cardIds[kMaxCards];
 lv_color_t s_cardBg[kMaxCards];
 uint8_t s_cardLevel[kMaxCards];
 int s_cards = 0;
@@ -148,6 +149,7 @@ void card(const xb::Recipe& r) {
     lv_obj_align(b, LV_ALIGN_BOTTOM_RIGHT, -14, -10);
   }
   if (s_cards < kMaxCards) {
+    s_cardIds[s_cards] = r.id;
     s_cardBg[s_cards] = ok ? ac : theme::raised();
     s_cardLevel[s_cards] = 0xFF;  // forces the first onScroll to style it
     ++s_cards;
@@ -197,16 +199,28 @@ void pageNext(lv_event_t*) {
   lv_async_call(fillAsync, nullptr);
 }
 
+// Only cards may snap or count as cards: LVGL sets SNAPPABLE on every new object, so spacers,
+// headers, page/sync pills and the empty label have it cleared (otherwise the "first card" was the
+// top spacer and the centre styling indexed the wrong objects).
+lv_obj_t* fixed(lv_obj_t* o) {
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_SNAPPABLE);
+  return o;
+}
+
 void fill() {
   lv_obj_clean(s_cont);
+  if (s_empty) {
+    lv_obj_del(s_empty);
+    s_empty = nullptr;
+  }
   s_cards = 0;
   s_thumbY = -1;
   const bool orig = settings::ui().showOriginal;
   const int cat = g_recipeCat;
-  box(s_cont, 10, 120);  // lets the first card reach the centre
-  micro(s_cont, cats::kNames[cat < 0 || cat > 4 ? 0 : cat], theme::dim());
-  outlinePill(s_cont, g.n.loggedIn ? (g.n.syncing ? "SYNCING..." : "SYNC") : "LOG IN / SET UP", theme::dim(), 220,
-              theme::kMinTouch, sync, nullptr);
+  fixed(box(s_cont, 10, 120));  // lets the first card reach the centre
+  fixed(micro(s_cont, cats::kNames[cat < 0 || cat > 4 ? 0 : cat], theme::dim()));
+  fixed(outlinePill(s_cont, g.n.loggedIn ? (g.n.syncing ? "SYNCING..." : "SYNC") : "LOG IN / SET UP", theme::dim(), 220,
+                    theme::kMinTouch, sync, nullptr));
   const size_t total = store::count(orig);
   xb::Recipe r;
   size_t n = 0;  // recipes in this category
@@ -218,7 +232,7 @@ void fill() {
   char m[48];
   if (s_page > 0) {
     snprintf(m, sizeof m, i18n::tr("PREVIOUS %u-%u"), unsigned(first - kMaxCards + 1), unsigned(first));
-    outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pagePrev, nullptr);
+    fixed(outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pagePrev, nullptr));
   }
   size_t k = 0;
   for (size_t i = 0; i < total && s_cards < kMaxCards; ++i) {
@@ -227,15 +241,29 @@ void fill() {
     if (k++ < first) continue;
     card(r);
   }
-  if (n == 0) label(s_cont, "No recipes yet", theme::sans20(), theme::dim());
+  char firstName[40] = "";
+  if (s_cards) {
+    xb::Recipe fr;
+    if (store::byId(s_cardIds[0], fr)) snprintf(firstName, sizeof firstName, "%s", fr.name);
+  }
   if (s_page + 1 < pages) {
     const size_t nf = first + kMaxCards;
     snprintf(m, sizeof m, i18n::tr("NEXT %u-%u OF %u"), unsigned(nf + 1), unsigned(nf + kMaxCards < n ? nf + kMaxCards : n),
              unsigned(n));
-    outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pageNext, nullptr);
+    fixed(outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pageNext, nullptr));
   }
-  box(s_cont, 10, 120);
+  fixed(box(s_cont, 10, 120));
   s_version = store::version();
+  const char* catName = cats::kNames[cat < 0 || cat > 4 ? 0 : cat];
+  if (s_cards) {
+    Serial.printf("[ui] list cat=%s items=%u shown=%d first=%s\n", catName, unsigned(n), s_cards, firstName);
+  } else {
+    // Centred on the screen (not in the scroll column), so an empty category is never blank.
+    Serial.printf("[ui] list empty: cat=%s has 0 of %u recipes%s\n", catName, unsigned(total),
+                  total ? "" : " (store empty - sync or log in)");
+    s_empty = label(lv_obj_get_parent(s_cont), "No recipes", theme::sans28(), theme::dim());
+    lv_obj_center(s_empty);
+  }
   lv_obj_update_layout(s_cont);
   if (s_cards) {
     const int cnt = lv_obj_get_child_cnt(s_cont);
@@ -250,7 +278,15 @@ void fill() {
 
 void build(lv_obj_t* scr) {
   s_cont = lv_obj_create(scr);
-  lv_obj_add_event_cb(s_cont, [](lv_event_t*) { s_cont = nullptr; s_thumb = nullptr; }, LV_EVENT_DELETE, nullptr);
+  lv_obj_add_event_cb(s_cont, [](lv_event_t* e) {
+    // Only forget the pointers if they still belong to this (deleted) list: a newer list screen
+    // may already have been built while this one finished its fade-out.
+    if (lv_event_get_target(e) == s_cont) {
+      s_cont = nullptr;
+      s_thumb = nullptr;
+      s_empty = nullptr;
+    }
+  }, LV_EVENT_DELETE, nullptr);
   lv_obj_remove_style_all(s_cont);
   // Narrow and short: a scroll frame redraws only this box (~360x420 instead of 400x480 plus the rim).
   lv_obj_set_size(s_cont, theme::kSafe + 20, theme::scale(420));

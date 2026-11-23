@@ -176,6 +176,8 @@ void doSync() {
   bool ok = o.ok && !sa.overflow;
   if (cloud::aborted()) {
     ok = false;
+    Serial.printf("[sync] stopped by a machine brew (download %s) - previous cache kept\n",
+                  o.ok ? "complete" : "incomplete");
   } else if (!o.ok) {
     char where[24];
     snprintf(where, sizeof where, "%s list", o.failedModel == 2 ? "Original" : "Studio");

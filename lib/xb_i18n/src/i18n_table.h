@@ -170,6 +170,7 @@ inline constexpr Pair kKo[] = {
   {"LOG IN / SET UP", "로그인 / 설정"},
   {"PREVIOUS %u-%u", "이전 %u-%u"},
   {"No recipes yet", "레시피가 없습니다"},
+  {"No recipes", "레시피 없음"},
   {"NEXT %u-%u OF %u", "다음 %u-%u / %u"},
   {"BREW WITHOUT", "없이 추출"},
   {"CANCEL", "취소"},

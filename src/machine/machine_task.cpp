@@ -258,8 +258,17 @@ void task(void*) {
           start = off;
           fsm.onFrame(f, at, gen);
           if (fsm.takeMachineBrewStarted()) {
+            const uint8_t st = fsm.brewStartedState();
+            const char* nm = st ? xb::stateName(st) : "brew event";
+            Serial.printf("[sync] machine brew activity (state 0x%02X %s) - pausing cloud work\n", unsigned(st),
+                          nm ? nm : "?");
             radio::noteMachineActivity();
             cloud::abort();
+          }
+          if (const uint8_t ts = fsm.takeTransientActive()) {
+            const char* nm = xb::stateName(ts);
+            Serial.printf("[sync] machine state 0x%02X %s - not a brew, cloud work continues\n", unsigned(ts),
+                          nm ? nm : "?");
           }
         }
         if (r != xb::RxResult::End) {

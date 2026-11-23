@@ -278,6 +278,7 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
 
 void MachineFsm::onState(uint8_t s, uint32_t now) {
   const bool wasActive = stateKnown_ && stateIsActive(state_);
+  const bool wasBrewActivity = stateKnown_ && isBrewActivity(state_);
   const bool changed = !stateKnown_ || s != state_;
   state_ = s;
   stateKnown_ = true;
@@ -347,7 +348,15 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
     push(FsmEvt::CancelConfirmed);
   }
 
-  if (!wasActive && stateIsActive(s) && load_ == LoadState::None) machineBrewStarted_ = true;
+  // Only real brew activity is the "someone started a brew on the machine" safety signal (it pauses
+  // cloud work). LOADING (0x1D) is reported briefly while a client connects; it keeps the TX gate
+  // closed (stateIsActive) but must not abort a running sync.
+  if (!wasBrewActivity && isBrewActivity(s) && load_ == LoadState::None) {
+    machineBrewStarted_ = true;
+    brewStartedState_ = s;
+  } else if (!wasActive && stateIsActive(s) && load_ == LoadState::None) {
+    transientActive_ = s;  // reported to the caller, which logs that cloud work continues
+  }
 
   // Session start: the first state after A4 decides whether 8022 may be sent. The write itself
   // is deferred to tick(), after every queued frame has been consumed.
@@ -371,6 +380,7 @@ void MachineFsm::onBrewEvent(const Notification& n, uint32_t now) {
     load_ = LoadState::Brewing;
   } else if (load_ == LoadState::None && !tracker_.view(now).active) {
     machineBrewStarted_ = true;
+    brewStartedState_ = 0;  // brew event, not a state
   }
 }
 
