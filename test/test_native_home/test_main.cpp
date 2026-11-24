@@ -1,7 +1,7 @@
 // Native home test: the real home screen (src/ui/screens_home.cpp) on a headless 480x480 LVGL
-// display. Swipe hint: two rows (left / right) of one large + three small chevrons inside the safe
-// circle; the shimmer is a light wave sweeping outward (inner chevron lights first, opacity only,
-// nothing moves); the first real swipe sets swipe_seen, stops every wave and leaves a faint static row.
+// display with a scripted touch input. Swipe left -> Categories, swipe right -> Status; one static
+// chevron per edge inside the safe circle, each a >= 64 px tap target going where that swipe goes;
+// a drag that starts on a chevron navigates once (the swipe), not twice.
 #include <unity.h>
 
 #include <cstdarg>
@@ -155,158 +155,135 @@ static void advance(uint32_t ms) {
   }
 }
 
-static std::vector<lv_obj_t*> chevrons() {  // creation order: left [large, small x3], right [...]
+static std::vector<lv_obj_t*> edgeButtons() {  // creation order: left, right
   std::vector<lv_obj_t*> v;
-  for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i)
-    if (lv_obj_check_type(lv_obj_get_child(ui::g_screen, i), &lv_line_class)) v.push_back(lv_obj_get_child(ui::g_screen, i));
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
+    lv_obj_t* c = lv_obj_get_child(ui::g_screen, i);
+    if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(c)) == 0xED6E) v.push_back(c);
+  }
   return v;
 }
-static int opa(lv_obj_t* o) { return lv_obj_get_style_line_opa(o, LV_PART_MAIN); }
-static bool anyAnim(const std::vector<lv_obj_t*>& v) {
-  for (lv_obj_t* o : v)
-    if (lv_anim_get(o, nullptr)) return true;
-  return false;
+static int countLines(lv_obj_t* o) {
+  int n = lv_obj_check_type(o, &lv_line_class) ? 1 : 0;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i) n += countLines(lv_obj_get_child(o, i));
+  return n;
 }
-
-void setUp() {}
-void tearDown() {}
-
-static constexpr int kRest = LV_OPA_50, kSeen = LV_OPA_30;
-
-// First home after boot: the boot waves are scheduled (600 ms delay), rows at rest until then.
-static void test_boot_waves() {
-  s_seen = false;
-  ui::go(ui::Scr::Home);
-  for (lv_obj_t* o : chevrons()) TEST_ASSERT_EQUAL(kRest, opa(o));
-  TEST_ASSERT_TRUE(anyAnim(chevrons()));
-  advance(500);
-  for (lv_obj_t* o : chevrons()) TEST_ASSERT_EQUAL(kRest, opa(o));  // still in the start delay
-  advance(400);
-  TEST_ASSERT_TRUE(opa(chevrons()[0]) > kRest);  // inner chevron lit
-  advance(8000);  // four boot waves run out
-  TEST_ASSERT_FALSE(anyAnim(chevrons()));
-  for (lv_obj_t* o : chevrons()) TEST_ASSERT_EQUAL(kRest, opa(o));
+static void press(int x, int y) {
+  lv_indev_data_t d{};
+  d.point = {lv_coord_t(x), lv_coord_t(y)};
+  d.state = LV_INDEV_STATE_PRESSED;
+  s_touch.push_back(d);
 }
-
-static void test_rows_geometry() {
-  s_seen = false;
+static void release() { s_touch.push_back(lv_indev_data_t{}); }
+static void drag(int x0, int x1, int y) {  // 20 px per read
+  for (int x = x0; x0 < x1 ? x <= x1 : x >= x1; x += x0 < x1 ? 20 : -20) press(x, y);
+  release();
+  advance(800);
+}
+static void freshHome() {
+  ui::g_nav.clear();
   ui::go(ui::Scr::Home);
   lv_refr_now(nullptr);
-  const auto c = chevrons();
-  TEST_ASSERT_EQUAL(8, int(c.size()));
-  lv_area_t a[8];
-  for (int i = 0; i < 8; ++i) lv_obj_get_coords(c[i], &a[i]);
+}
+static size_t navCount() { return ui::g_nav.size(); }
+
+void setUp() { s_touch.clear(); }
+void tearDown() {}
+
+static void test_edge_chevrons_geometry() {
+  freshHome();
+  const auto b = edgeButtons();
+  TEST_ASSERT_EQUAL(2, int(b.size()));
+  TEST_ASSERT_EQUAL(2, countLines(ui::g_screen));  // one chevron per edge, no decorative row
   char msg[128];
   for (int side = 0; side < 2; ++side) {
-    const lv_area_t* r = a + 4 * side;
-    TEST_ASSERT_TRUE(lv_area_get_height(&r[0]) > lv_area_get_height(&r[1]));  // large inner one
-    for (int i = 0; i < 4; ++i) {
-      const lv_area_t& b = r[i];
-      // inside the safe circle (220 px) with every corner, roughly at mid-height
-      for (int x : {int(b.x1), int(b.x2 + 1)})
-        for (int y : {int(b.y1), int(b.y2 + 1)}) {
-          std::snprintf(msg, sizeof msg, "side %d chevron %d corner %d,%d outside r=220", side, i, x, y);
-          TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 220.0, msg);
-        }
-      TEST_ASSERT_TRUE(std::abs((b.y1 + b.y2) / 2 - 230) <= 4);
-      if (i > 0) {  // each smaller one steps out towards the edge, no overlap
-        if (side == 0) TEST_ASSERT_TRUE(b.x2 < r[i - 1].x1);
-        else TEST_ASSERT_TRUE(b.x1 > r[i - 1].x2);
+    lv_area_t ba, la;
+    lv_obj_get_coords(b[side], &ba);
+    TEST_ASSERT_TRUE(lv_obj_has_flag(b[side], LV_OBJ_FLAG_CLICKABLE));
+    TEST_ASSERT_TRUE(lv_obj_has_flag(b[side], LV_OBJ_FLAG_GESTURE_BUBBLE));  // swipes still reach the screen
+    TEST_ASSERT_TRUE(lv_area_get_width(&ba) >= theme::kMinTouch && lv_area_get_height(&ba) >= theme::kMinTouch);
+    TEST_ASSERT_EQUAL(1, int(lv_obj_get_child_cnt(b[side])));
+    lv_obj_t* l = lv_obj_get_child(b[side], 0);
+    TEST_ASSERT_TRUE(lv_obj_check_type(l, &lv_line_class));
+    TEST_ASSERT_EQUAL(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(b[side], LV_PART_MAIN));  // invisible tap area
+    TEST_ASSERT_TRUE(lv_obj_get_style_line_rounded(l, LV_PART_MAIN));
+    TEST_ASSERT_EQUAL_HEX16(theme::dim().full, lv_obj_get_style_line_color(l, LV_PART_MAIN).full);
+    lv_obj_get_coords(l, &la);
+    for (int x : {int(la.x1), int(la.x2 + 1)})
+      for (int y : {int(la.y1), int(la.y2 + 1)}) {
+        std::snprintf(msg, sizeof msg, "side %d chevron corner %d,%d outside r=220", side, x, y);
+        TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 220.0, msg);
       }
+    TEST_ASSERT_TRUE(std::abs((la.y1 + la.y2) / 2 - 230) <= 4);  // mid-height
+    TEST_ASSERT_TRUE(side == 0 ? la.x2 < 60 : la.x1 > 420);       // at its edge
+    // points at its edge: the apex (middle point) lies on the edge side of both ends
+    const lv_point_t* p = reinterpret_cast<lv_line_t*>(l)->point_array;
+    TEST_ASSERT_TRUE(side == 0 ? p[1].x < p[0].x && p[1].x < p[2].x : p[1].x > p[0].x && p[1].x > p[2].x);
+    // the tap area does not cover any other control (RECIPES, status, settings, centre)
+    for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
+      lv_obj_t* o = lv_obj_get_child(ui::g_screen, i);
+      if (o == b[side] || !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) continue;
+      lv_area_t oa, x;
+      lv_obj_get_coords(o, &oa);
+      TEST_ASSERT_FALSE_MESSAGE(_lv_area_intersect(&x, &ba, &oa), "edge tap area overlaps another control");
     }
-    // pointing outward: the apex (middle point) lies on the edge side of both ends
-    for (int i = 0; i < 4; ++i) {
-      const lv_point_t* p = reinterpret_cast<lv_line_t*>(c[4 * side + i])->point_array;
-      TEST_ASSERT_TRUE(side == 0 ? p[1].x < p[0].x && p[1].x < p[2].x : p[1].x > p[0].x && p[1].x > p[2].x);
-    }
   }
-  for (int i = 0; i < 4; ++i) TEST_ASSERT_TRUE(a[i].x2 < 240 && a[4 + i].x1 > 240);
-}
-
-// The wave: opacity only, inner first, then outward; nothing translates.
-static void test_shimmer_sweeps_outward() {
-  s_seen = false;
-  ui::go(ui::Scr::Home);  // not the first home of this "boot" in this process: replay explicitly
-  lv_refr_now(nullptr);  // laid out
-  const auto c = chevrons();
-  lv_area_t before[8];
-  for (int i = 0; i < 8; ++i) lv_obj_get_coords(c[i], &before[i]);
-  // idle replay: no input for 8 s and 8 s since the last waves, display on
-  s_lastInput = s_ms;
-  advance(7000);
-  ui::homeUpdate();
-  TEST_ASSERT_FALSE(anyAnim(c));  // still too early
-  advance(1500);
-  ui::homeUpdate();
-  TEST_ASSERT_TRUE(anyAnim(c));
-  // inner lit first: 300 ms in, opacity falls off monotonically towards the edge
-  advance(300);
-  for (int side = 0; side < 2; ++side) {
-    const int o0 = opa(c[4 * side]), o1 = opa(c[4 * side + 1]), o2 = opa(c[4 * side + 2]), o3 = opa(c[4 * side + 3]);
-    char msg[96];
-    std::snprintf(msg, sizeof msg, "side %d opa %d %d %d %d", side, o0, o1, o2, o3);
-    TEST_ASSERT_TRUE_MESSAGE(o0 >= o1 && o1 >= o2 && o2 >= o3, msg);
-    TEST_ASSERT_TRUE_MESSAGE(o0 > kRest + 80 && o3 == kRest, msg);
-  }
-  // 100 ms later the crest has moved out: the second one is now the brightest
-  advance(100);
-  {
-    char msg[96];
-    std::snprintf(msg, sizeof msg, "opa %d %d %d %d", opa(c[0]), opa(c[1]), opa(c[2]), opa(c[3]));
-    TEST_ASSERT_TRUE_MESSAGE(opa(c[1]) > opa(c[0]) && opa(c[1]) > opa(c[3]), msg);
-  }
-  dump("home_ko");  // mid-shimmer
-  for (int i = 0; i < 8; ++i) {
-    lv_area_t now;
-    lv_obj_get_coords(c[i], &now);
-    TEST_ASSERT_TRUE(_lv_area_is_equal(&now, &before[i]));  // the light moves, not the shapes
-    TEST_ASSERT_EQUAL(0, int(lv_obj_get_style_translate_x(c[i], LV_PART_MAIN)));
-  }
-  // all three waves end back at rest
-  advance(6000);
-  TEST_ASSERT_FALSE(anyAnim(c));
-  for (lv_obj_t* o : c) TEST_ASSERT_EQUAL(kRest, opa(o));
-}
-
-// A real left swipe (scripted touch drag) sets swipe_seen once, stops every wave and leaves the
-// faint static row; later homes never shimmer.
-static void test_swipe_retires_shimmer() {
-  s_seen = false;
-  s_seenWrites = 0;
-  ui::go(ui::Scr::Home);
-  auto c = chevrons();
-  s_lastInput = s_ms;
-  advance(8000 + 8000);
-  ui::homeUpdate();
-  advance(200);
-  TEST_ASSERT_TRUE(anyAnim(c));
-  for (int x = 380; x >= 100; x -= 20) {  // drag right -> left across the state word
-    lv_indev_data_t d{};
-    d.point = {lv_coord_t(x), 240};
-    d.state = LV_INDEV_STATE_PRESSED;
-    s_touch.push_back(d);
-  }
-  s_touch.push_back(lv_indev_data_t{});
-  advance(600);
-  TEST_ASSERT_TRUE(s_seen);
-  TEST_ASSERT_EQUAL(1, s_seenWrites);
-  TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
-  TEST_ASSERT_FALSE(anyAnim(c));
-  for (lv_obj_t* o : c) TEST_ASSERT_EQUAL(kSeen, opa(o));
-  s_lastInput = s_ms;
-  advance(20000);
-  ui::homeUpdate();
-  TEST_ASSERT_FALSE(anyAnim(c));
-  // next home (or boot with the flag set): faint and still
-  ui::go(ui::Scr::Home);
-  c = chevrons();
-  TEST_ASSERT_EQUAL(8, int(c.size()));
+  // static: nothing animates, nothing changes over time
   advance(20000);
   ui::homeUpdate();
   advance(500);
-  TEST_ASSERT_FALSE(anyAnim(c));
-  for (lv_obj_t* o : c) TEST_ASSERT_EQUAL(kSeen, opa(o));
-  dump("home_ko_seen");
+  for (lv_obj_t* o : b) {
+    TEST_ASSERT_NULL(lv_anim_get(o, nullptr));
+    TEST_ASSERT_NULL(lv_anim_get(lv_obj_get_child(o, 0), nullptr));
+    TEST_ASSERT_EQUAL(LV_OPA_COVER, lv_obj_get_style_line_opa(lv_obj_get_child(o, 0), LV_PART_MAIN));
+  }
+  dump("home_ko");
+}
+
+static void test_swipes_both_directions() {
+  freshHome();
+  drag(380, 100, 240);  // right -> left across the state word
+  TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
+  TEST_ASSERT_EQUAL(2, int(navCount()));
+  freshHome();
+  drag(100, 380, 240);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
+  TEST_ASSERT_EQUAL(2, int(navCount()));
+  TEST_ASSERT_EQUAL(0, s_seenWrites);  // home no longer touches the swipe_seen NVS flag
+}
+
+static void test_chevron_taps() {
+  for (int side = 0; side < 2; ++side) {
+    freshHome();
+    lv_area_t la;
+    lv_obj_get_coords(lv_obj_get_child(edgeButtons()[side], 0), &la);
+    press((la.x1 + la.x2) / 2, (la.y1 + la.y2) / 2);
+    release();
+    advance(300);
+    TEST_ASSERT_EQUAL(int(side ? ui::Scr::Status : ui::Scr::Categories), int(ui::current()));
+    TEST_ASSERT_EQUAL(2, int(navCount()));
+    // the generous tap area: 20 px inward of the chevron still hits it
+    freshHome();
+    press(side ? la.x1 - 20 : la.x2 + 20, (la.y1 + la.y2) / 2 + 25);
+    release();
+    advance(300);
+    TEST_ASSERT_EQUAL(int(side ? ui::Scr::Status : ui::Scr::Categories), int(ui::current()));
+  }
+}
+
+// A swipe that starts on a chevron: the gesture navigates, the release is not also a tap.
+static void test_drag_from_chevron_navigates_once() {
+  freshHome();
+  lv_area_t la;
+  lv_obj_get_coords(lv_obj_get_child(edgeButtons()[0], 0), &la);
+  drag((la.x1 + la.x2) / 2, 400, (la.y1 + la.y2) / 2);  // starts on the LEFT chevron, swipes right
+  TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
+  TEST_ASSERT_EQUAL(2, int(navCount()));  // Home, Status - no extra Categories from a tap
+  freshHome();
+  lv_obj_get_coords(lv_obj_get_child(edgeButtons()[1], 0), &la);
+  drag((la.x1 + la.x2) / 2, 80, (la.y1 + la.y2) / 2);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
+  TEST_ASSERT_EQUAL(2, int(navCount()));
 }
 
 int main(int, char**) {
@@ -327,9 +304,9 @@ int main(int, char**) {
   lv_indev_drv_register(&id);
   theme::apply();
   UNITY_BEGIN();
-  RUN_TEST(test_boot_waves);  // must run first: the first home of this process is the "boot" home
-  RUN_TEST(test_rows_geometry);
-  RUN_TEST(test_shimmer_sweeps_outward);
-  RUN_TEST(test_swipe_retires_shimmer);
+  RUN_TEST(test_edge_chevrons_geometry);
+  RUN_TEST(test_swipes_both_directions);
+  RUN_TEST(test_chevron_taps);
+  RUN_TEST(test_drag_from_chevron_navigates_once);
   return UNITY_END();
 }

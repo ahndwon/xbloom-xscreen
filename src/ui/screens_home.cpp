@@ -43,131 +43,51 @@ namespace homes {
 lv_obj_t *s_ring, *s_icon, *s_word, *s_sub, *s_wifi, *s_user, *s_batt, *s_banner, *s_bannerLbl;
 
 void toRecipes(lv_event_t*) { go(Scr::Categories); }
-// Swipe hints: on each edge a large chevron with three small ones stepping out towards the bezel,
-// all pointing outward (left edge: left, right edge: right), thin round-capped lines in the
-// secondary text colour. Until the user has swiped home once (NVS "swipe_seen") a light wave runs
-// through them, large inner one first, then each small one in turn towards the edge (like "slide to
-// unlock"): per-chevron line-opacity animations with staggered delays, nothing moves. A few waves on
-// the first home screen after boot, again after 8 s idle on home with the display fully on. Each
-// frame invalidates only the touched chevrons (<= 18x34 px each), never the screen. After the first
-// real swipe they stay as a faint, static row. No home-content peek: it would fight the gesture.
-constexpr int kChevrons = 4;                       // [0] large inner .. [3] smallest, at the edge
-constexpr uint32_t kWaveStepMs = 120;              // light moves one chevron outward per step
-constexpr uint32_t kWaveUpMs = 220, kWaveDownMs = 420, kWaveGapMs = 900;  // per chevron, per wave
-constexpr lv_opa_t kOpaRest = LV_OPA_50, kOpaPeak = LV_OPA_COVER, kOpaSeen = LV_OPA_30;
-constexpr uint32_t kHintIdleMs = 8000;
-lv_obj_t* s_chev[2][kChevrons];  // [0] left edge, [1] right edge; null when this home is gone
-bool s_bootHintPlayed = false;
-int8_t s_swipeSeen = -1;  // -1 not read yet; NVS read once per boot
-uint32_t s_hintEnd = 0;   // millis() when the last wave series ends (idle replays are spaced from it)
-
-bool swipeSeen() {
-  if (s_swipeSeen < 0) s_swipeSeen = settings::swipeSeen() ? 1 : 0;
-  return s_swipeSeen > 0;
-}
-void chevOpa(void* o, int32_t v) { lv_obj_set_style_line_opa(static_cast<lv_obj_t*>(o), lv_opa_t(v), 0); }
-bool hintBuilt() { return s_chev[0][0] && s_chev[1][0]; }
-bool hintRunning() {
-  for (auto& side : s_chev)
-    for (lv_obj_t* c : side)
-      if (c && lv_anim_get(c, chevOpa)) return true;
-  return false;
-}
-// Stops every wave and leaves the row at `opa` (rest while unseen, faint once seen).
-void hintStop(lv_opa_t opa) {
-  for (auto& side : s_chev)
-    for (lv_obj_t* c : side)
-      if (c) {
-        lv_anim_del(c, chevOpa);
-        chevOpa(c, opa);
-      }
-}
-void hintPlay(uint16_t waves, uint32_t delayMs) {
-  if (!hintBuilt() || swipeSeen()) return;
-  hintStop(kOpaRest);
-  // same up / down / gap for every chevron: the stagger set by the start delay holds every wave
-  for (auto& side : s_chev)
-    for (int i = 0; i < kChevrons; ++i) {
-      lv_anim_t a;
-      lv_anim_init(&a);
-      lv_anim_set_var(&a, side[i]);
-      lv_anim_set_exec_cb(&a, chevOpa);
-      lv_anim_set_values(&a, kOpaRest, kOpaPeak);
-      lv_anim_set_time(&a, kWaveUpMs);
-      lv_anim_set_playback_time(&a, kWaveDownMs);
-      lv_anim_set_repeat_count(&a, waves);
-      lv_anim_set_repeat_delay(&a, kWaveGapMs);
-      lv_anim_set_delay(&a, delayMs + i * kWaveStepMs);
-      lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-      lv_anim_start(&a);
-    }
-  s_hintEnd = millis() + delayMs + (kChevrons - 1) * kWaveStepMs +
-              waves * (kWaveUpMs + kWaveDownMs + kWaveGapMs);
-}
-// Idle replay (home update tick): >= 8 s without input and since the last waves ended, only while
-// the display is fully on (no redraws for a dimmed / sleeping panel).
-void hintIdle() {
-  if (!hintBuilt() || swipeSeen() || hintRunning()) return;
-  const uint32_t now = millis();
-  const uint32_t idle = now - hal::lastInputMs();
-  if (idle < kHintIdleMs || int32_t(now - s_hintEnd) < int32_t(kHintIdleMs)) return;
-  if (dispcfg::powerFor(idle, settings::ui().screenOffS, false) != dispcfg::Power::Active) return;
-  hintPlay(3, 0);
-}
-
-// Swipe left = recipes (the page to the right), swipe right = machine status. The first real
-// swipe retires the shimmer for good (one NVS write); the faint static row stays.
+// Swipe left = recipes (the page to the right), swipe right = machine status. Home has
+// backAllowed = false (screens_ops.cpp), so ui_task's right-swipe-back never takes this gesture.
 void swipe(lv_event_t*) {
   const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
-  if (d != LV_DIR_LEFT && d != LV_DIR_RIGHT) return;
-  if (!swipeSeen()) {
-    s_swipeSeen = 1;
-    settings::setSwipeSeen();
-    Serial.printf("[ui] swipe_seen set: home swipe shimmer retired\n");
-  }
-  hintStop(kOpaSeen);
-  go(d == LV_DIR_LEFT ? Scr::Categories : Scr::Status);
+  if (d == LV_DIR_LEFT) go(Scr::Categories);
+  else if (d == LV_DIR_RIGHT) go(Scr::Status);
 }
 
-// One side: large chevron 14x30 (4 px line) inward, then 8x18 small ones (3 px line) every 15 px
-// out to x = 22 from the panel edge - at mid-height that is r <= ~218, inside the bezel ring.
-void hint(lv_obj_t* scr, bool right) {
-  static const lv_point_t kBigL[3] = {{12, 2}, {2, 15}, {12, 28}};
-  static const lv_point_t kBigR[3] = {{2, 2}, {12, 15}, {2, 28}};
-  static const lv_point_t kSmallL[3] = {{7, 2}, {2, 9}, {7, 16}};
-  static const lv_point_t kSmallR[3] = {{2, 2}, {7, 9}, {2, 16}};
-  constexpr int kY = -10;                            // mid-height, clear of the top chord / RECIPES
-  constexpr int kEdge = 22, kStep = 15, kBigGap = 18;  // outermost small at kEdge from the panel edge
-  const lv_opa_t opa = swipeSeen() ? kOpaSeen : kOpaRest;
-  for (int i = 0; i < kChevrons; ++i) {
-    const bool big = i == 0;
-    lv_obj_t* l = lv_line_create(scr);
-    lv_line_set_points(l, big ? (right ? kBigR : kBigL) : (right ? kSmallR : kSmallL), 3);
-    lv_obj_set_size(l, big ? 14 : 10, big ? 30 : 18);
-    lv_obj_set_style_line_width(l, big ? 4 : 3, 0);
-    lv_obj_set_style_line_rounded(l, true, 0);
-    lv_obj_set_style_line_color(l, theme::dim(), 0);
-    lv_obj_set_style_line_opa(l, opa, 0);
-    lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
-    // distance of this chevron's outer side from the panel edge
-    const int x = big ? kEdge + (kChevrons - 2) * kStep + kBigGap : kEdge + (kChevrons - 1 - i) * kStep;
-    lv_obj_align(l, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -x : x, kY);
-    s_chev[right][i] = l;
-    // forget the row only if it is still ours (a newer home may already be built while this one
-    // fades out); with any chevron gone, every wave stops
-    lv_obj_add_event_cb(l, [](lv_event_t* e) {
-      lv_obj_t* t = lv_event_get_target(e);
-      bool ours = false;
-      for (auto& side : s_chev)
-        for (lv_obj_t* c : side) ours = ours || c == t;
-      if (!ours) return;
-      for (auto& side : s_chev)
-        for (lv_obj_t*& c : side) {
-          if (c) lv_anim_del(c, chevOpa);
-          c = nullptr;
-        }
-    }, LV_EVENT_DELETE, nullptr);
-  }
+// Edge controls: one static back-button-style chevron per side (12x26, 3 px round-capped line,
+// theme::dim()), pointing at its edge, the same destination as the swipe in that direction. The
+// visible chevron stays inside the 220 px safe circle; the invisible button around it is a 64x88
+// tap target. A drag that starts on it still bubbles up as the screen's swipe; its release is not
+// taken as a tap as well (LVGL sends CLICKED after a gesture when nothing scrolled).
+constexpr uintptr_t kEdgeTag = 0xED6E;  // lv_obj user_data of the two edge buttons (native test)
+void edgeTap(lv_event_t* e) {
+  lv_indev_t* in = lv_indev_get_act();
+  if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;  // the swipe already navigated
+  go(lv_event_get_user_data(e) ? Scr::Status : Scr::Categories);
+}
+lv_obj_t* edgeChevron(lv_obj_t* scr, bool right) {
+  static const lv_point_t kLeft[3] = {{11, 2}, {2, 13}, {11, 24}};
+  static const lv_point_t kRight[3] = {{2, 2}, {11, 13}, {2, 24}};
+  lv_obj_t* b = lv_btn_create(scr);
+  lv_obj_remove_style_all(b);  // invisible: no fill, no shadow, no pressed transform
+  lv_obj_set_size(b, theme::kMinTouch, 88);
+  lv_obj_align(b, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -14 : 14, -10);
+  lv_obj_set_user_data(b, reinterpret_cast<void*>(kEdgeTag));
+  lv_obj_add_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(b, theme::raised(), LV_STATE_PRESSED);  // quiet touch feedback
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_add_event_cb(b, edgeTap, LV_EVENT_CLICKED, reinterpret_cast<void*>(uintptr_t(right)));
+  lv_obj_t* l = lv_line_create(b);
+  lv_line_set_points(l, right ? kRight : kLeft, 3);
+  lv_obj_set_size(l, 14, 27);
+  lv_obj_set_style_line_width(l, 3, 0);
+  lv_obj_set_style_line_rounded(l, true, 0);
+  lv_obj_set_style_line_color(l, theme::dim(), 0);
+  lv_obj_set_style_line_opa(l, LV_OPA_COVER, 0);
+  lv_obj_add_flag(l, LV_OBJ_FLAG_EVENT_BUBBLE);
+  lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+  // chevron 12 px in from the button's outer side: x 26..39 from the panel edge, r <= ~216
+  lv_obj_align(l, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -12 : 12, 0);
+  return b;
 }
 void toStatus(lv_event_t*) { go(Scr::Status); }
 void toSettings(lv_event_t*) { go(Scr::Settings); }
@@ -206,12 +126,9 @@ void build(lv_obj_t* scr) {
   s_banner = outlinePill(scr, "", theme::success(), theme::scale(260), theme::kMinTouch, banner, nullptr);
   s_bannerLbl = lv_obj_get_child(s_banner, 0);
   lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 44);
-  // swipe hints at the left / right edges
-  hint(scr, false);
-  hint(scr, true);
-  s_hintEnd = millis();  // idle replays count from (re)entering home
-  if (!s_bootHintPlayed && !swipeSeen()) hintPlay(4, 600);  // first home after boot
-  s_bootHintPlayed = true;
+  // edge chevrons (tap = swipe in that direction)
+  edgeChevron(scr, false);
+  edgeChevron(scr, true);
   lv_obj_add_event_cb(scr, swipe, LV_EVENT_GESTURE, nullptr);
   setHidden(s_banner, true);
   // bottom chord: RECIPES (primary) + status + settings
@@ -235,7 +152,6 @@ void build(lv_obj_t* scr) {
 }
 
 void update() {
-  hintIdle();
   lv_color_t c = theme::warn();
   switch (g.m.link) {
     case LinkUi::Ready: c = theme::success(); break;
