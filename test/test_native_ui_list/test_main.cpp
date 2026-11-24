@@ -512,6 +512,44 @@ static void checkView(lv_obj_t* root, int yTop, int yBottom, const char* what) {
   }
 }
 
+static bool anyClickable(lv_obj_t* o) {
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) return true;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (anyClickable(lv_obj_get_child(o, i))) return true;
+  return false;
+}
+static bool isDescendant(lv_obj_t* o, lv_obj_t* root) {
+  for (; o; o = lv_obj_get_parent(o))
+    if (o == root) return true;
+  return false;
+}
+static void checkRimAbove(lv_obj_t* col, const char* what) {
+  lv_obj_t* scr = ui::g_screen;
+  TEST_ASSERT_EQUAL_PTR_MESSAGE(scr, lv_obj_get_parent(col), what);
+  TEST_ASSERT_EQUAL_MESSAGE(0, int(lv_obj_get_index(col)), what);
+  TEST_ASSERT_EQUAL_MESSAGE(3, int(lv_obj_get_child_cnt(scr)), what);  // column, rim, scroll arc
+  lv_obj_t* rim = lv_obj_get_child(scr, 1);
+  lv_obj_t* arc = lv_obj_get_child(scr, 2);
+  lv_area_t ra;
+  lv_obj_get_coords(rim, &ra);
+  TEST_ASSERT_TRUE_MESSAGE(lv_area_get_width(&ra) == 480 && lv_area_get_height(&ra) == 480, what);  // the rim
+  TEST_ASSERT_TRUE_MESSAGE(lv_obj_has_flag(arc, LV_OBJ_FLAG_FLOATING), what);                     // the arc
+  for (lv_obj_t* o : {rim, arc}) {
+    TEST_ASSERT_TRUE_MESSAGE(lv_obj_get_index(o) > lv_obj_get_index(col), what);
+    TEST_ASSERT_FALSE_MESSAGE(isDescendant(o, col), what);
+    TEST_ASSERT_FALSE_MESSAGE(anyClickable(o), what);
+  }
+}
+// LVGL's own hit test at a screen point lands in the column (rim / arc on top do not catch it).
+static void checkHitsColumn(lv_obj_t* col, int x, int y, lv_obj_t* want, const char* what) {
+  lv_point_t p = {lv_coord_t(x), lv_coord_t(y)};
+  lv_obj_t* hit = lv_indev_search_obj(ui::g_screen, &p);
+  char msg[192];
+  std::snprintf(msg, sizeof msg, "%s: hit at %d,%d is not in the column", what, x, y);
+  TEST_ASSERT_TRUE_MESSAGE(hit && isDescendant(hit, col), msg);
+  if (want) TEST_ASSERT_EQUAL_PTR_MESSAGE(want, hit, msg);
+}
+
 static std::vector<std::string> syncedNames() {
   std::vector<std::string> v;
   for (const char* pre : {"", "../", "../../", "../../../"}) {
@@ -593,6 +631,10 @@ static void test_detail_layout_for_every_synced_recipe() {
       TEST_ASSERT_NOT_NULL_MESSAGE(col, what);
       TEST_ASSERT_EQUAL_MESSAGE(LV_SCROLLBAR_MODE_OFF, lv_obj_get_scrollbar_mode(col), what);
       TEST_ASSERT_TRUE_MESSAGE(lv_obj_get_scroll_bottom(col) > 0, what);  // scrollable: the edge arc shows
+      // z-order: the scrolling column is the bottom sibling; the edge rim (full-panel box) and the
+      // scroll arc are later siblings of the screen (drawn on top), never children of the scroller,
+      // and they are not clickable (no clickable descendants), so input passes through to the column
+      checkRimAbove(col, what);
       // the first view is the column's first child; the secondary section (POURS ..) starts below it
       lv_obj_t* hero = lv_obj_get_child(col, 0);
       lv_area_t ha;
@@ -691,6 +733,7 @@ static void test_detail_layout_for_every_synced_recipe() {
         TEST_ASSERT_TRUE_MESSAGE(std::abs((a.y1 + a.y2) / 2 - 240) <= 2, msg);  // even the last one
         checkView(c, a.y1, a.y2, what);
         checkView(ui::g_screen, a.y1, a.y2, what);
+        checkHitsColumn(col, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2, c, what);  // pour tap reaches the row
       }
       TEST_ASSERT_EQUAL_MESSAGE(int(r.pourCount), pours, what);
       // the other below-the-fold rows (details, warning line, POURS header), scrolled to the middle
@@ -710,6 +753,14 @@ static void test_detail_layout_for_every_synced_recipe() {
         dump(lang == i18n::Lang::Ko ? "detail_ko" : "detail_en");
         lv_obj_scroll_to_y(col, poursY - 100 - ha.y1, LV_ANIM_OFF);  // POURS header in the upper third
         dump(lang == i18n::Lang::Ko ? "detail_pours_ko" : "detail_pours_en");
+        // mid-scroll: the title passes under the top of the ring; the ring is still drawn on top
+        lv_obj_scroll_to_y(col, 70, LV_ANIM_OFF);
+        lv_obj_update_layout(col);
+        lv_area_t ta2;
+        lv_obj_get_coords(title, &ta2);
+        TEST_ASSERT_TRUE_MESSAGE(ta2.y1 < 60, what);  // the title is in the ring's band at its ends
+        checkHitsColumn(col, 240, 12, nullptr, what);  // a drag starting under the ring still scrolls
+        dump(lang == i18n::Lang::Ko ? "detail_scroll_ko" : "detail_scroll_en");
       }
     }
   }

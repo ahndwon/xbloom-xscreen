@@ -51,33 +51,33 @@ void swipe(lv_event_t*) {
   else if (d == LV_DIR_RIGHT) go(Scr::Status);
 }
 
-// Edge controls: one static back-button-style chevron per side (12x26, 3 px round-capped line,
-// theme::dim()), pointing at its edge, the same destination as the swipe in that direction. The
-// visible chevron stays inside the 220 px safe circle; the invisible button around it is a 64x88
-// tap target. A drag that starts on it still bubbles up as the screen's swipe; its release is not
-// taken as a tap as well (LVGL sends CLICKED after a gesture when nothing scrolled).
-constexpr uintptr_t kEdgeTag = 0xED6E;  // lv_obj user_data of the two edge buttons (native test)
-void edgeTap(lv_event_t* e) {
+// Left-edge control: one static back-button-style chevron (12x22 V, 3 px round-capped line,
+// theme::dim()) pointing left, always visible; tapping it does what swiping left does (recipes).
+// The right swipe (Status) has no chevron by design - the bottom "i" button is its tap target.
+// The visible chevron stays inside the 220 px safe circle; the invisible button around it is a
+// 64x88 tap target. A drag that starts on it still bubbles up as the screen's swipe; its release
+// is not taken as a tap as well (LVGL sends CLICKED after a gesture when nothing scrolled).
+constexpr uintptr_t kEdgeTag = 0xED6E;  // lv_obj user_data of the edge button (native test)
+void edgeTap(lv_event_t*) {
   lv_indev_t* in = lv_indev_get_act();
   if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;  // the swipe already navigated
-  go(lv_event_get_user_data(e) ? Scr::Status : Scr::Categories);
+  go(Scr::Categories);
 }
-lv_obj_t* edgeChevron(lv_obj_t* scr, bool right) {
+lv_obj_t* leftChevron(lv_obj_t* scr) {
   static const lv_point_t kLeft[3] = {{11, 2}, {2, 13}, {11, 24}};
-  static const lv_point_t kRight[3] = {{2, 2}, {11, 13}, {2, 24}};
   lv_obj_t* b = lv_btn_create(scr);
   lv_obj_remove_style_all(b);  // invisible: no fill, no shadow, no pressed transform
   lv_obj_set_size(b, theme::kMinTouch, 88);
-  lv_obj_align(b, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -14 : 14, -10);
+  lv_obj_align(b, LV_ALIGN_LEFT_MID, 14, -10);
   lv_obj_set_user_data(b, reinterpret_cast<void*>(kEdgeTag));
   lv_obj_add_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
   lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_color(b, theme::raised(), LV_STATE_PRESSED);  // quiet touch feedback
   lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
-  lv_obj_add_event_cb(b, edgeTap, LV_EVENT_CLICKED, reinterpret_cast<void*>(uintptr_t(right)));
+  lv_obj_add_event_cb(b, edgeTap, LV_EVENT_CLICKED, nullptr);
   lv_obj_t* l = lv_line_create(b);
-  lv_line_set_points(l, right ? kRight : kLeft, 3);
+  lv_line_set_points(l, kLeft, 3);
   lv_obj_set_size(l, 14, 27);
   lv_obj_set_style_line_width(l, 3, 0);
   lv_obj_set_style_line_rounded(l, true, 0);
@@ -86,7 +86,7 @@ lv_obj_t* edgeChevron(lv_obj_t* scr, bool right) {
   lv_obj_add_flag(l, LV_OBJ_FLAG_EVENT_BUBBLE);
   lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
   // chevron 12 px in from the button's outer side: x 26..39 from the panel edge, r <= ~216
-  lv_obj_align(l, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -12 : 12, 0);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 12, 0);
   return b;
 }
 void toStatus(lv_event_t*) { go(Scr::Status); }
@@ -126,9 +126,8 @@ void build(lv_obj_t* scr) {
   s_banner = outlinePill(scr, "", theme::success(), theme::scale(260), theme::kMinTouch, banner, nullptr);
   s_bannerLbl = lv_obj_get_child(s_banner, 0);
   lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 44);
-  // edge chevrons (tap = swipe in that direction)
-  edgeChevron(scr, false);
-  edgeChevron(scr, true);
+  // left-edge chevron (tap = swipe left); swipe right has no chevron
+  leftChevron(scr);
   lv_obj_add_event_cb(scr, swipe, LV_EVENT_GESTURE, nullptr);
   setHidden(s_banner, true);
   // bottom chord: RECIPES (primary) + status + settings

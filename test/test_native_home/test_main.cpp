@@ -1,7 +1,8 @@
 // Native home test: the real home screen (src/ui/screens_home.cpp) on a headless 480x480 LVGL
-// display with a scripted touch input. Swipe left -> Categories, swipe right -> Status; one static
-// chevron per edge inside the safe circle, each a >= 64 px tap target going where that swipe goes;
-// a drag that starts on a chevron navigates once (the swipe), not twice.
+// display with a scripted touch input. Swipe left -> Categories, swipe right -> Status; a single
+// static left-edge chevron inside the safe circle, a >= 64 px tap target going where the left swipe
+// goes; no right chevron or right tap target; a drag that starts on the chevron navigates once (the
+// swipe), not twice; a short tap on the home body does not navigate.
 #include <unity.h>
 
 #include <cstdarg>
@@ -190,53 +191,60 @@ static size_t navCount() { return ui::g_nav.size(); }
 void setUp() { s_touch.clear(); }
 void tearDown() {}
 
-static void test_edge_chevrons_geometry() {
+static void test_left_chevron_geometry() {
   freshHome();
   const auto b = edgeButtons();
-  TEST_ASSERT_EQUAL(2, int(b.size()));
-  TEST_ASSERT_EQUAL(2, countLines(ui::g_screen));  // one chevron per edge, no decorative row
+  TEST_ASSERT_EQUAL(1, int(b.size()));             // left only
+  TEST_ASSERT_EQUAL(1, countLines(ui::g_screen));  // no right chevron, no decorative row
   char msg[128];
-  for (int side = 0; side < 2; ++side) {
-    lv_area_t ba, la;
-    lv_obj_get_coords(b[side], &ba);
-    TEST_ASSERT_TRUE(lv_obj_has_flag(b[side], LV_OBJ_FLAG_CLICKABLE));
-    TEST_ASSERT_TRUE(lv_obj_has_flag(b[side], LV_OBJ_FLAG_GESTURE_BUBBLE));  // swipes still reach the screen
-    TEST_ASSERT_TRUE(lv_area_get_width(&ba) >= theme::kMinTouch && lv_area_get_height(&ba) >= theme::kMinTouch);
-    TEST_ASSERT_EQUAL(1, int(lv_obj_get_child_cnt(b[side])));
-    lv_obj_t* l = lv_obj_get_child(b[side], 0);
-    TEST_ASSERT_TRUE(lv_obj_check_type(l, &lv_line_class));
-    TEST_ASSERT_EQUAL(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(b[side], LV_PART_MAIN));  // invisible tap area
-    TEST_ASSERT_TRUE(lv_obj_get_style_line_rounded(l, LV_PART_MAIN));
-    TEST_ASSERT_EQUAL_HEX16(theme::dim().full, lv_obj_get_style_line_color(l, LV_PART_MAIN).full);
-    lv_obj_get_coords(l, &la);
-    for (int x : {int(la.x1), int(la.x2 + 1)})
-      for (int y : {int(la.y1), int(la.y2 + 1)}) {
-        std::snprintf(msg, sizeof msg, "side %d chevron corner %d,%d outside r=220", side, x, y);
-        TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 220.0, msg);
-      }
-    TEST_ASSERT_TRUE(std::abs((la.y1 + la.y2) / 2 - 230) <= 4);  // mid-height
-    TEST_ASSERT_TRUE(side == 0 ? la.x2 < 60 : la.x1 > 420);       // at its edge
-    // points at its edge: the apex (middle point) lies on the edge side of both ends
-    const lv_point_t* p = reinterpret_cast<lv_line_t*>(l)->point_array;
-    TEST_ASSERT_TRUE(side == 0 ? p[1].x < p[0].x && p[1].x < p[2].x : p[1].x > p[0].x && p[1].x > p[2].x);
-    // the tap area does not cover any other control (RECIPES, status, settings, centre)
-    for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
-      lv_obj_t* o = lv_obj_get_child(ui::g_screen, i);
-      if (o == b[side] || !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) continue;
-      lv_area_t oa, x;
-      lv_obj_get_coords(o, &oa);
-      TEST_ASSERT_FALSE_MESSAGE(_lv_area_intersect(&x, &ba, &oa), "edge tap area overlaps another control");
+  lv_area_t ba, la;
+  lv_obj_get_coords(b[0], &ba);
+  TEST_ASSERT_TRUE(ba.x2 < 240);  // the tap target is on the left half
+  TEST_ASSERT_TRUE(lv_obj_has_flag(b[0], LV_OBJ_FLAG_CLICKABLE));
+  TEST_ASSERT_TRUE(lv_obj_has_flag(b[0], LV_OBJ_FLAG_GESTURE_BUBBLE));  // swipes still reach the screen
+  TEST_ASSERT_TRUE(lv_area_get_width(&ba) >= theme::kMinTouch && lv_area_get_height(&ba) >= theme::kMinTouch);
+  TEST_ASSERT_EQUAL(1, int(lv_obj_get_child_cnt(b[0])));
+  lv_obj_t* l = lv_obj_get_child(b[0], 0);
+  TEST_ASSERT_TRUE(lv_obj_check_type(l, &lv_line_class));
+  TEST_ASSERT_EQUAL(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(b[0], LV_PART_MAIN));  // invisible tap area
+  TEST_ASSERT_TRUE(lv_obj_get_style_line_rounded(l, LV_PART_MAIN));
+  TEST_ASSERT_EQUAL(3, int(lv_obj_get_style_line_width(l, LV_PART_MAIN)));
+  TEST_ASSERT_EQUAL_HEX16(theme::dim().full, lv_obj_get_style_line_color(l, LV_PART_MAIN).full);
+  lv_obj_get_coords(l, &la);
+  for (int x : {int(la.x1), int(la.x2 + 1)})
+    for (int y : {int(la.y1), int(la.y2 + 1)}) {
+      std::snprintf(msg, sizeof msg, "chevron corner %d,%d outside r=220", x, y);
+      TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 220.0, msg);
     }
+  TEST_ASSERT_TRUE(std::abs((la.y1 + la.y2) / 2 - 230) <= 4);  // mid-height
+  TEST_ASSERT_TRUE(la.x2 < 60);                                // at the left edge
+  // points left: the apex (middle point) lies left of both ends
+  const lv_point_t* p = reinterpret_cast<lv_line_t*>(l)->point_array;
+  TEST_ASSERT_TRUE(p[1].x < p[0].x && p[1].x < p[2].x);
+  // the tap area does not cover any other control (RECIPES, status, settings, centre)
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
+    lv_obj_t* o = lv_obj_get_child(ui::g_screen, i);
+    if (o == b[0] || !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) continue;
+    lv_area_t oa, x;
+    lv_obj_get_coords(o, &oa);
+    TEST_ASSERT_FALSE_MESSAGE(_lv_area_intersect(&x, &ba, &oa), "edge tap area overlaps another control");
   }
-  // static: nothing animates, nothing changes over time
+  // nothing clickable sits at the right edge where a chevron used to be
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
+    lv_obj_t* o = lv_obj_get_child(ui::g_screen, i);
+    if (!lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) continue;
+    lv_area_t oa;
+    lv_obj_get_coords(o, &oa);
+    TEST_ASSERT_FALSE_MESSAGE(oa.x2 > 420 && oa.y1 < 260 && oa.y2 > 200, "a tap target at the right edge");
+  }
+  // static and always visible: nothing animates, nothing changes over time
   advance(20000);
   ui::homeUpdate();
   advance(500);
-  for (lv_obj_t* o : b) {
-    TEST_ASSERT_NULL(lv_anim_get(o, nullptr));
-    TEST_ASSERT_NULL(lv_anim_get(lv_obj_get_child(o, 0), nullptr));
-    TEST_ASSERT_EQUAL(LV_OPA_COVER, lv_obj_get_style_line_opa(lv_obj_get_child(o, 0), LV_PART_MAIN));
-  }
+  TEST_ASSERT_NULL(lv_anim_get(b[0], nullptr));
+  TEST_ASSERT_NULL(lv_anim_get(l, nullptr));
+  TEST_ASSERT_FALSE(lv_obj_has_flag(b[0], LV_OBJ_FLAG_HIDDEN));
+  TEST_ASSERT_EQUAL(LV_OPA_COVER, lv_obj_get_style_line_opa(l, LV_PART_MAIN));
   dump("home_ko");
 }
 
@@ -246,44 +254,54 @@ static void test_swipes_both_directions() {
   TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
   TEST_ASSERT_EQUAL(2, int(navCount()));
   freshHome();
-  drag(100, 380, 240);
+  drag(100, 380, 240);  // left -> right: still Status, just without a chevron
   TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
   TEST_ASSERT_EQUAL(2, int(navCount()));
-  TEST_ASSERT_EQUAL(0, s_seenWrites);  // home no longer touches the swipe_seen NVS flag
+  TEST_ASSERT_EQUAL(0, s_seenWrites);  // home does not touch the swipe_seen NVS flag
 }
 
-static void test_chevron_taps() {
-  for (int side = 0; side < 2; ++side) {
-    freshHome();
-    lv_area_t la;
-    lv_obj_get_coords(lv_obj_get_child(edgeButtons()[side], 0), &la);
-    press((la.x1 + la.x2) / 2, (la.y1 + la.y2) / 2);
-    release();
-    advance(300);
-    TEST_ASSERT_EQUAL(int(side ? ui::Scr::Status : ui::Scr::Categories), int(ui::current()));
-    TEST_ASSERT_EQUAL(2, int(navCount()));
-    // the generous tap area: 20 px inward of the chevron still hits it
-    freshHome();
-    press(side ? la.x1 - 20 : la.x2 + 20, (la.y1 + la.y2) / 2 + 25);
-    release();
-    advance(300);
-    TEST_ASSERT_EQUAL(int(side ? ui::Scr::Status : ui::Scr::Categories), int(ui::current()));
-  }
+static void tapAt(int x, int y) {
+  press(x, y);
+  release();
+  advance(300);
 }
 
-// A swipe that starts on a chevron: the gesture navigates, the release is not also a tap.
+static void test_taps() {
+  // the left chevron: same as swiping left
+  freshHome();
+  lv_area_t la;
+  lv_obj_get_coords(lv_obj_get_child(edgeButtons()[0], 0), &la);
+  tapAt((la.x1 + la.x2) / 2, (la.y1 + la.y2) / 2);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
+  TEST_ASSERT_EQUAL(2, int(navCount()));
+  // the generous tap area: 20 px inward and 25 px below the chevron still hits it
+  freshHome();
+  tapAt(la.x2 + 20, (la.y1 + la.y2) / 2 + 25);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
+  // the mirrored spot at the right edge is not a tap target any more
+  freshHome();
+  tapAt(480 - 1 - (la.x1 + la.x2) / 2, (la.y1 + la.y2) / 2);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Home), int(ui::current()));
+  TEST_ASSERT_EQUAL(1, int(navCount()));
+  // a short tap on the home body (state word) navigates nowhere (it only has a long-press)
+  freshHome();
+  tapAt(240, 200);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Home), int(ui::current()));
+  TEST_ASSERT_EQUAL(1, int(navCount()));
+}
+
+// A swipe that starts on the chevron: the gesture navigates, the release is not also a tap.
 static void test_drag_from_chevron_navigates_once() {
   freshHome();
   lv_area_t la;
   lv_obj_get_coords(lv_obj_get_child(edgeButtons()[0], 0), &la);
-  drag((la.x1 + la.x2) / 2, 400, (la.y1 + la.y2) / 2);  // starts on the LEFT chevron, swipes right
+  drag((la.x1 + la.x2) / 2, 400, (la.y1 + la.y2) / 2);  // starts on the chevron, swipes right
   TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
   TEST_ASSERT_EQUAL(2, int(navCount()));  // Home, Status - no extra Categories from a tap
   freshHome();
-  lv_obj_get_coords(lv_obj_get_child(edgeButtons()[1], 0), &la);
-  drag((la.x1 + la.x2) / 2, 80, (la.y1 + la.y2) / 2);
+  drag(la.x2 + 34, 0, (la.y1 + la.y2) / 2);  // starts on the tap area, swipes left (> the 50 px gesture limit)
   TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
-  TEST_ASSERT_EQUAL(2, int(navCount()));
+  TEST_ASSERT_EQUAL(2, int(navCount()));  // the swipe only, not swipe + tap
 }
 
 int main(int, char**) {
@@ -304,9 +322,9 @@ int main(int, char**) {
   lv_indev_drv_register(&id);
   theme::apply();
   UNITY_BEGIN();
-  RUN_TEST(test_edge_chevrons_geometry);
+  RUN_TEST(test_left_chevron_geometry);
   RUN_TEST(test_swipes_both_directions);
-  RUN_TEST(test_chevron_taps);
+  RUN_TEST(test_taps);
   RUN_TEST(test_drag_from_chevron_navigates_once);
   return UNITY_END();
 }

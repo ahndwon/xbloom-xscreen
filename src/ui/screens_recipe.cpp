@@ -503,8 +503,6 @@ void kvRow(lv_obj_t* col, const char* k, const char* v, lv_color_t vc) {
 void build(lv_obj_t* scr) {
   const xb::Recipe& r = g.recipe;
   s_highlight = -1;
-  s_rim = rimArc(scr);
-  drawRim();
   s_col = lv_obj_create(scr);
   lv_obj_remove_style_all(s_col);
   lv_obj_set_size(s_col, theme::kSize, theme::kSize);
@@ -646,6 +644,12 @@ void build(lv_obj_t* scr) {
     if (p.vib) lv_obj_align(dotIcon(pr, Icon::Agitate, 2, theme::dim()), LV_ALIGN_RIGHT_MID, -4, 0);
   }
   row(s_col, 10, theme::kCenter - kPourH / 2);  // lets the last pour scroll up to the middle
+  // z-order: later siblings draw on top, so the edge rim and the scroll arc are created after the
+  // column - scrolled labels / pours pass UNDER the ring. Both are non-clickable boxes without
+  // clickable children, so LVGL's hit test passes through them: scrolling and pour taps still
+  // reach s_col.
+  s_rim = rimArc(scr);
+  drawRim();
   s_arc = scrollArc(scr, s_col);
   lv_obj_update_layout(s_col);
   scrollArcRefresh(s_arc);
