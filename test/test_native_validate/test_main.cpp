@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <string>
 
 #include "../fixtures/recipe_util.h"
 #include "xb_blob.h"
@@ -51,15 +52,30 @@ static void test_pour_volume() {
   in = baseInput(); in.pours[0].ml = 34.6; Recipe r; TEST_ASSERT_TRUE(buildRecipe(in, r)); TEST_ASSERT_EQUAL(35, r.pours[0].ml);
 }
 
+// XBRW library/cardLimits.ts brewProblems: TEMPERATURE {39, 99} C, whole degrees (units.ts
+// CELSIUS_RANGE); XBloomRecipe.getRecipe sends the official app's BP (99.4) as clampCelsius(round)
+// = 99. Here BP and 100 become 99 (flagged); everything else outside 39..99 stays unsendable.
 static void test_temperature_and_bp() {
   RecipeInput in = baseInput();
-  in.pours[0].tempC = 39; EXPECT_WHY(Unsendable::PourTemp, in);
-  in.pours[0].tempC = 96; EXPECT_WHY(Unsendable::PourTemp, in);
-  in = baseInput(); in.pours[0].tempIsBP = true; in.pours[0].tempC = 99.4;
-  Recipe r;
-  TEST_ASSERT_TRUE(buildRecipe(in, r));
-  TEST_ASSERT_EQUAL(95, r.pours[0].tempC);
-  TEST_ASSERT_TRUE(r.bpRemapped);
+  for (int t : {39, 40, 95, 96, 98, 99}) {
+    in.pours[0].tempC = t;
+    Recipe r;
+    TEST_ASSERT_TRUE_MESSAGE(buildRecipe(in, r), std::to_string(t).c_str());
+    TEST_ASSERT_EQUAL(t, r.pours[0].tempC);
+    TEST_ASSERT_FALSE(r.bpRemapped);
+  }
+  in.pours[0].tempC = 38; EXPECT_WHY(Unsendable::PourTemp, in);
+  in.pours[0].tempC = 0; EXPECT_WHY(Unsendable::PourTemp, in);    // never silently heated to 39
+  in.pours[0].tempC = 101; EXPECT_WHY(Unsendable::PourTemp, in);
+  for (double bp : {99.4, 100.0}) {  // the boiling setting, tagged by the parser or plain 100
+    in = baseInput(); in.pours[0].tempC = bp; in.pours[0].tempIsBP = bp < 100;
+    Recipe r;
+    TEST_ASSERT_TRUE(buildRecipe(in, r));
+    TEST_ASSERT_EQUAL(kBoilingWireC, r.pours[0].tempC);
+    TEST_ASSERT_EQUAL(99, r.pours[0].tempC);
+    TEST_ASSERT_TRUE(r.bpRemapped);
+    TEST_ASSERT_EQUAL(1, r.bpPourMask);
+  }
 }
 
 static void test_flow_once() {
@@ -77,9 +93,18 @@ static void test_pause_pattern_dose() {
   in = baseInput(); in.pours[0].pauseS = -1; EXPECT_WHY(Unsendable::Pause, in);
   in = baseInput(); in.pours[0].pattern = 3; EXPECT_WHY(Unsendable::Pattern, in);
   in = baseInput(); in.pours[0].pattern = -1; EXPECT_WHY(Unsendable::Pattern, in);
+  // XBRW library/cardLimits.ts DOSE {1, 31} g (coffee), the range brewProblems checks before
+  // Machine.brew; the dose travels as an integer in 8102 (protocol.ts buildBypassDose)
   in = baseInput(); in.dose = 0.4; EXPECT_WHY(Unsendable::Dose, in);
-  in = baseInput(); in.dose = 19; EXPECT_WHY(Unsendable::Dose, in);
-  in = baseInput(); in.dose = 18.00; Recipe r; TEST_ASSERT_TRUE(buildRecipe(in, r)); TEST_ASSERT_EQUAL(18, r.doseG);
+  in = baseInput(); in.dose = 32; EXPECT_WHY(Unsendable::Dose, in);
+  in = baseInput(); in.dose = 31.4; EXPECT_WHY(Unsendable::None, in);
+  in = baseInput(); in.dose = 31.5; EXPECT_WHY(Unsendable::Dose, in);
+  for (double d : {6.0, 18.0, 19.0, 20.0, 25.0, 31.0}) {  // 1 g passes the dose gate too (ratio test)
+    in = baseInput(); in.dose = d;
+    Recipe r;
+    TEST_ASSERT_TRUE_MESSAGE(buildRecipe(in, r), std::to_string(d).c_str());
+    TEST_ASSERT_EQUAL(int(d), r.doseG);
+  }
 }
 
 static void test_center_pour_gated_until_qualified() {
@@ -125,12 +150,34 @@ static void test_bypass_view_only_by_default() {
   in.bypassMl = 600; EXPECT_WHY(Unsendable::BypassImplausible, in);
 }
 
+// Cup: XBRW library/Recipe.ts (CUP_TYPE) + Machine.ts brewOnce: cupType is not in the BLE blob and
+// every coffee cup gets the same frames; XBloomRecipe.getRecipe maps cloud 1/2/3 and anything else
+// (-> xPod) and sends them all. So every coffee cupType 0..3 sends, with identical load frames.
+// Tea: XBRW brews it with 4513/4512, a path this firmware does not have -> view-only.
+// Original (adaptedModel 2): XBRW imports both partitions (cloudLibrary.ts) and brewBlock has no
+// model check -> sendable.
 static void test_tea_original_vessel() {
   RecipeInput in = baseInput(); in.cupType = 4; EXPECT_WHY(Unsendable::Tea, in);
-  in = baseInput(); in.model = 2; EXPECT_WHY(Unsendable::OriginalModel, in);
-  in = baseInput(); in.cupType = 1; EXPECT_WHY(Unsendable::VesselUnqualified, in);
-  ValidateOptions o; o.qualifiedCupMask = 0xFF;
-  TEST_ASSERT_EQUAL(int(Unsendable::None), int(why(in, o)));
+  in = baseInput(); in.model = 2; EXPECT_WHY(Unsendable::None, in);
+  Recipe omni;
+  TEST_ASSERT_TRUE(buildRecipe(baseInput(), omni));
+  LoadFrames ref;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(omni, ref)));
+  for (int cup : {0, 1, 2, 3}) {
+    in = baseInput(); in.cupType = cup;
+    Recipe r;
+    TEST_ASSERT_TRUE_MESSAGE(buildRecipe(in, r), std::to_string(cup).c_str());
+    LoadFrames f;  // byte-identical to the Omni frames: the cup is not on the wire
+    TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(r, f)));
+    for (size_t k = 0; k < sizeof f.frames / sizeof f.frames[0]; ++k) {
+      TEST_ASSERT_EQUAL(ref.frames[k].len, f.frames[k].len);
+      TEST_ASSERT_EQUAL_MEMORY(ref.frames[k].bytes, f.frames[k].bytes, f.frames[k].len);
+    }
+  }
+  // a build may still narrow the mask; the gate mechanism stays
+  ValidateOptions o; o.qualifiedCupMask = 1u << 2;
+  in = baseInput(); in.cupType = 1;
+  TEST_ASSERT_EQUAL(int(Unsendable::VesselUnqualified), int(why(in, o)));
 }
 
 static void test_utf8_truncation() {
@@ -151,7 +198,10 @@ static void test_validation_before_rounding() {
     if (field == 2) in.pours[0].pauseS = v;
     return why(in);
   };
-  for (C c : {C{40, true}, C{95, true}, C{39.6, false}, C{95.4, false}, C{39.99, false}, C{95.01, false}})
+  // temperature: whole degrees after rounding, as XBRW normaliseCelsius (Fahrenheit-derived
+  // fractions such as 92.2 are normal); 99.5..100.49 rounds to 100 = the boiling setting -> 99
+  for (C c : {C{39, true}, C{99, true}, C{38.5, true}, C{99.4, true}, C{92.2, true}, C{100.4, true}, C{38.49, false},
+              C{100.5, false}, C{37, false}})
     TEST_ASSERT_EQUAL_MESSAGE(c.ok ? int(Unsendable::None) : int(Unsendable::PourTemp), int(pour(0, c.v)), "temp");
   for (C c : {C{3.0, true}, C{3.5, true}, C{3.54, false}, C{2.96, false}, C{3.51, false}})
     TEST_ASSERT_EQUAL_MESSAGE(c.ok ? int(Unsendable::None) : int(Unsendable::Flow), int(pour(1, c.v)), "flow");
@@ -161,7 +211,7 @@ static void test_validation_before_rounding() {
   in.model = 3;
   EXPECT_WHY(Unsendable::Unreadable, in);
   in = baseInput(); in.model = 0; EXPECT_WHY(Unsendable::Unreadable, in);
-  in = baseInput(); in.cupType = 9; EXPECT_WHY(Unsendable::VesselUnqualified, in);
+  in = baseInput(); in.cupType = 9; EXPECT_WHY(Unsendable::None, in);  // unknown cup -> 0 (XBRW: xPod)
   in = baseInput(); in.invalidField = true; EXPECT_WHY(Unsendable::Unreadable, in);
 }
 

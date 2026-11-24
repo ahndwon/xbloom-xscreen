@@ -492,8 +492,14 @@ bool decodeItem(JsonVariantConst ov, xb::Recipe& out, const xb::ValidateOptions&
     ++i;
   }
   xb::buildRecipe(in, out, opt);  // the cache is not trusted: every rule runs again
-  // A stored reason is kept (never upgraded to sendable by a re-check).
-  if (u != 0) out.unsendable = xb::Unsendable(int(u));
+  // A stored reason is kept (never upgraded to sendable by a re-check): the cache holds narrowed
+  // values (flow 3.54 is stored as 35, an invalid grinder as off) that could pass a rule the wide
+  // value failed. Except VESSEL and ORIGINAL, product gates dropped in this version: they are
+  // checked last, so a stored one means every numeric rule had passed, and the rules after them
+  // (model, cup) re-run on lossless fields. DOSE / TEMPERATURE badges clear on the next sync.
+  const xb::Unsendable stored = xb::Unsendable(int(u));
+  const bool relaxed = stored == xb::Unsendable::VesselUnqualified || stored == xb::Unsendable::OriginalModel;
+  if (u != 0 && !relaxed) out.unsendable = stored;
   return true;
 }
 }  // namespace

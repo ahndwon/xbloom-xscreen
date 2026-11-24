@@ -88,7 +88,7 @@ static void test_pourdatajsonstr_and_bp() {
   TEST_ASSERT_TRUE(ok);
   TEST_ASSERT_EQUAL(1, r.pourCount);
   TEST_ASSERT_EQUAL(120, r.pours[0].ml);
-  TEST_ASSERT_EQUAL(95, r.pours[0].tempC);
+  TEST_ASSERT_EQUAL(99, r.pours[0].tempC);  // XBRW XBloomRecipe.getRecipe: clampCelsius(round(99.4))
   TEST_ASSERT_TRUE(r.bpRemapped);
 }
 
@@ -109,8 +109,9 @@ static void test_bypass_tea_original() {
   TEST_ASSERT_EQUAL(40, r.bypassMl);
   r = mapStr(J_ROW_TEA);
   TEST_ASSERT_EQUAL(int(Unsendable::Tea), int(r.unsendable));
-  r = mapStr(J_ROW_ORIGINAL);
-  TEST_ASSERT_EQUAL(int(Unsendable::OriginalModel), int(r.unsendable));
+  r = mapStr(J_ROW_ORIGINAL);  // XBRW imports and brews adaptedModel 2 (cloudLibrary.ts, brewBlock)
+  TEST_ASSERT_EQUAL(int(Unsendable::None), int(r.unsendable));
+  TEST_ASSERT_EQUAL(2, r.model);  // kept, so the detail screen still notes ORIGINAL
 }
 
 static void test_missing_fields_and_non_numeric() {
@@ -211,7 +212,8 @@ static void test_ids_and_enums_not_narrowed() {
   TEST_ASSERT_TRUE(iss.unreadable);  // would collide with the local id range
   Recipe r = mapStr(R"({"tableId":9,"theName":"A","dose":15,"cupType":2.5,"pourList":[{"volume":100,"temperature":92,"pattern":2}]})", &iss);
   TEST_ASSERT_FALSE(iss.unreadable);
-  TEST_ASSERT_EQUAL(int(Unsendable::VesselUnqualified), int(r.unsendable));
+  TEST_ASSERT_EQUAL(0, r.cupType);  // not an integer -> unknown cup (XBRW: xPod); not on the wire
+  TEST_ASSERT_EQUAL(int(Unsendable::None), int(r.unsendable));
   r = mapStr(R"({"tableId":9,"theName":"A","dose":15,"cupType":2,"adaptedModel":1.5,"pourList":[{"volume":100,"temperature":92,"pattern":2}]})");
   TEST_ASSERT_EQUAL(int(Unsendable::Unreadable), int(r.unsendable));
   r = mapStr(R"({"tableId":9,"theName":"A","dose":15,"cupType":2,"pourList":[{"volume":100,"temperature":92,"pattern":2,"isEnableVibrationAfter":3}]})");
@@ -225,7 +227,7 @@ static void test_ids_and_enums_not_narrowed() {
     return m;
   };
   TEST_ASSERT_TRUE(recipeSendable(manual(R"({"name":"M","dose_g":16,"grind":62,"rpm":100,"pours":[{"ml":45,"temp_c":93,"pattern":"spiral"}]})")));
-  TEST_ASSERT_EQUAL(int(Unsendable::VesselUnqualified),
+  TEST_ASSERT_EQUAL(int(Unsendable::None),  // unknown cup name -> 0, sent like every coffee cup
                     int(manual(R"({"name":"M","dose_g":16,"grind":62,"rpm":100,"cup":"omnii","pours":[{"ml":45,"temp_c":93,"pattern":"spiral"}]})").unsendable));
   TEST_ASSERT_EQUAL(int(Unsendable::Unreadable),
                     int(manual(R"({"name":"M","dose_g":16,"grind":62,"rpm":100,"pours":[{"ml":45,"temp_c":93,"pattern":"spiral","agitate":"sometimes"}]})").unsendable));
@@ -236,8 +238,34 @@ static void test_ids_and_enums_not_narrowed() {
   TEST_ASSERT_EQUAL(firstId, v[0].id);
 }
 
+// A cache written by an older build: VESSEL / ORIGINAL (gates dropped, checked last) re-check
+// to sendable on load; DOSE / TEMPERATURE stay until the next sync (the cache holds narrowed
+// values that could hide a later failure).
+static void test_cache_relaxed_reasons() {
+  Recipe a = mapStr(J_ROW_OK);
+  TEST_ASSERT_TRUE(recipeSendable(a));
+  for (Unsendable u : {Unsendable::VesselUnqualified, Unsendable::OriginalModel, Unsendable::Dose,
+                       Unsendable::PourTemp, Unsendable::Flow}) {
+    Recipe old = a;
+    old.unsendable = u;
+    std::vector<Recipe> out;
+    const std::string c = encodeCache(5, 1, {old});
+    TEST_ASSERT_TRUE(decodeCache(c.data(), c.size(), 5, out));
+    TEST_ASSERT_EQUAL(1, int(out.size()));
+    const bool upgraded = u == Unsendable::VesselUnqualified || u == Unsendable::OriginalModel;
+    TEST_ASSERT_EQUAL_MESSAGE(int(upgraded ? Unsendable::None : u), int(out[0].unsendable), unsendableText(u));
+  }
+  Recipe tea = mapStr(J_ROW_TEA);  // a re-check still applies the rules that remain
+  tea.unsendable = Unsendable::VesselUnqualified;
+  std::vector<Recipe> out;
+  const std::string c = encodeCache(5, 1, {tea});
+  TEST_ASSERT_TRUE(decodeCache(c.data(), c.size(), 5, out));
+  TEST_ASSERT_EQUAL(int(Unsendable::Tea), int(out[0].unsendable));
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_cache_relaxed_reasons);
   RUN_TEST(test_row_ok);
   RUN_TEST(test_grinder_normalisation);
   RUN_TEST(test_rpm_default_chip_and_range);

@@ -604,7 +604,7 @@ void build(lv_obj_t* scr) {
     const size_t n = strlen(warn);
     snprintf(warn + n, sizeof warn - n, "%s%s", n ? " \xC2\xB7 " : "", t);
   };
-  if (r.bpRemapped) add(i18n::tr("BP AS 95\xC2\xB0"));
+  if (r.bpRemapped) add(i18n::tr("BP AS 99\xC2\xB0"));
   if (r.rpmDefaulted) add(i18n::tr("RPM 120 (DEFAULT)"));
   if (!r.grinderOn) add(i18n::tr("GRINDER OFF"));
   if (r.bypassMl) {

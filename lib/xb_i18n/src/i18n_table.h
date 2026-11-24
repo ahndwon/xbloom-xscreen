@@ -191,7 +191,7 @@ inline constexpr Pair kKo[] = {
   {"TIME", "시간"},
   {"TEMP", "온도"},
   {"RPM 120 (DEFAULT)", "RPM 120 (기본값)"},
-  {"BP AS 95\xC2\xB0", "BP 95\xC2\xB0로 대체"},
+  {"BP AS 99\xC2\xB0", "BP 99\xC2\xB0로 대체"},
   {"GRINDER OFF", "그라인더 끔"},
   {"BYPASS %u ML", "바이패스 %u ML"},
   {"ORIGINAL", "구형"},

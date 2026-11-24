@@ -21,8 +21,9 @@ approves on the machine), and shows machine status and live brew progress.
 > (the GPL fallback was *not* needed at build level; the driver is still unqualified on hardware).
 >
 > - Fail-closed readings made explicit as compile-time switches: centre pours unsendable until R14 is
->   qualified (`XB_CENTER_POUR_QUALIFIED=0`); only xDripper/Omni (cupType 2) sendable until A8 is
->   qualified per vessel (`XB_QUALIFIED_CUP_MASK`, R4).
+>   qualified (`XB_CENTER_POUR_QUALIFIED=0`). The vessel gate (`XB_QUALIFIED_CUP_MASK`, R4) now admits
+>   every coffee cup (0–3): cupType is not on the BLE wire and XBRW sends the same frames for all of
+>   them (XBRW `library/Recipe.ts` CUP_TYPE, `Machine.ts` brewOnce).
 > - §6 portal: Arduino-ESP32 2.0.14's `WebServer` has no raw-body handler, so credentials are posted as a
 >   multipart blob and read through the upload callback into a fixed, wiped buffer (no `String` copy by
 >   our code). The page is embedded uncompressed (no gzip / `embed_html.py`). The STA web-setup PIN is
@@ -434,18 +435,20 @@ reason). Nothing is truncated and nothing is silently altered.
 | every numeric | finite (no NaN/Inf), parses as a number | unsendable |
 | pour count | 1…12 (the `Recipe` POD) | unsendable "too many pours" — never truncated |
 | each pour `ml` | integer after rounding, **1…1016** (≤ 7 lead chunks + remainder); zero/negative stages are not skipped | unsendable |
-| each pour temp | 40…95 °C; cloud "BP" (99.4) → 95 is the only remap, shown as a `BP→95°` chip on the detail screen | other values unsendable |
+| each pour temp | whole °C after rounding, **39…99** (XBRW `cardLimits.ts` TEMPERATURE / `units.ts` CELSIUS_RANGE); the official app's boiling setting (cloud "BP" 99.4, or 100) → 99 is the only remap (XBRW `clampCelsius(round)`), shown as a `BP AS 99°` note on the detail screen | other values unsendable (never silently heated or cooled) |
 | flow | 3.0…3.5 ml/s, converted to tenths **once** (`lround(flow·10)`), stored as u8 | unsendable |
 | pause | 0…255 s | unsendable |
 | pattern | 0/1/2 after mapping (§5.4) | unknown cloud value → unsendable |
-| dose | 1…18 g integer after rounding | unsendable |
+| dose | **1…31 g** integer after rounding (XBRW `cardLimits.ts` DOSE, coffee) | unsendable |
 | grinder | normalised first (§5.4): off, or 1…80 | unsendable |
 | rpm | 60…120 (only meaningful with grinder on) | *missing* with grinder on → 120 with a visible `RPM 120 (default)` chip ([XBRW] default); present but out of range → unsendable; sent as 0 with grinder off |
 | ratio byte | ≤ 255 | unsendable |
 | segment bytes / frame | ≤ 255, frame ≤ MTU−3 | unsendable / fails at load |
 
 Revision 1 clamped rpm and summed only Σml; both are replaced by the table. Any remap that *is* applied
-(BP→95) is visible before the user sends.
+(BP→99) is visible before the user sends. Product gates after the table: tea stays view-only (XBRW brews
+it with 4513/4512, not implemented here); original-model (adaptedModel 2) recipes are sendable as XBRW
+sends them (their grind number is on the original's scale; the detail screen notes ORIGINAL).
 
 ### 4.5 Load flow ("send recipe → approve on machine") — port of `client.py: XBloomClient.load_recipe`
 
@@ -1105,7 +1108,7 @@ Test groups:
   (blocked), duplicate terminal events (one `BrewDone`), completion during a disconnect.
 - **Cloud mapping** (*synthesized* JSON): grinder — flag omitted with positive size → off; flag 2 → off;
   size missing → off; size 81 → off; each asserted **through to opcode 8004 and tail `FE`**; flag 1 size 53
-  → 8001; BP 99.4 → 95 with chip; pattern 1/2/3 and unknown → unsendable; vibration flags; bypass
+  → 8001; BP 99.4 → 99 with chip; pattern 1/2/3 and unknown → unsendable; vibration flags; bypass
   on/off/implausible and "not sent" acknowledgement flag; tea; Original → view-only;
   `pourDataJSONStr` vs `pourList`; decimals like `18.00`; missing fields.
 - **Cloud paging / envelopes:** bare-row list vs wrapped detail; both partitions; missing `list` on page 1

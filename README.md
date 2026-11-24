@@ -84,7 +84,7 @@ Compile-time switches (all default to the safe setting):
 |---|---|---|
 | `XB_ALLOW_BYPASS_ACK` | `0` | 0: recipes with bypass water are **view-only** ("BYPASS: VIEW ONLY"). 1: they can be sent after an acknowledgement screen, **without** bypass (bypass is never sent). |
 | `XB_CENTER_POUR_QUALIFIED` | `0` | Centre pours stay unsendable until their `00 00` encoding is qualified on a water-only run (PLAN R14). |
-| `XB_QUALIFIED_CUP_MASK` | `1<<2` | Vessel types whose A8 values (110, 90) are qualified; only xDripper/Omni (cupType 2) by default (PLAN R4). |
+| `XB_QUALIFIED_CUP_MASK` | `0x0F` | Coffee cup types that may be sent (bit n = cupType n). All four by default: cupType is not on the BLE wire, every cup gets the same frames (as XBRW). Narrow it to re-introduce a per-vessel gate. |
 | `XB_QSPI_HZ` | 40 MHz | AMOLED panel clock. LilyGO's example uses 8 MHz. |
 | `XB_TRGB_INIT_I2C_HZ` | `400000` | T-RGB panel initialization clock. Set to `1000000` to try LilyGO's speed, which exceeds the XL9535's 400 kHz rating. |
 | `XB_RGB_PCLK_HZ` | 8 MHz / 10 MHz | T-RGB pixel clock in Hz. The V2 default is 10 MHz. |

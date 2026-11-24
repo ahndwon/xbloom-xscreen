@@ -3,7 +3,8 @@
 //
 // Validation happens on the wide (double) values before any narrowing, splitting or copying.
 // The first failure makes the recipe unsendable; nothing is truncated or silently altered.
-// The only remap is cloud "BP" 99.4 °C -> 95 °C, which is flagged for display.
+// The only remap is the official app's boiling setting ("BP", 99.4 °C, or 100 °C) -> 99 °C, the
+// hottest the machine takes, flagged for display (XBRW XBloomRecipe.getRecipe: clampCelsius(round)).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -15,12 +16,23 @@
 #define XB_CENTER_POUR_QUALIFIED 0  // R14: centre pours stay unsendable until qualified on hardware
 #endif
 #ifndef XB_QUALIFIED_CUP_MASK
-#define XB_QUALIFIED_CUP_MASK (1u << 2)  // R4: A8 (110,90) captured with xDripper/Omni (cupType 2) only
+// Every coffee cup: cupType is NOT on the BLE wire. XBRW library/Recipe.ts (CUP_TYPE comment) and
+// Machine.ts brewOnce: "a brew started over Bluetooth sends the same cup frame whichever of the
+// three coffee cups the recipe names"; XBloomRecipe.getRecipe maps cloud 1 xPod, 2 Omni, 3 Other,
+// anything else -> xPod, and sends all of them. 0 (unknown) is xPod there. Tea (4) has its own
+// view-only rule. A build may still narrow this mask (bit n = cupType n).
+#define XB_QUALIFIED_CUP_MASK 0x0Fu
 #endif
 
 namespace xb {
 
 constexpr size_t kMaxPours = 12;
+
+// Send ranges, from XBRW library/cardLimits.ts brewProblems (the gate before Machine.brew):
+// DOSE {1, 31} g for coffee; TEMPERATURE / units.ts CELSIUS_RANGE {39, 99} C, whole degrees.
+constexpr int kDoseMinG = 1, kDoseMaxG = 31;
+constexpr int kTempMinC = 39, kTempMaxC = 99;
+constexpr int kBoilingWireC = 99;  // what the official app's BP / 100 C setting is sent as
 
 // Identity ranges, disjoint by source, so an id alone names one recipe (review #7):
 // cloud tableIds 1..kCloudIdMax, local (share/manual) kLocalIdBase..<kSampleIdBase, samples above.
@@ -83,7 +95,7 @@ struct Recipe {
   uint8_t grind;               // 1..80 when grinderOn
   uint8_t rpm;                 // 60..120 when grinderOn, else 0
   bool rpmDefaulted;           // missing rpm with grinder on -> 120, shown as a chip
-  bool bpRemapped;             // some pour had BP (99.4) -> 95, shown as a chip
+  bool bpRemapped;             // some pour had BP (99.4 / 100) -> 99, shown as a chip
   uint16_t bpPourMask;         // which pours were remapped (bit i = pour i)
   uint16_t bypassMl;           // 0 = none (never sent in product builds)
   uint8_t bypassTempC;
