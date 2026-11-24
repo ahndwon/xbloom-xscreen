@@ -376,6 +376,60 @@ static void test_every_screen() {
   }
 }
 
+// The progress rim sits flush on the physical panel edge (outer radius 240, stroke inward, 3..4 px),
+// and the right-edge scroll arc sits just inside it with a small visible gap (never one thick line).
+static void test_rim_flush_geometry() {
+  TEST_ASSERT_EQUAL(theme::kCenter, theme::kRimOuter);
+  TEST_ASSERT_EQUAL(240, theme::kRimOuter);
+  TEST_ASSERT_TRUE(theme::kRimWidth >= 3 && theme::kRimWidth <= 4);
+  const int rimInner = theme::kRimOuter - theme::kRimWidth;  // 236
+  const int gap = rimInner - ui::kScrollArcR;                 // scroll arc outer radius vs rim inner
+  TEST_ASSERT_TRUE_MESSAGE(gap >= 2 && gap <= 4, "scroll arc 2..4 px inside the rim");
+  TEST_ASSERT_TRUE(ui::kScrollArcW >= 2 && ui::kScrollArcR - ui::kScrollArcW > 200);
+}
+
+// The chevron glyph stays clear of the flush rim: at its height the rim's inner edge (r = 236)
+// is x ~4 on the left; the glyph starts at x >= 10.
+static void test_chevron_clear_of_rim() {
+  fixture();
+  build(ui::Scr::Detail);
+  std::vector<lv_obj_t*> tagged;
+  findTagged(ui::g_screen, tagged);
+  TEST_ASSERT_EQUAL(1, int(tagged.size()));
+  lv_area_t la;
+  lv_obj_get_coords(lv_obj_get_child(tagged[0], 0), &la);
+  const int rimInner = theme::kRimOuter - theme::kRimWidth;
+  for (int y : {int(la.y1), int(la.y2)}) {
+    const double rimX = 240.0 - std::sqrt(double(rimInner) * rimInner - (y - 240.0) * (y - 240.0));
+    char msg[96];
+    std::snprintf(msg, sizeof msg, "glyph x %d vs rim inner x %.1f at y %d", int(la.x1), rimX, y);
+    TEST_ASSERT_TRUE_MESSAGE(la.x1 >= rimX + 4, msg);
+  }
+}
+
+// Brew shares rimArc: a mid-brew frame (pour 2 of 3, water 120 of 225 g) for the screenshot.
+static void test_brew_rim_dump() {
+  fixture();
+  ui::g.m.loadedRecipeId = ui::g.recipe.id;
+  ui::g.m.link = LinkUi::Ready;
+  xb::BrewView& b = ui::g.m.brew;
+  b.active = true;
+  b.ourRecipe = true;
+  b.waterValid = true;
+  b.waterG = 120;
+  b.cupValid = true;
+  b.cupG = 100;
+  b.pourIndex = 1;
+  b.pourCount = 3;
+  b.timeValid = true;
+  b.elapsedMs = 95000;
+  build(ui::Scr::Brew);
+  ui::ops(ui::Scr::Brew).update();
+  advance(50);
+  dump("brew_ko");
+  ui::g.m = MachineSnapshot();
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -395,5 +449,8 @@ int main(int, char**) {
   theme::apply();
   UNITY_BEGIN();
   RUN_TEST(test_every_screen);
+  RUN_TEST(test_rim_flush_geometry);
+  RUN_TEST(test_chevron_clear_of_rim);
+  RUN_TEST(test_brew_rim_dump);
   return UNITY_END();
 }

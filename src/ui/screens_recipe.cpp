@@ -29,8 +29,10 @@ int recipeCategory(const xb::Recipe& r) {
 int g_recipeCat = 0;  // 0 = all; the list shows only this category
 
 namespace cats {
-// Five single-line pills, centred, every corner within 200 px of the centre (cat_layout.h, checked
-// by test_native_font_chain). Name left, count small and right-aligned; no scrolling, no title.
+// A 2x2 grid of rounded tiles + ALL as one wide tile below (cat_layout.h, checked by
+// test_native_font_chain): count small and dim top-right, name bottom-left (two lines only when a
+// two-word name would not fit). Every tile the same quiet grey with a 1 px outline, ALL included.
+// No title, no scrolling. The shared back chevron (attached later by load()) stays clear on the left.
 lv_obj_t* s_root;
 lv_obj_t* s_counts[catlayout::kRows];
 uint32_t s_version = 0;
@@ -61,22 +63,24 @@ void build(lv_obj_t* scr) {
   s_root = scr;
   lv_obj_add_event_cb(scr, [](lv_event_t*) { s_root = nullptr; }, LV_EVENT_DELETE, nullptr);
   const bool ko = i18n::lang() == i18n::Lang::Ko;
-  for (int i = 0; i < kRows; ++i) {
-    // every row, ALL included, is the same quiet grey pill with a 1 px outline
-    lv_obj_t* b = pill(scr, "", theme::card(), theme::text(), kW, kH, pick, reinterpret_cast<void*>(intptr_t(category(i))));
+  for (int i = 0; i < kRows; ++i) {  // screen children 0..4 in tile order
+    lv_obj_t* b = lv_btn_create(scr);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, w(i), kH);
+    lv_obj_align(b, LV_ALIGN_CENTER, x(i), y(i));
+    lv_obj_set_style_radius(b, kRadius, 0);
+    setBgColor(b, theme::card());
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, theme::cardLit(), LV_STATE_PRESSED);
     lv_obj_set_style_border_width(b, 1, 0);
     lv_obj_set_style_border_color(b, theme::cardEdge(), 0);
-    lv_obj_set_size(b, kW, kH);  // exact (pill() enforces a 64 px minimum touch height)
-    lv_obj_align(b, LV_ALIGN_CENTER, 0, y(i));
-    lv_obj_set_style_pad_all(b, 0, 0);
     lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t* name = lv_obj_get_child(b, 0);  // the pill's own label
-    setText(name, ko ? kKo[i] : kEn[i]);
-    lv_label_set_long_mode(name, LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(name, kW - 2 * kPadX - kCountW);
-    lv_obj_align(name, LV_ALIGN_LEFT_MID, kPadX, 0);
-    s_counts[i] = label(b, "", theme::dotoLabel(), theme::dim());
-    lv_obj_align(s_counts[i], LV_ALIGN_RIGHT_MID, -kPadX, 0);
+    lv_obj_add_event_cb(b, pick, LV_EVENT_CLICKED, reinterpret_cast<void*>(intptr_t(category(i))));
+    s_counts[i] = fitLabel(b, "", theme::dotoLabel(), theme::dim(), kCountW, 1, 2);
+    lv_obj_set_style_text_align(s_counts[i], LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_align(s_counts[i], LV_ALIGN_TOP_RIGHT, -kPadX, kPadY);
+    lv_obj_t* name = fitLabel(b, ko ? kKo[i] : kEn[i], theme::dotoLabel(), theme::text(), nameW(i), 2, 2);
+    lv_obj_align(name, LV_ALIGN_BOTTOM_LEFT, kPadX, -kPadY);
   }
   fill();
 }

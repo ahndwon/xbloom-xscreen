@@ -508,12 +508,12 @@ void rimSet(lv_obj_t* o, const RimSeg* segs, int n, float fill, int highlight, f
 // ---------------------------------------------------------------- edge scroll arc
 // A short arc hugging the round panel's right edge: a 36 deg low-contrast track (centred on 3
 // o'clock) and a brighter thumb arc whose angle follows the scroll position, both 3 px wide with
-// rounded ends. The object is only the arc's bounding box (~32x148 px), so a scroll step redraws
+// rounded ends. The object is only the arc's bounding box (~24x154 px), so a scroll step redraws
 // just that box, and only when the quantized thumb position changes.
 namespace {
-constexpr int kArcR = 224;        // inside the 4 px rim (232..236) with a gap
-constexpr int kArcHalfDeg = 18;   // track: -18..+18 deg
-constexpr int kArcW = 3;
+constexpr int kArcR = kScrollArcR;  // widgets.h: just inside the flush rim, 3 px gap
+constexpr int kArcHalfDeg = 18;     // track: -18..+18 deg
+constexpr int kArcW = kScrollArcW;
 struct ScrollArcData {
   lv_obj_t* target;
   int16_t a0, a1;  // thumb angles (deg, -18..18); a0 > a1 = hidden

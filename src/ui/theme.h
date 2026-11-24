@@ -52,7 +52,9 @@ constexpr int kSize = XB_LCD_W;
 constexpr int scale(int px) { return (px * kSize + kDesignDiameter / 2) / kDesignDiameter; }
 constexpr int kCenter = kSize / 2;
 constexpr int kSafe = kSize * 7071 / 10000;  // floor of diameter / sqrt(2)
-constexpr int kRimOuter = kCenter - scale(4);
+// Edge rings sit flush on the physical panel edge: kRimOuter is the OUTER radius (lv_draw_arc's
+// radius; the stroke grows inward), so the rim covers r = 236..240 with no padding to the bezel.
+constexpr int kRimOuter = kCenter;
 constexpr int kRimWidth = 4;  // thin edge arcs, rounded ends
 constexpr int kDotRingRadius = kCenter - scale(14);
 constexpr int kMinTouch = 64;

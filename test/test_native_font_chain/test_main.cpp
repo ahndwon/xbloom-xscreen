@@ -4,6 +4,7 @@
 // walk included) and requires a real bitmap, so a box/placeholder can never reach the screen.
 #include <unity.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -11,6 +12,8 @@
 #include <string>
 
 #include "../../src/ui/cat_layout.h"
+#define XB_BOARD_TRGB21 1
+#include "ui/widgets.h"  // the back chevron tap-box constants
 #include "../../src/ui/font_chain.h"
 #include <cmath>
 #include "i18n_core.h"
@@ -112,29 +115,94 @@ static void test_home_strings() {
   TEST_ASSERT_EQUAL(0, g_fail);
 }
 
-// Category screen on the round panel: every pill corner within 200 px of the centre, no overlap,
-// one-line label + right-aligned count fit inside each pill (Doto 20 + its chain, tracking 2).
+// Line metrics of a font chain, as widgets.cpp cardTextMetrics / fitLabel: pads that keep the
+// tallest fallback glyph inside the label, and the height of an n-line label.
+static int fitHeight(const lv_font_t* f, int lines) {
+  const int asc = f->line_height - f->base_line, desc = f->base_line;
+  int maxAsc = asc, maxDesc = desc;
+  for (const lv_font_t* fb = f->fallback; fb; fb = fb->fallback) {
+    maxAsc = std::max(maxAsc, fb->line_height - fb->base_line);
+    maxDesc = std::max(maxDesc, int(fb->base_line));
+  }
+  const int space = (maxAsc + maxDesc) - f->line_height;
+  return (maxAsc - asc) + lines * f->line_height + (lines - 1) * space + (maxDesc - desc);
+}
+static int linesOf(const char* t, int w) {  // lines LVGL wraps `t` into at width w (tracking 2)
+  lv_point_t sz;
+  lv_txt_get_size(&sz, t, &kDoto20, 2, 0, w, LV_TEXT_FLAG_NONE);
+  return (sz.y + 0) / kDoto20.line_height;
+}
+
+// Category screen on the round panel: a 2x2 grid of rounded tiles + ALL as one wide tile below.
+// Every tile's farthest point (rounded-rect math) within kMaxRadius (inside the flush rim), no
+// overlap, ALL spans exactly both columns, the left column / ALL clear of the back chevron's tap
+// box, and each name (<= 2 lines, no word split) and the count fit without touching each other.
 static void test_category_layout_fits_round_screen() {
   using namespace catlayout;
+  char msg[128];
+  struct Box { double x1, y1, x2, y2; };
+  Box b[kRows];
   for (int i = 0; i < kRows; ++i) {
-    const double top = y(i) - kH / 2.0, bottom = y(i) + kH / 2.0;
-    for (double yy : {top, bottom}) {
-      const double r = std::sqrt((kW / 2.0) * (kW / 2.0) + yy * yy);
-      char msg[64];
-      std::snprintf(msg, sizeof msg, "row %d corner at r=%.1f", i, r);
-      TEST_ASSERT_TRUE_MESSAGE(r <= kMaxRadius, msg);
-    }
-    if (i > 0) TEST_ASSERT_TRUE(y(i) - y(i - 1) >= kH + kGap);
-    if (i == kRows - 1) TEST_ASSERT_TRUE(y(i) - y(i - 1) == kH + kAllGap);  // ALL: separated a bit more
+    b[i] = {240.0 + x(i) - w(i) / 2.0, 240.0 + y(i) - kH / 2.0, 240.0 + x(i) + w(i) / 2.0, 240.0 + y(i) + kH / 2.0};
+    // farthest point of a rounded rect: a corner-circle centre + the radius
+    double far = 0;
+    for (double cx : {b[i].x1 + kRadius, b[i].x2 - kRadius})
+      for (double cy : {b[i].y1 + kRadius, b[i].y2 - kRadius}) far = std::max(far, std::hypot(cx - 240, cy - 240) + kRadius);
+    std::snprintf(msg, sizeof msg, "tile %d reaches r=%.1f", i, far);
+    TEST_ASSERT_TRUE_MESSAGE(far <= kMaxRadius, msg);
+    TEST_ASSERT_TRUE_MESSAGE(far <= 236 - 8, msg);  // comfortably inside the flush rim's inner edge
+    // clear of the back chevron's tap box (x 6..61, y 196..283) with a visible gap
+    const double cx1 = ui::kBackChevronX, cx2 = ui::kBackChevronX + ui::kBackChevronW;
+    const double cy1 = 240 - ui::kBackChevronH / 2.0, cy2 = 240 + ui::kBackChevronH / 2.0;
+    const bool apart = b[i].x1 >= cx2 + 12 || b[i].y2 <= cy1 || b[i].y1 >= cy2;
+    std::snprintf(msg, sizeof msg, "tile %d x %.0f..%.0f meets the chevron box x ..%.0f", i, b[i].x1, b[i].x2, cx2);
+    TEST_ASSERT_TRUE_MESSAGE(apart, msg);
   }
+  for (int i = 0; i < kRows; ++i)
+    for (int j = i + 1; j < kRows; ++j) {
+      const bool apart = b[i].x2 + kGap <= b[j].x1 || b[j].x2 + kGap <= b[i].x1 || b[i].y2 + kGap <= b[j].y1 ||
+                         b[j].y2 + kGap <= b[i].y1;
+      std::snprintf(msg, sizeof msg, "tiles %d and %d closer than %d px", i, j, kGap);
+      TEST_ASSERT_TRUE_MESSAGE(apart, msg);
+    }
+  // 2x2 in the existing order, ALL last spanning both columns, the group centred
+  TEST_ASSERT_TRUE(y(0) == y(1) && y(2) == y(3) && y(0) < y(2) && y(2) < y(4));
+  TEST_ASSERT_TRUE(x(0) < 0 && x(1) > 0 && x(0) == x(2) && x(1) == x(3) && x(0) == -x(1));
+  TEST_ASSERT_EQUAL(0, x(4));
+  TEST_ASSERT_EQUAL(b[0].x1, b[4].x1);
+  TEST_ASSERT_EQUAL(b[1].x2, b[4].x2);
+  TEST_ASSERT_EQUAL(2 * kW + kGap, w(4));
+  TEST_ASSERT_EQUAL(y(4), -y(0));  // vertically centred
+  const int ids[kRows] = {1, 2, 3, 4, 0};
+  for (int i = 0; i < kRows; ++i) TEST_ASSERT_EQUAL(ids[i], category(i));
+  // labels: count top-right, name bottom-left; name <= 2 lines, no word split, clear of the count
   const lv_coord_t countW = lv_txt_get_width("999", 3, &kDoto20, 2, LV_TEXT_FLAG_NONE);
   TEST_ASSERT_TRUE_MESSAGE(countW <= kCountW - 6, std::to_string(countW).c_str());
+  const int countBottom = kPadY + fitHeight(&kDoto20, 1);
   for (int i = 0; i < kRows; ++i)
     for (const char* t : {kEn[i], kKo[i]}) {
-      const lv_coord_t w = lv_txt_get_width(t, uint32_t(std::strlen(t)), &kDoto20, 2, LV_TEXT_FLAG_NONE);
-      char msg[64];
-      std::snprintf(msg, sizeof msg, "\"%s\" is %d px", t, int(w));
-      TEST_ASSERT_TRUE_MESSAGE(w <= kW - 2 * kPadX - kCountW, msg);
+      const int lines = linesOf(t, nameW(i));
+      std::snprintf(msg, sizeof msg, "\"%s\" takes %d lines on tile %d", t, lines, i);
+      TEST_ASSERT_TRUE_MESSAGE(lines >= 1 && lines <= 2, msg);
+      std::string word;  // every word fits one line: wrapping never splits a word
+      for (const char* p = t;; ++p) {
+        if (*p == ' ' || !*p) {
+          const lv_coord_t ww = lv_txt_get_width(word.c_str(), uint32_t(word.size()), &kDoto20, 2, LV_TEXT_FLAG_NONE);
+          std::snprintf(msg, sizeof msg, "word \"%s\" %d px > %d", word.c_str(), int(ww), nameW(i));
+          TEST_ASSERT_TRUE_MESSAGE(ww <= nameW(i), msg);
+          word.clear();
+          if (!*p) break;
+        } else {
+          word += *p;
+        }
+      }
+      // the name grows upwards from the bottom pad; its top must stay below the count with a gap,
+      // unless a one-line name is narrow enough to sit beside the count
+      const int nameTop = kH - kPadY - fitHeight(&kDoto20, lines);
+      const lv_coord_t nw = lv_txt_get_width(t, uint32_t(std::strlen(t)), &kDoto20, 2, LV_TEXT_FLAG_NONE);
+      const bool beside = lines == 1 && nw <= nameW(i) - kCountW - 4;
+      std::snprintf(msg, sizeof msg, "\"%s\" top %d vs count bottom %d on tile %d", t, nameTop, countBottom, i);
+      TEST_ASSERT_TRUE_MESSAGE(beside || nameTop >= countBottom + 4, msg);
       checkText("category", t);
     }
   TEST_ASSERT_EQUAL(0, g_fail);

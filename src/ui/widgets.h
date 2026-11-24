@@ -66,6 +66,10 @@ lv_obj_t* rimArc(lv_obj_t* p);
 void rimSet(lv_obj_t* o, const RimSeg* segs, int n, float fill, int highlight, float tick, lv_color_t tickColor);
 // Minimal scroll indicator for `target` (which gets LV_SCROLLBAR_MODE_OFF): a short 3 px arc on
 // the round edge at 3 o'clock, thumb angle tracks the scroll. Created on the screen `scr`.
+// Outer radius 233 (r = 230..233): just inside the flush rim (236..240) with a 3 px gap, so the
+// two strokes never merge into one thick line where both are drawn (Detail).
+constexpr int kScrollArcR = theme::kRimOuter - theme::kRimWidth - 3;
+constexpr int kScrollArcW = 3;
 lv_obj_t* scrollArc(lv_obj_t* scr, lv_obj_t* target);
 void scrollArcRefresh(lv_obj_t* arc);  // after refilling the target's content
 // Thin full ring in a state colour.

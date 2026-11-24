@@ -367,6 +367,36 @@ static void test_each_category_shows_cards_ko() {
   checkCategory(0, 0, "");
 }
 
+static void checkView(lv_obj_t* root, int yTop, int yBottom, const char* what);
+// The built category grid: tiles are screen children 0..4 in layout order (2x2 + wide ALL), every
+// label / tile inside the 220 px circle with no overlaps (checkView), same tile style for ALL,
+// each tile clear of the back chevron's tap box, and the chevron attached last.
+static void checkCategoryGrid(const char* what) {
+  lv_obj_t* scr = ui::g_screen;
+  TEST_ASSERT_EQUAL_MESSAGE(6, int(lv_obj_get_child_cnt(scr)), what);  // 5 tiles + the chevron
+  lv_obj_t* chev = lv_obj_get_child(scr, 5);
+  TEST_ASSERT_EQUAL_MESSAGE(0xED6E, int(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(chev))), what);
+  lv_area_t ca, t[5];
+  lv_obj_get_coords(chev, &ca);
+  lv_obj_t* first = lv_obj_get_child(scr, 0);
+  for (int i = 0; i < 5; ++i) {
+    lv_obj_t* tile = lv_obj_get_child(scr, i);
+    lv_obj_get_coords(tile, &t[i]);
+    lv_area_t x;
+    TEST_ASSERT_FALSE_MESSAGE(_lv_area_intersect(&x, &t[i], &ca), what);
+    TEST_ASSERT_TRUE_MESSAGE(t[i].x1 >= ca.x2 + 12 || t[i].y2 < ca.y1 || t[i].y1 > ca.y2, what);
+    // ALL is styled exactly like the others: same fill, outline, radius, height
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(lv_obj_get_style_bg_color(first, 0).full, lv_obj_get_style_bg_color(tile, 0).full, what);
+    TEST_ASSERT_EQUAL_MESSAGE(lv_obj_get_style_border_width(first, 0), lv_obj_get_style_border_width(tile, 0), what);
+    TEST_ASSERT_EQUAL_MESSAGE(lv_obj_get_style_radius(first, 0), lv_obj_get_style_radius(tile, 0), what);
+    TEST_ASSERT_EQUAL_MESSAGE(lv_area_get_height(&t[0]), lv_area_get_height(&t[i]), what);
+    TEST_ASSERT_EQUAL_MESSAGE(2, int(lv_obj_get_child_cnt(tile)), what);  // count + name
+  }
+  TEST_ASSERT_TRUE_MESSAGE(t[0].y1 == t[1].y1 && t[2].y1 == t[3].y1 && t[0].x1 == t[2].x1 && t[1].x1 == t[3].x1, what);
+  TEST_ASSERT_TRUE_MESSAGE(t[4].x1 == t[0].x1 && t[4].x2 == t[1].x2 && t[4].y1 > t[2].y2, what);  // ALL spans both
+  checkView(scr, 0, 479, what);
+}
+
 // The longest synced names show in full (two lines, no ellipsis) on a card at every level.
 static void test_long_titles_are_not_truncated() {
   for (i18n::Lang lang : {i18n::Lang::En, i18n::Lang::Ko}) {
@@ -398,6 +428,8 @@ static void test_long_titles_are_not_truncated() {
     pickRow(4);
     dump(lang == i18n::Lang::Ko ? "list_all_ko" : "list_all_en");
     ui::go(ui::Scr::Categories);
+    lv_refr_now(nullptr);
+    checkCategoryGrid(lang == i18n::Lang::Ko ? "KO categories" : "EN categories");
     dump(lang == i18n::Lang::Ko ? "cats_ko" : "cats_en");
   }
 }
@@ -787,6 +819,18 @@ static void test_detail_layout_for_every_synced_recipe() {
   ui::g.m.canLoad = false;
 }
 
+// The progress rim sits flush on the physical panel edge (outer radius 240, stroke inward, 3..4 px),
+// and the right-edge scroll arc sits just inside it with a small visible gap (never one thick line).
+static void test_rim_flush_geometry() {
+  TEST_ASSERT_EQUAL(theme::kCenter, theme::kRimOuter);
+  TEST_ASSERT_EQUAL(240, theme::kRimOuter);
+  TEST_ASSERT_TRUE(theme::kRimWidth >= 3 && theme::kRimWidth <= 4);
+  const int rimInner = theme::kRimOuter - theme::kRimWidth;  // 236
+  const int gap = rimInner - ui::kScrollArcR;                 // scroll arc outer radius vs rim inner
+  TEST_ASSERT_TRUE_MESSAGE(gap >= 2 && gap <= 4, "scroll arc 2..4 px inside the rim");
+  TEST_ASSERT_TRUE(ui::kScrollArcW >= 2 && ui::kScrollArcR - ui::kScrollArcW > 200);
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -804,5 +848,6 @@ int main(int, char**) {
   RUN_TEST(test_each_category_shows_cards_ko);
   RUN_TEST(test_long_titles_are_not_truncated);
   RUN_TEST(test_detail_layout_for_every_synced_recipe);
+  RUN_TEST(test_rim_flush_geometry);
   return UNITY_END();
 }
