@@ -43,103 +43,131 @@ namespace homes {
 lv_obj_t *s_ring, *s_icon, *s_word, *s_sub, *s_wifi, *s_user, *s_batt, *s_banner, *s_bannerLbl;
 
 void toRecipes(lv_event_t*) { go(Scr::Categories); }
-// Swipe hints: drawn chevrons (4 px round-capped lines, 14x30) in the secondary text colour at full
-// opacity - clearly visible on black without competing with the state word. Until the user has
-// swiped home once (NVS "swipe_seen"), they slide outward ~14 px and back with a fade, inviting a
-// horizontal swipe: a few times on the first home screen after boot, again after 8 s idle on home.
-// Each frame moves only the two ~20x36 px chevrons (translate_x + line opacity); the home content
-// does not peek, so the hint never fights the real gesture. Once seen they sit still and quiet.
-lv_obj_t *s_hintL, *s_hintR;
+// Swipe hints: on each edge a large chevron with three small ones stepping out towards the bezel,
+// all pointing outward (left edge: left, right edge: right), thin round-capped lines in the
+// secondary text colour. Until the user has swiped home once (NVS "swipe_seen") a light wave runs
+// through them, large inner one first, then each small one in turn towards the edge (like "slide to
+// unlock"): per-chevron line-opacity animations with staggered delays, nothing moves. A few waves on
+// the first home screen after boot, again after 8 s idle on home with the display fully on. Each
+// frame invalidates only the touched chevrons (<= 18x34 px each), never the screen. After the first
+// real swipe they stay as a faint, static row. No home-content peek: it would fight the gesture.
+constexpr int kChevrons = 4;                       // [0] large inner .. [3] smallest, at the edge
+constexpr uint32_t kWaveStepMs = 120;              // light moves one chevron outward per step
+constexpr uint32_t kWaveUpMs = 220, kWaveDownMs = 420, kWaveGapMs = 900;  // per chevron, per wave
+constexpr lv_opa_t kOpaRest = LV_OPA_50, kOpaPeak = LV_OPA_COVER, kOpaSeen = LV_OPA_30;
+constexpr uint32_t kHintIdleMs = 8000;
+lv_obj_t* s_chev[2][kChevrons];  // [0] left edge, [1] right edge; null when this home is gone
 bool s_bootHintPlayed = false;
-int8_t s_swipeSeen = -1;    // -1 not read yet; NVS read once per boot
-uint32_t s_hintAt = 0;      // millis() of the last hint start (idle replays are spaced from it)
-constexpr int kHintDx = 14;
-constexpr uint32_t kHintMs = 650, kHintIdleMs = 8000;
+int8_t s_swipeSeen = -1;  // -1 not read yet; NVS read once per boot
+uint32_t s_hintEnd = 0;   // millis() when the last wave series ends (idle replays are spaced from it)
 
 bool swipeSeen() {
   if (s_swipeSeen < 0) s_swipeSeen = settings::swipeSeen() ? 1 : 0;
   return s_swipeSeen > 0;
 }
-void hintFrame(void*, int32_t v) {  // v 0..256: 0 = at rest, 256 = fully out and faded
-  const lv_coord_t dx = lv_coord_t(kHintDx * v / 256);
-  const lv_opa_t opa = lv_opa_t(LV_OPA_COVER - (LV_OPA_COVER - LV_OPA_30) * v / 256);
-  if (s_hintL) {
-    lv_obj_set_style_translate_x(s_hintL, -dx, 0);
-    lv_obj_set_style_line_opa(s_hintL, opa, 0);
-  }
-  if (s_hintR) {
-    lv_obj_set_style_translate_x(s_hintR, dx, 0);
-    lv_obj_set_style_line_opa(s_hintR, opa, 0);
-  }
+void chevOpa(void* o, int32_t v) { lv_obj_set_style_line_opa(static_cast<lv_obj_t*>(o), lv_opa_t(v), 0); }
+bool hintBuilt() { return s_chev[0][0] && s_chev[1][0]; }
+bool hintRunning() {
+  for (auto& side : s_chev)
+    for (lv_obj_t* c : side)
+      if (c && lv_anim_get(c, chevOpa)) return true;
+  return false;
 }
-void hintStop() {
-  lv_anim_del(&s_hintL, hintFrame);
-  hintFrame(nullptr, 0);  // back at rest, full opacity
+// Stops every wave and leaves the row at `opa` (rest while unseen, faint once seen).
+void hintStop(lv_opa_t opa) {
+  for (auto& side : s_chev)
+    for (lv_obj_t* c : side)
+      if (c) {
+        lv_anim_del(c, chevOpa);
+        chevOpa(c, opa);
+      }
 }
-void hintPlay(uint16_t times, uint32_t delayMs) {
-  if (!s_hintL || !s_hintR || swipeSeen()) return;
-  lv_anim_del(&s_hintL, hintFrame);
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, &s_hintL);  // a stable key (not an lv_obj): the cb reads the live pointers
-  lv_anim_set_exec_cb(&a, hintFrame);
-  lv_anim_set_values(&a, 0, 256);
-  lv_anim_set_time(&a, kHintMs);
-  lv_anim_set_playback_time(&a, kHintMs);
-  lv_anim_set_repeat_count(&a, times);
-  lv_anim_set_repeat_delay(&a, 250);
-  lv_anim_set_delay(&a, delayMs);
-  lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-  lv_anim_start(&a);
-  s_hintAt = millis() + delayMs;
+void hintPlay(uint16_t waves, uint32_t delayMs) {
+  if (!hintBuilt() || swipeSeen()) return;
+  hintStop(kOpaRest);
+  // same up / down / gap for every chevron: the stagger set by the start delay holds every wave
+  for (auto& side : s_chev)
+    for (int i = 0; i < kChevrons; ++i) {
+      lv_anim_t a;
+      lv_anim_init(&a);
+      lv_anim_set_var(&a, side[i]);
+      lv_anim_set_exec_cb(&a, chevOpa);
+      lv_anim_set_values(&a, kOpaRest, kOpaPeak);
+      lv_anim_set_time(&a, kWaveUpMs);
+      lv_anim_set_playback_time(&a, kWaveDownMs);
+      lv_anim_set_repeat_count(&a, waves);
+      lv_anim_set_repeat_delay(&a, kWaveGapMs);
+      lv_anim_set_delay(&a, delayMs + i * kWaveStepMs);
+      lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+      lv_anim_start(&a);
+    }
+  s_hintEnd = millis() + delayMs + (kChevrons - 1) * kWaveStepMs +
+              waves * (kWaveUpMs + kWaveDownMs + kWaveGapMs);
 }
-// Idle replay (home update tick): >= 8 s without input and since the last hint, only while the
-// display is fully on (no redraws for a dimmed / sleeping panel).
+// Idle replay (home update tick): >= 8 s without input and since the last waves ended, only while
+// the display is fully on (no redraws for a dimmed / sleeping panel).
 void hintIdle() {
-  if (!s_hintL || swipeSeen() || lv_anim_get(&s_hintL, hintFrame)) return;
+  if (!hintBuilt() || swipeSeen() || hintRunning()) return;
   const uint32_t now = millis();
   const uint32_t idle = now - hal::lastInputMs();
-  if (idle < kHintIdleMs || int32_t(now - s_hintAt) < int32_t(kHintIdleMs + 2 * kHintMs)) return;
+  if (idle < kHintIdleMs || int32_t(now - s_hintEnd) < int32_t(kHintIdleMs)) return;
   if (dispcfg::powerFor(idle, settings::ui().screenOffS, false) != dispcfg::Power::Active) return;
-  hintPlay(2, 0);
+  hintPlay(3, 0);
 }
 
 // Swipe left = recipes (the page to the right), swipe right = machine status. The first real
-// swipe retires the hint for good (one NVS write).
+// swipe retires the shimmer for good (one NVS write); the faint static row stays.
 void swipe(lv_event_t*) {
   const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
   if (d != LV_DIR_LEFT && d != LV_DIR_RIGHT) return;
   if (!swipeSeen()) {
     s_swipeSeen = 1;
     settings::setSwipeSeen();
-    Serial.printf("[ui] swipe_seen set: home swipe hint retired\n");
+    Serial.printf("[ui] swipe_seen set: home swipe shimmer retired\n");
   }
-  hintStop();
+  hintStop(kOpaSeen);
   go(d == LV_DIR_LEFT ? Scr::Categories : Scr::Status);
 }
 
-lv_obj_t* hint(lv_obj_t* scr, bool right) {
-  static const lv_point_t kLeft[3] = {{12, 2}, {2, 15}, {12, 28}};
-  static const lv_point_t kRight[3] = {{2, 2}, {12, 15}, {2, 28}};
-  lv_obj_t* l = lv_line_create(scr);
-  lv_line_set_points(l, right ? kRight : kLeft, 3);
-  lv_obj_set_size(l, 14, 30);
-  lv_obj_set_style_line_width(l, 4, 0);
-  lv_obj_set_style_line_rounded(l, true, 0);
-  lv_obj_set_style_line_color(l, theme::dim(), 0);
-  lv_obj_set_style_line_opa(l, LV_OPA_COVER, 0);
-  lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_align(l, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -theme::scale(16) : theme::scale(16), -10);
-  (right ? s_hintR : s_hintL) = l;
-  // forget the pointer only if it is still ours (a newer home may already be built while this
-  // one fades out); with either chevron gone the hint stops
-  lv_obj_add_event_cb(l, [](lv_event_t* e) {
-    lv_obj_t* t = lv_event_get_target(e);
-    if (t != s_hintL && t != s_hintR) return;
-    lv_anim_del(&s_hintL, hintFrame);
-    s_hintL = s_hintR = nullptr;
-  }, LV_EVENT_DELETE, nullptr);
-  return l;
+// One side: large chevron 14x30 (4 px line) inward, then 8x18 small ones (3 px line) every 15 px
+// out to x = 22 from the panel edge - at mid-height that is r <= ~218, inside the bezel ring.
+void hint(lv_obj_t* scr, bool right) {
+  static const lv_point_t kBigL[3] = {{12, 2}, {2, 15}, {12, 28}};
+  static const lv_point_t kBigR[3] = {{2, 2}, {12, 15}, {2, 28}};
+  static const lv_point_t kSmallL[3] = {{7, 2}, {2, 9}, {7, 16}};
+  static const lv_point_t kSmallR[3] = {{2, 2}, {7, 9}, {2, 16}};
+  constexpr int kY = -10;                            // mid-height, clear of the top chord / RECIPES
+  constexpr int kEdge = 22, kStep = 15, kBigGap = 18;  // outermost small at kEdge from the panel edge
+  const lv_opa_t opa = swipeSeen() ? kOpaSeen : kOpaRest;
+  for (int i = 0; i < kChevrons; ++i) {
+    const bool big = i == 0;
+    lv_obj_t* l = lv_line_create(scr);
+    lv_line_set_points(l, big ? (right ? kBigR : kBigL) : (right ? kSmallR : kSmallL), 3);
+    lv_obj_set_size(l, big ? 14 : 10, big ? 30 : 18);
+    lv_obj_set_style_line_width(l, big ? 4 : 3, 0);
+    lv_obj_set_style_line_rounded(l, true, 0);
+    lv_obj_set_style_line_color(l, theme::dim(), 0);
+    lv_obj_set_style_line_opa(l, opa, 0);
+    lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    // distance of this chevron's outer side from the panel edge
+    const int x = big ? kEdge + (kChevrons - 2) * kStep + kBigGap : kEdge + (kChevrons - 1 - i) * kStep;
+    lv_obj_align(l, right ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, right ? -x : x, kY);
+    s_chev[right][i] = l;
+    // forget the row only if it is still ours (a newer home may already be built while this one
+    // fades out); with any chevron gone, every wave stops
+    lv_obj_add_event_cb(l, [](lv_event_t* e) {
+      lv_obj_t* t = lv_event_get_target(e);
+      bool ours = false;
+      for (auto& side : s_chev)
+        for (lv_obj_t* c : side) ours = ours || c == t;
+      if (!ours) return;
+      for (auto& side : s_chev)
+        for (lv_obj_t*& c : side) {
+          if (c) lv_anim_del(c, chevOpa);
+          c = nullptr;
+        }
+    }, LV_EVENT_DELETE, nullptr);
+  }
 }
 void toStatus(lv_event_t*) { go(Scr::Status); }
 void toSettings(lv_event_t*) { go(Scr::Settings); }
@@ -181,8 +209,8 @@ void build(lv_obj_t* scr) {
   // swipe hints at the left / right edges
   hint(scr, false);
   hint(scr, true);
-  s_hintAt = millis();  // idle replays count from (re)entering home
-  if (!s_bootHintPlayed && !swipeSeen()) hintPlay(3, 600);  // first home after boot
+  s_hintEnd = millis();  // idle replays count from (re)entering home
+  if (!s_bootHintPlayed && !swipeSeen()) hintPlay(4, 600);  // first home after boot
   s_bootHintPlayed = true;
   lv_obj_add_event_cb(scr, swipe, LV_EVENT_GESTURE, nullptr);
   setHidden(s_banner, true);
