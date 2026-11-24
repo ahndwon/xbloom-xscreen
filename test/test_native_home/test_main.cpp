@@ -1,8 +1,9 @@
 // Native home test: the real home screen (src/ui/screens_home.cpp) on a headless 480x480 LVGL
-// display with a scripted touch input. Swipe left -> Categories, swipe right -> Status; a single
-// static left-edge chevron inside the safe circle, a >= 64 px tap target going where the left swipe
-// goes; no right chevron or right tap target; a drag that starts on the chevron navigates once (the
-// swipe), not twice; a short tap on the home body does not navigate.
+// display with a scripted touch input, built like ui_task load() (build + attachBackChevron).
+// Swipe left -> Categories, swipe right -> Status; the shared left-edge '<' (centre ~16 px from
+// the edge, y-centred, 56x88 tap box inside the r=240 panel) goes where the left swipe goes; no
+// right chevron or right tap target; a drag that starts on the chevron navigates once (the swipe),
+// not twice; a short tap on the home body does not navigate.
 #include <unity.h>
 
 #include <cstdarg>
@@ -98,12 +99,18 @@ void go(Scr s) {
   if (s != Scr::Home) return;
   lv_obj_t* scr = screenBase();
   homeBuild(scr);
+  attachBackChevron(scr, s);  // as ui_task load(): the shared '<' after the build
   lv_scr_load(scr);
   if (g_screen) lv_obj_del(g_screen);
   g_screen = scr;
 }
 void replace(Scr s) { go(s); }
-void back() {}
+static int g_backs = 0;
+void back() { ++g_backs; }
+const ScreenOps& ops(Scr) {  // only Home is built here: backAllowed false, as screens_ops.cpp
+  static const ScreenOps kHome = {homeBuild, homeUpdate, nullptr, nullptr, false};
+  return kHome;
+}
 Scr current() { return g_nav.empty() ? Scr::Home : g_nav.back(); }
 void toast(const char*) {}
 const char* stateWord() { return "READY"; }
@@ -202,7 +209,16 @@ static void test_left_chevron_geometry() {
   TEST_ASSERT_TRUE(ba.x2 < 240);  // the tap target is on the left half
   TEST_ASSERT_TRUE(lv_obj_has_flag(b[0], LV_OBJ_FLAG_CLICKABLE));
   TEST_ASSERT_TRUE(lv_obj_has_flag(b[0], LV_OBJ_FLAG_GESTURE_BUBBLE));  // swipes still reach the screen
-  TEST_ASSERT_TRUE(lv_area_get_width(&ba) >= theme::kMinTouch && lv_area_get_height(&ba) >= theme::kMinTouch);
+  TEST_ASSERT_TRUE(lv_area_get_width(&ba) >= 56 && lv_area_get_height(&ba) >= 80);
+  TEST_ASSERT_EQUAL_PTR(ui::g_screen, lv_obj_get_parent(b[0]));  // a screen sibling, never in a scroller
+  TEST_ASSERT_EQUAL(int(lv_obj_get_child_cnt(ui::g_screen)) - 1, int(lv_obj_get_index(b[0])));  // last: on top
+  TEST_ASSERT_EQUAL(240, (ba.y1 + ba.y2 + 1) / 2);  // vertically centred
+  // the tap box: every corner inside the physical panel (r = 240) with a 1 px margin
+  for (int x : {int(ba.x1), int(ba.x2 + 1)})
+    for (int y : {int(ba.y1), int(ba.y2 + 1)}) {
+      std::snprintf(msg, sizeof msg, "tap box corner %d,%d outside r=239", x, y);
+      TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 239.0, msg);
+    }
   TEST_ASSERT_EQUAL(1, int(lv_obj_get_child_cnt(b[0])));
   lv_obj_t* l = lv_obj_get_child(b[0], 0);
   TEST_ASSERT_TRUE(lv_obj_check_type(l, &lv_line_class));
@@ -213,11 +229,15 @@ static void test_left_chevron_geometry() {
   lv_obj_get_coords(l, &la);
   for (int x : {int(la.x1), int(la.x2 + 1)})
     for (int y : {int(la.y1), int(la.y2 + 1)}) {
-      std::snprintf(msg, sizeof msg, "chevron corner %d,%d outside r=220", x, y);
-      TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 220.0, msg);
+      std::snprintf(msg, sizeof msg, "chevron corner %d,%d outside r=236", x, y);
+      TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 236.0, msg);  // clear of the bezel
     }
-  TEST_ASSERT_TRUE(std::abs((la.y1 + la.y2) / 2 - 230) <= 4);  // mid-height
-  TEST_ASSERT_TRUE(la.x2 < 60);                                // at the left edge
+  TEST_ASSERT_TRUE(std::abs((la.y1 + la.y2 + 1) / 2 - 240) <= 1);  // vertically centred
+  // the visible '<' (points 2..11 of the line, 3 px wide) is centred 14..18 px from the left edge
+  const lv_point_t* pts = reinterpret_cast<lv_line_t*>(l)->point_array;
+  const double glyphCx = la.x1 + (pts[1].x + pts[0].x) / 2.0;
+  std::snprintf(msg, sizeof msg, "glyph x-centre %.1f", glyphCx);
+  TEST_ASSERT_TRUE_MESSAGE(glyphCx >= 14 && glyphCx <= 18, msg);
   // points left: the apex (middle point) lies left of both ends
   const lv_point_t* p = reinterpret_cast<lv_line_t*>(l)->point_array;
   TEST_ASSERT_TRUE(p[1].x < p[0].x && p[1].x < p[2].x);
@@ -271,9 +291,11 @@ static void test_taps() {
   freshHome();
   lv_area_t la;
   lv_obj_get_coords(lv_obj_get_child(edgeButtons()[0], 0), &la);
+  const int backs0 = ui::g_backs;
   tapAt((la.x1 + la.x2) / 2, (la.y1 + la.y2) / 2);
   TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
   TEST_ASSERT_EQUAL(2, int(navCount()));
+  TEST_ASSERT_EQUAL(backs0, ui::g_backs);  // Home's '<' opens Categories, it is not back()
   // the generous tap area: 20 px inward and 25 px below the chevron still hits it
   freshHome();
   tapAt(la.x2 + 20, (la.y1 + la.y2) / 2 + 25);

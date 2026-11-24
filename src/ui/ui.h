@@ -36,6 +36,11 @@ struct ScreenOps {
   bool backAllowed;
 };
 const ScreenOps& ops(Scr s);
+// Adds the shared left-edge '<' (widgets.h backChevron) as the LAST child of `scr`, after the
+// screen built its content (above lists, rims, scroll arcs): Home -> Categories (same as its left
+// swipe); every backAllowed screen -> back() (same as the right-swipe back gesture); none on the
+// other screens (Boot, Brew). Called by load() for every screen.
+void attachBackChevron(lv_obj_t* scr, Scr s);
 
 void go(Scr s);          // push + build + load
 void replace(Scr s);     // replace the current screen (no history)

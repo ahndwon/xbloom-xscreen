@@ -77,6 +77,17 @@ void stateRingSet(lv_obj_t* o, lv_color_t c);
 using HoldFn = void (*)(void* ctx);
 lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire, void* ctx);
 
+// Back-style edge control: a small left-pointing '<' (12x22 V, 3 px round-capped line in
+// theme::dim()) at the left edge, vertically centred, inside an invisible 56x88 tap target. Created
+// on the screen (never inside a scroller) by attachBackChevron() after the screen is built, so it
+// draws above scrolled content. `action` runs on a tap, but not on the release of a swipe that
+// started on it (the swipe already did its job). The button carries user_data kBackChevronTag.
+constexpr uintptr_t kBackChevronTag = 0xED6E;
+constexpr int kBackChevronW = 56, kBackChevronH = 88;
+constexpr int kBackChevronX = 6;       // tap box left edge: its corners stay inside the r=240 panel
+constexpr int kBackChevronGlyphX = 10; // glyph left: visible '<' spans x ~10..23, centre ~16
+lv_obj_t* backChevron(lv_obj_t* scr, void (*action)());
+
 // Places a child at polar position (angle deg, 0 = 3 o'clock, clockwise) and radius from centre.
 void polar(lv_obj_t* o, float angleDeg, float radius);
 

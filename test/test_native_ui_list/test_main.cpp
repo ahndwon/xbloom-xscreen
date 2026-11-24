@@ -94,6 +94,7 @@ static void show(Scr s) {
   if (s == Scr::Recipes) recipesBuild(scr);
   else if (s == Scr::Categories) categoriesBuild(scr);
   else if (s == Scr::Detail) detailBuild(scr);
+  attachBackChevron(scr, s);  // as ui_task load(): the shared '<' after the build
   lv_scr_load(scr);
   if (g_screen) lv_obj_del(g_screen);
   g_screen = scr;
@@ -103,7 +104,13 @@ void go(Scr s) {
   show(s);
 }
 void replace(Scr s) { show(s); }
-void back() {}
+static int g_backs = 0;
+void back() { ++g_backs; }
+const ScreenOps& ops(Scr s) {  // the screens built here; backAllowed as in screens_ops.cpp
+  static const ScreenOps kBack = {nullptr, nullptr, nullptr, nullptr, true};
+  static const ScreenOps kNoBack = {nullptr, nullptr, nullptr, nullptr, false};
+  return s == Scr::Recipes || s == Scr::Detail || s == Scr::Categories ? kBack : kNoBack;
+}
 Scr current() { return g_nav.empty() ? Scr::Home : g_nav.back(); }
 void toast(const char*) {}
 bool loadRecipe(uint32_t) { return true; }
@@ -502,6 +509,9 @@ static void checkView(lv_obj_t* root, int yTop, int yBottom, const char* what) {
     }
   }
   for (lv_obj_t* b : btns) {
+    // the shared back chevron sits at the very edge by design: its tap box is held to the physical
+    // r=240 circle (test_native_back_chevron / test_native_home), not to the 220 px content circle
+    if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(b)) == 0xED6E) continue;
     lv_area_t a;
     lv_obj_get_coords(b, &a);
     if (!(a.y1 >= yTop && a.y2 <= yBottom)) continue;
@@ -527,9 +537,19 @@ static void checkRimAbove(lv_obj_t* col, const char* what) {
   lv_obj_t* scr = ui::g_screen;
   TEST_ASSERT_EQUAL_PTR_MESSAGE(scr, lv_obj_get_parent(col), what);
   TEST_ASSERT_EQUAL_MESSAGE(0, int(lv_obj_get_index(col)), what);
-  TEST_ASSERT_EQUAL_MESSAGE(3, int(lv_obj_get_child_cnt(scr)), what);  // column, rim, scroll arc
+  // column, rim, scroll arc, then the back chevron (attached last, on top of everything)
+  TEST_ASSERT_EQUAL_MESSAGE(4, int(lv_obj_get_child_cnt(scr)), what);
   lv_obj_t* rim = lv_obj_get_child(scr, 1);
   lv_obj_t* arc = lv_obj_get_child(scr, 2);
+  lv_obj_t* chev = lv_obj_get_child(scr, 3);
+  TEST_ASSERT_EQUAL_MESSAGE(0xED6E, int(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(chev))), what);
+  TEST_ASSERT_TRUE_MESSAGE(lv_obj_has_flag(chev, LV_OBJ_FLAG_CLICKABLE), what);
+  {  // a hit on the chevron lands on the chevron, not on the content scrolled under it
+    lv_area_t ca;
+    lv_obj_get_coords(chev, &ca);
+    lv_point_t p = {lv_coord_t((ca.x1 + ca.x2) / 2), lv_coord_t((ca.y1 + ca.y2) / 2)};
+    TEST_ASSERT_EQUAL_PTR_MESSAGE(chev, lv_indev_search_obj(scr, &p), what);
+  }
   lv_area_t ra;
   lv_obj_get_coords(rim, &ra);
   TEST_ASSERT_TRUE_MESSAGE(lv_area_get_width(&ra) == 480 && lv_area_get_height(&ra) == 480, what);  // the rim

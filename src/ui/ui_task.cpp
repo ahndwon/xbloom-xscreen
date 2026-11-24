@@ -40,6 +40,7 @@ void load(Scr s) {
   lv_obj_t* scr = screenBase();
   lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, nullptr);
   ops(s).build(scr);
+  attachBackChevron(scr, s);  // last child: above everything the screen built
   // LVGL 8.3 crashes (NULL deref in lv_scr_load_anim) when a new load starts while a
   // previous fade is still running, e.g. home() then go(Setup) back-to-back at boot.
   // Finish the pending load ourselves first.

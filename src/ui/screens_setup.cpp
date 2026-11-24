@@ -369,7 +369,9 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_border_color(s_ta, theme::control(), 0);
   lv_textarea_set_max_length(s_ta, 95);
   s_keys = lv_btnmatrix_create(scr);
-  lv_obj_set_size(s_keys, theme::scale(360), 196);
+  // 352 wide (x 64..415): clear of the shared left-edge back chevron's tap box (x 6..61), whose
+  // y range the middle key rows share; keys stay ~55 x 61 px
+  lv_obj_set_size(s_keys, 352, 196);
   lv_obj_align(s_keys, LV_ALIGN_CENTER, 0, -6);
   styleMatrix(s_keys);
   lv_obj_add_event_cb(s_keys, keyCb, LV_EVENT_VALUE_CHANGED, nullptr);

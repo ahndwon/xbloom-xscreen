@@ -1,0 +1,399 @@
+// Native test: the shared left-edge back chevron on EVERY screen, built the way ui_task load()
+// builds them (ops(s).build + attachBackChevron) with the real screen table (screens_ops.cpp).
+// Home and every backAllowed screen: exactly one '<', a screen sibling attached last (above
+// scrollers, rims, arcs), glyph + 56x88 tap box inside the r=240 panel, left half, y-centred,
+// pointing left; tap -> go(Categories) on Home, back() elsewhere. Boot / Brew: none.
+#include <unity.h>
+
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "Arduino.h"
+#include "app/actions.h"
+#include "app/credential_slot.h"
+#include "app/settings.h"
+#include "net/cloud_client.h"
+#include "net/wifi_scan.h"
+#define XB_BOARD_TRGB21 1
+#include "board.h"
+#include "lvgl_port.h"
+#include "machine/machine_task.h"
+#include "net/recipe_store.h"
+#include "ui/i18n.h"
+#include "ui/ui.h"
+
+// ---------------------------------------------------------------- shims
+static uint32_t s_ms = 0;
+uint32_t millis() { return s_ms; }
+XbSerialShim Serial;
+int XbSerialShim::printf(const char* f, ...) {
+  va_list ap;
+  va_start(ap, f);
+  std::vprintf(f, ap);
+  va_end(ap);
+  return 0;
+}
+namespace hal {
+lv_indev_t* lvglTouchIndev() { return nullptr; }
+uint32_t lastInputMs() { return 0; }
+void markInputActivity() {}
+void Display::setBrightness(uint8_t) {}
+Display& display() { static Display d; return d; }
+PowerStatus powerStatus(bool) { return PowerStatus(); }
+bool supportsBatteryDisconnect() { return false; }
+bool setBatteryDisconnected(bool) { return false; }
+const char* touchModelName() { return "native"; }
+}  // namespace hal
+
+static i18n::Lang g_lang = i18n::Lang::Ko;
+namespace i18n {
+Lang lang() { return g_lang; }
+const char* tr(const char* en) { return translate(g_lang, en); }
+static bool hasGlyph(uint32_t cp, void* ctx) {
+  lv_font_glyph_dsc_t d;
+  return lv_font_get_glyph_dsc(static_cast<const lv_font_t*>(ctx), &d, cp, 0) && !d.is_placeholder;
+}
+const char* display(const char* txt, const lv_font_t* font, char* buf, size_t cap) {
+  sanitize(tr(txt ? txt : ""), buf, cap, hasGlyph, const_cast<lv_font_t*>(font));
+  return buf;
+}
+Pref pref() { return Pref(0); }
+void setPref(Pref) {}
+bool reevaluate(const char*) { return false; }
+}  // namespace i18n
+
+namespace settings {
+Ui ui() { return Ui(); }
+void setUi(const Ui&) {}
+bool swipeSeen() { return false; }
+void setSwipeSeen() {}
+}  // namespace settings
+
+static std::vector<xb::Recipe> g_store;
+namespace store {
+uint32_t version() { return 1; }
+size_t count(bool) { return g_store.size(); }
+bool at(size_t i, bool, xb::Recipe& out) {
+  if (i >= g_store.size()) return false;
+  out = g_store[i];
+  return true;
+}
+bool byId(uint32_t id, xb::Recipe& out) {
+  for (auto& r : g_store)
+    if (r.id == id) { out = r; return true; }
+  return false;
+}
+}  // namespace store
+
+namespace settings {
+void setWifi(const char*, const char*) {}
+}  // namespace settings
+namespace actions {
+bool requestLogin(const char*, const char*) { return false; }  // never called by a build
+}  // namespace actions
+namespace cloud {
+void abort() {}
+}  // namespace cloud
+namespace creds {
+void zero(void* p, size_t n) { std::memset(p, 0, n); }
+}  // namespace creds
+namespace wscan {
+State snapshot(List&, uint32_t& ageMs, uint32_t& version) { ageMs = 0; version = 0; return State(); }
+}  // namespace wscan
+
+namespace machine {
+size_t txLog(TxLogEntry*, size_t) { return 0; }
+size_t rxLog(RxLogEntry*, size_t) { return 0; }
+}  // namespace machine
+
+bool postNet(NetCmdType, const char*) { return true; }
+bool postMachine(MachineCmdType, uint32_t, bool, uint32_t, bool) { return true; }
+
+namespace ui {
+State g;
+lv_obj_t* g_screen = nullptr;
+static std::vector<Scr> g_nav;  // go() calls (navigation requests), not builds
+static int g_backs = 0;
+void go(Scr s) { g_nav.push_back(s); }
+void replace(Scr s) { g_nav.push_back(s); }
+void back() { ++g_backs; }
+void home() { g_nav.push_back(Scr::Home); }
+static Scr g_cur = Scr::Home;
+Scr current() { return g_cur; }
+void toast(const char*) {}
+void overlay(const char*, const char*, bool) {}
+bool loadRecipe(uint32_t) { return true; }
+void fmtRatio(char* out, size_t n, uint32_t ml, uint8_t dose) { snprintf(out, n, "1:%u", dose ? unsigned(ml / dose) : 0u); }
+lv_color_t recipeAccent(const xb::Recipe&) { return theme::accentSoft(); }
+const char* cupName(uint8_t c) { return c == 1 ? "XPOD" : c == 2 ? "OMNI" : c == 3 ? "OTHER" : c == 4 ? "TEA" : "?"; }
+const char* stateWord() { return "READY"; }
+void fmtTime(char* out, size_t n, uint32_t ms, bool valid) {
+  if (!valid) snprintf(out, n, "\xE2\x80\x93:\xE2\x80\x93\xE2\x80\x93");
+  else snprintf(out, n, "%lu:%02lu", (unsigned long)(ms / 60000), (unsigned long)(ms / 1000 % 60));
+}
+void applyDisplay() {}
+void logDisplay(const char*) {}
+void relanguage() {}
+}  // namespace ui
+
+// ---------------------------------------------------------------- harness
+static lv_color_t s_buf[480 * 40];
+static uint16_t s_fb[480 * 480];
+static void flush(lv_disp_drv_t* d, const lv_area_t* a, lv_color_t* px) {
+  for (int y = a->y1; y <= a->y2; ++y)
+    for (int x = a->x1; x <= a->x2; ++x) s_fb[y * 480 + x] = (px++)->full;
+  lv_disp_flush_ready(d);
+}
+static void dump(const char* name) {  // PPM of the panel when XB_DUMP_DIR is set
+  const char* dir = std::getenv("XB_DUMP_DIR");
+  if (!dir) return;
+  lv_obj_invalidate(lv_scr_act());
+  lv_refr_now(nullptr);
+  std::string path = std::string(dir) + "/" + name + ".ppm";
+  FILE* f = std::fopen(path.c_str(), "wb");
+  if (!f) return;
+  std::fprintf(f, "P6 480 480 255\n");
+  for (int i = 0; i < 480 * 480; ++i) {
+    const uint16_t c = s_fb[i];
+    const int dx = i % 480 - 240, dy = i / 480 - 240;
+    const bool in = dx * dx + dy * dy <= 240 * 240;
+    const unsigned char rgb[3] = {in ? (unsigned char)(((c >> 11) & 31) * 255 / 31) : (unsigned char)40,
+                                  in ? (unsigned char)(((c >> 5) & 63) * 255 / 63) : (unsigned char)40,
+                                  in ? (unsigned char)((c & 31) * 255 / 31) : (unsigned char)40};
+    std::fwrite(rgb, 1, 3, f);
+  }
+  std::fclose(f);
+}
+static std::vector<lv_indev_data_t> s_touch;
+static void touchRead(lv_indev_drv_t*, lv_indev_data_t* d) {
+  if (s_touch.empty()) { d->state = LV_INDEV_STATE_RELEASED; return; }
+  *d = s_touch.front();
+  s_touch.erase(s_touch.begin());
+}
+static void advance(uint32_t ms) {
+  for (uint32_t t = 0; t < ms; t += 10) {
+    s_ms += 10;
+    lv_tick_inc(10);
+    lv_timer_handler();
+  }
+}
+static void tapAt(int x, int y) {
+  lv_indev_data_t d{};
+  d.point = {lv_coord_t(x), lv_coord_t(y)};
+  d.state = LV_INDEV_STATE_PRESSED;
+  s_touch.push_back(d);
+  s_touch.push_back(d);
+  s_touch.push_back(lv_indev_data_t{});
+  advance(300);
+}
+
+static const char* const kNames[] = {"boot", "setup", "keyboard", "home", "recipes", "detail", "approve",
+                                     "brew", "done", "status", "settings", "cats"};
+constexpr int kScreens = int(sizeof kNames / sizeof kNames[0]);
+
+// As ui_task load(): a fresh screen, the screen's own build, then the shared chevron on top.
+static void build(ui::Scr s) {
+  ui::g_cur = s;
+  lv_obj_t* scr = ui::screenBase();
+  ui::ops(s).build(scr);
+  ui::attachBackChevron(scr, s);
+  lv_scr_load(scr);
+  if (ui::g_screen) lv_obj_del(ui::g_screen);
+  ui::g_screen = scr;
+  lv_refr_now(nullptr);
+  advance(50);
+}
+
+static void findTagged(lv_obj_t* o, std::vector<lv_obj_t*>& out) {
+  if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(o)) == ui::kBackChevronTag) out.push_back(o);
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i) findTagged(lv_obj_get_child(o, i), out);
+}
+static bool isDescendant(lv_obj_t* o, lv_obj_t* root) {
+  for (; o; o = lv_obj_get_parent(o))
+    if (o == root) return true;
+  return false;
+}
+// Clickable controls whose box meets the chevron's tap box (full-panel scroll containers aside:
+// content is meant to scroll under the chevron).
+static void overlaps(lv_obj_t* o, lv_obj_t* chev, const lv_area_t& box, std::vector<lv_obj_t*>& out) {
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || o == chev) return;
+  lv_area_t a, x;
+  lv_obj_get_coords(o, &a);
+  const bool panel = lv_area_get_width(&a) >= 400 && lv_area_get_height(&a) >= 400;
+  if (o != ui::g_screen && !panel && lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && _lv_area_intersect(&x, &a, &box))
+    out.push_back(o);
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i) overlaps(lv_obj_get_child(o, i), chev, box, out);
+}
+
+// Nothing clickable may sit under the tap box, except recipe-list cards (they scroll under the
+// chevron by design and stay tappable around it).
+static void checkNoOverlap(lv_obj_t* chev, const lv_area_t& box, bool cardsOk, const char* what) {
+  std::vector<lv_obj_t*> ov;
+  overlaps(ui::g_screen, chev, box, ov);
+  char msg[200];
+  for (lv_obj_t* o : ov) {
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    const bool card = cardsOk && reinterpret_cast<uintptr_t>(lv_obj_get_user_data(o)) == 0xCA4D;
+    std::printf("[overlap] %s: clickable %d,%d..%d,%d%s\n", what, int(a.x1), int(a.y1), int(a.x2), int(a.y2),
+                card ? " (recipe card: allowed)" : "");
+    std::snprintf(msg, sizeof msg, "%s: clickable %d,%d..%d,%d under the chevron tap box", what, int(a.x1), int(a.y1),
+                  int(a.x2), int(a.y2));
+    TEST_ASSERT_TRUE_MESSAGE(card, msg);
+  }
+}
+static bool labelIs(lv_obj_t* o, const char* t) {
+  if (lv_obj_check_type(o, &lv_label_class) && !std::strcmp(lv_label_get_text(o), t)) return true;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (labelIs(lv_obj_get_child(o, i), t)) return true;
+  return false;
+}
+// Sends CLICKED to the deepest clickable object that shows label text `t`.
+static bool clickRowShowing(lv_obj_t* o, const char* t) {
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (clickRowShowing(lv_obj_get_child(o, i), t)) return true;
+  if (lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && o != ui::g_screen && labelIs(o, t)) {
+    lv_event_send(o, LV_EVENT_CLICKED, nullptr);
+    return true;
+  }
+  return false;
+}
+
+void setUp() { s_touch.clear(); }
+void tearDown() {}
+
+static void fixture() {
+  g_store.clear();
+  for (uint32_t i = 0; i < 6; ++i) {
+    xb::Recipe r;
+    std::memset(&r, 0, sizeof r);
+    r.id = 100 + i;
+    std::snprintf(r.name, sizeof r.name, "%s %u", i % 2 ? "\xEC\xBD\x9C\xEB\xA1\xAC\xEB\xB9\x84\xEC\x95\x84" : "Ethiopia", unsigned(i));
+    r.cupType = 2;
+    r.doseG = 15;
+    r.pourCount = 3;
+    for (int k = 0; k < 3; ++k) {
+      r.pours[k].ml = uint16_t(50 + 25 * k);
+      r.pours[k].tempC = 93;
+      r.pours[k].flow10 = 35;
+      r.pours[k].pauseS = 20;
+    }
+    g_store.push_back(r);
+  }
+  ui::g.recipe = g_store[0];
+  ui::g.haveRecipe = true;
+  ui::g.selectedId = g_store[0].id;
+}
+
+static void test_every_screen() {
+  fixture();
+  char msg[200];
+  for (int i = 0; i < kScreens; ++i) {
+    const ui::Scr s = ui::Scr(i);
+    const bool home = s == ui::Scr::Home;
+    const bool want = home || ui::ops(s).backAllowed;
+    build(s);
+    std::vector<lv_obj_t*> tagged;
+    findTagged(ui::g_screen, tagged);
+    {
+      std::string n = std::string(kNames[i]) + "_ko";
+      dump(n.c_str());  // every screen as built (with its chevron, if any)
+    }
+    std::snprintf(msg, sizeof msg, "%s: %d chevrons", kNames[i], int(tagged.size()));
+    TEST_ASSERT_EQUAL_MESSAGE(want ? 1 : 0, int(tagged.size()), msg);
+    if (!want) continue;
+    lv_obj_t* b = tagged[0];
+    // a screen sibling, attached last: above scrollers, rims, scroll arcs and every other child
+    TEST_ASSERT_EQUAL_PTR_MESSAGE(ui::g_screen, lv_obj_get_parent(b), kNames[i]);
+    TEST_ASSERT_EQUAL_MESSAGE(int(lv_obj_get_child_cnt(ui::g_screen)) - 1, int(lv_obj_get_index(b)), kNames[i]);
+    TEST_ASSERT_TRUE_MESSAGE(lv_obj_has_flag(b, LV_OBJ_FLAG_CLICKABLE) && !lv_obj_has_flag(b, LV_OBJ_FLAG_HIDDEN), kNames[i]);
+    TEST_ASSERT_TRUE_MESSAGE(lv_obj_has_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE) && !lv_obj_has_flag(b, LV_OBJ_FLAG_SCROLLABLE), kNames[i]);
+    lv_area_t ba, la;
+    lv_obj_get_coords(b, &ba);
+    std::snprintf(msg, sizeof msg, "%s: tap box %d,%d..%d,%d", kNames[i], int(ba.x1), int(ba.y1), int(ba.x2), int(ba.y2));
+    TEST_ASSERT_TRUE_MESSAGE(lv_area_get_width(&ba) >= 56 && lv_area_get_height(&ba) >= 80, msg);
+    TEST_ASSERT_TRUE_MESSAGE(ba.x2 < 240 && std::abs((ba.y1 + ba.y2 + 1) / 2 - 240) <= 4, msg);
+    for (int x : {int(ba.x1), int(ba.x2 + 1)})
+      for (int y : {int(ba.y1), int(ba.y2 + 1)}) TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 239.0, msg);
+    TEST_ASSERT_EQUAL_MESSAGE(1, int(lv_obj_get_child_cnt(b)), kNames[i]);
+    lv_obj_t* l = lv_obj_get_child(b, 0);
+    TEST_ASSERT_TRUE_MESSAGE(lv_obj_check_type(l, &lv_line_class), kNames[i]);
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(theme::dim().full, lv_obj_get_style_line_color(l, LV_PART_MAIN).full, kNames[i]);
+    TEST_ASSERT_EQUAL_MESSAGE(3, int(lv_obj_get_style_line_width(l, LV_PART_MAIN)), kNames[i]);
+    TEST_ASSERT_TRUE_MESSAGE(lv_obj_get_style_line_rounded(l, LV_PART_MAIN), kNames[i]);
+    lv_obj_get_coords(l, &la);
+    for (int x : {int(la.x1), int(la.x2 + 1)})
+      for (int y : {int(la.y1), int(la.y2 + 1)}) TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 236.0, kNames[i]);
+    const lv_point_t* p = reinterpret_cast<lv_line_t*>(l)->point_array;
+    TEST_ASSERT_TRUE_MESSAGE(p[1].x < p[0].x && p[1].x < p[2].x, kNames[i]);  // points left
+    const double cx = la.x1 + (p[0].x + p[1].x) / 2.0;
+    std::snprintf(msg, sizeof msg, "%s: glyph x-centre %.1f", kNames[i], cx);
+    TEST_ASSERT_TRUE_MESSAGE(cx >= 14 && cx <= 18, msg);
+    // the hit test at the glyph lands on the chevron (it is on top of whatever is under it)
+    lv_point_t hp = {lv_coord_t(cx), 240};
+    TEST_ASSERT_EQUAL_PTR_MESSAGE(b, lv_indev_search_obj(ui::g_screen, &hp), kNames[i]);
+    checkNoOverlap(b, ba, s == ui::Scr::Recipes, kNames[i]);
+    if (s == ui::Scr::Keyboard) {  // also the typing mode: the key matrix replaces the picker
+      TEST_ASSERT_TRUE_MESSAGE(clickRowShowing(ui::g_screen, i18n::tr("Other network...")), "keyboard: Other network row");
+      advance(50);
+      lv_obj_t* keys = nullptr;
+      for (uint32_t k = 0; k < lv_obj_get_child_cnt(ui::g_screen); ++k) {
+        lv_obj_t* o = lv_obj_get_child(ui::g_screen, k);
+        if (lv_obj_check_type(o, &lv_btnmatrix_class) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) &&
+            lv_obj_get_height(o) > 150)
+          keys = o;
+      }
+      TEST_ASSERT_NOT_NULL_MESSAGE(keys, "keyboard: key matrix shown");
+      dump("keyboard_keys_ko");
+      checkNoOverlap(b, ba, false, "keyboard (keys)");
+      // the leftmost keys are hit at their left edge (2 px in), not stolen by the chevron
+      lv_area_t ka;
+      lv_obj_get_coords(keys, &ka);
+      for (int y = ka.y1 + 20; y < ka.y2 - 10; y += 30) {
+        lv_point_t kp = {lv_coord_t(ka.x1 + 4), lv_coord_t(y)};
+        std::snprintf(msg, sizeof msg, "keyboard: key point %d,%d not on the key matrix", int(kp.x), int(kp.y));
+        TEST_ASSERT_EQUAL_PTR_MESSAGE(keys, lv_indev_search_obj(ui::g_screen, &kp), msg);
+      }
+    }
+    // a tap runs the screen's action: Home -> Categories (its left swipe), otherwise back()
+    const size_t nav0 = ui::g_nav.size();
+    const int back0 = ui::g_backs;
+    tapAt(int(cx), 240);
+    std::snprintf(msg, sizeof msg, "%s: tap nav %d back %d", kNames[i], int(ui::g_nav.size() - nav0), ui::g_backs - back0);
+    if (home) {
+      TEST_ASSERT_TRUE_MESSAGE(ui::g_nav.size() == nav0 + 1 && ui::g_nav.back() == ui::Scr::Categories, msg);
+      TEST_ASSERT_EQUAL_MESSAGE(back0, ui::g_backs, msg);
+    } else {
+      TEST_ASSERT_EQUAL_MESSAGE(back0 + 1, ui::g_backs, msg);
+      TEST_ASSERT_EQUAL_MESSAGE(int(nav0), int(ui::g_nav.size()), msg);
+    }
+    (void)isDescendant;
+  }
+}
+
+int main(int, char**) {
+  lv_init();
+  static lv_disp_draw_buf_t db;
+  lv_disp_draw_buf_init(&db, s_buf, nullptr, 480 * 40);
+  static lv_disp_drv_t dd;
+  lv_disp_drv_init(&dd);
+  dd.hor_res = 480;
+  dd.ver_res = 480;
+  dd.flush_cb = flush;
+  dd.draw_buf = &db;
+  lv_disp_drv_register(&dd);
+  static lv_indev_drv_t id;
+  lv_indev_drv_init(&id);
+  id.type = LV_INDEV_TYPE_POINTER;
+  id.read_cb = touchRead;
+  lv_indev_drv_register(&id);
+  theme::apply();
+  UNITY_BEGIN();
+  RUN_TEST(test_every_screen);
+  return UNITY_END();
+}

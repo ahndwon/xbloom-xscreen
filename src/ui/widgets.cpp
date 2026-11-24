@@ -195,6 +195,42 @@ Figure figure(lv_obj_t* p, const char* lbl, const char* value, lv_color_t valueC
   return fg;
 }
 
+namespace {
+void backChevronClicked(lv_event_t* e) {
+  lv_indev_t* in = lv_indev_get_act();
+  // LVGL sends CLICKED on release after a gesture when nothing scrolled: that swipe already ran
+  if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
+  if (auto action = reinterpret_cast<void (*)()>(lv_event_get_user_data(e))) action();
+}
+}  // namespace
+
+lv_obj_t* backChevron(lv_obj_t* scr, void (*action)()) {
+  static const lv_point_t kLeft[3] = {{11, 2}, {2, 13}, {11, 24}};
+  lv_obj_t* b = lv_btn_create(scr);
+  lv_obj_remove_style_all(b);  // invisible: no fill, no shadow, no pressed transform
+  lv_obj_set_size(b, kBackChevronW, kBackChevronH);
+  // y-centred; the 88 px box at x >= 6 keeps all four corners inside the 240 px circle (~238)
+  lv_obj_align(b, LV_ALIGN_LEFT_MID, kBackChevronX, 0);
+  lv_obj_set_user_data(b, reinterpret_cast<void*>(kBackChevronTag));
+  lv_obj_add_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);  // swipes from the chevron reach the screen
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(b, theme::raised(), LV_STATE_PRESSED);  // quiet touch feedback
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_add_event_cb(b, backChevronClicked, LV_EVENT_CLICKED, reinterpret_cast<void*>(action));
+  lv_obj_t* l = lv_line_create(b);
+  lv_line_set_points(l, kLeft, 3);
+  lv_obj_set_size(l, 14, 27);
+  lv_obj_set_style_line_width(l, 3, 0);
+  lv_obj_set_style_line_rounded(l, true, 0);
+  lv_obj_set_style_line_color(l, theme::dim(), 0);
+  lv_obj_set_style_line_opa(l, LV_OPA_COVER, 0);
+  lv_obj_add_flag(l, LV_OBJ_FLAG_EVENT_BUBBLE);
+  lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, kBackChevronGlyphX - kBackChevronX, 0);
+  return b;
+}
+
 void polar(lv_obj_t* o, float a, float r) {
   const float rad = a * 3.14159265f / 180.0f;
   lv_obj_align(o, LV_ALIGN_CENTER, int(lroundf(r * cosf(rad))), int(lroundf(r * sinf(rad))));
