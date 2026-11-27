@@ -455,6 +455,39 @@ void task(void*) {
           nextAttempt = now + 500;
           break;
         case MachineCmdType::RefreshInfo: fsm.requestRefreshInfo(now); break;
+        case MachineCmdType::LeaveCancel: {
+          if (s_pending) {  // a SEND still held for the link / a woken machine: drop it
+            s_pending = false;
+            Serial.println("[machine] leave-cancel: held SEND dropped - nothing sent");
+            break;
+          }
+          const unsigned id = unsigned(s_loadedId);
+          const uint8_t st = fsm.state();
+          switch (fsm.requestLeaveCancel(now)) {
+            case xb::MachineFsm::Leave::Cancelled:
+              Serial.printf("[machine] leave-cancel: armed %u -> 40519+8022\n", id);
+              break;
+            case xb::MachineFsm::Leave::PendingArm:
+              Serial.printf("[machine] leave-cancel: %u blob sent - cancel when it arms (0x1F)\n", id);
+              break;
+            case xb::MachineFsm::Leave::AbortedBeforeArm:
+              Serial.printf("[machine] leave-cancel: load %u aborted before arming - nothing armed\n", id);
+              radio::release(radio::Owner::Machine);
+              break;
+            case xb::MachineFsm::Leave::SkippedActive:
+              Serial.printf("[machine] leave-cancel: skipped (state %s0x%02X, brewing/paused) - the brew goes on\n",
+                            fsm.stateKnown() ? "" : "unknown/", unsigned(st));
+              break;
+            case xb::MachineFsm::Leave::NotOurs:
+              Serial.printf("[machine] leave-cancel: nothing armed by us (state %s0x%02X) - nothing sent\n",
+                            fsm.stateKnown() ? "" : "unknown/", unsigned(st));
+              break;
+            case xb::MachineFsm::Leave::Failed:
+              Serial.println("[machine] leave-cancel: cancel could not be written");
+              break;
+          }
+          break;
+        }
         case MachineCmdType::Acknowledge:
           if (fsm.overriding()) {  // left during the replace: the cancel stands, nothing is staged
             fsm.abortOverride();

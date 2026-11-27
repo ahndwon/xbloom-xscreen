@@ -156,6 +156,7 @@ void MachineFsm::onLinkDown(uint32_t now) {
   link_ = LinkState::Down;
   stateKnown_ = false;
   asleep_ = false;
+  leavePending_ = false;  // a reconnect never cancels on its own
   gate_.forgetState();
   sess_ = Sess::None;
   refresh_ = Refresh::None;
@@ -545,17 +546,60 @@ bool MachineFsm::canOverride(LoadFail* why) const {
   if (link_ != LinkState::Ready) return no(LoadFail::NotReady);
   if (overriding_ || loadWriting() || refresh_ != Refresh::None) return no(LoadFail::Busy);
   if (cancel_ == CancelState::Requested || cancel_ == CancelState::Retrying) return no(LoadFail::Busy);
-  // armed = 0x1F only: loaded, waiting for the machine's button. Every brewing / starting / tea
+  // armed = 0x1F only, nothing started, no pause (armedUnstarted). Every brewing / starting / tea
   // state (0x10, 0x1E, 0x20, 0x22, 0x23, 0x3B, ...) and LOADING (0x1D) stay blocked.
-  if (!stateKnown_ || asleep_ || state_ != ST_ARMED) return no(LoadFail::NotIdle);
-  // 0x1F is also what a PAUSED brew reports (XBRW Machine.ts onState): only with no brew activity
-  // and no pause seen is it a loaded, unstarted recipe.
-  const BrewView v = tracker_.view(0);
-  if (v.active || v.paused || (v.phase != BrewPhase::Idle && v.phase != BrewPhase::Armed)) return no(LoadFail::NotIdle);
+  if (!armedUnstarted()) return no(LoadFail::NotIdle);
   if (!(load_ == LoadState::None || load_ == LoadState::Armed || load_ == LoadState::Ambiguous))
     return no(LoadFail::Busy);
   if (why) *why = LoadFail::None;
   return true;
+}
+
+bool MachineFsm::armedUnstarted() const {
+  if (!stateKnown_ || asleep_ || state_ != ST_ARMED) return false;
+  // 0x1F is also what a PAUSED brew reports (XBRW Machine.ts onState): only with no brew activity
+  // and no pause seen is it a loaded, unstarted recipe.
+  const BrewView v = tracker_.view(0);
+  return !(v.active || v.paused || (v.phase != BrewPhase::Idle && v.phase != BrewPhase::Armed));
+}
+
+MachineFsm::Leave MachineFsm::requestLeaveCancel(uint32_t now) {
+  if (overriding_) abortOverride();  // a replace in progress: its cancel stands, nothing staged
+  switch (load_) {
+    case LoadState::None:
+      return Leave::NotOurs;  // nothing loaded by us (a foreign armed recipe stays replaceable)
+    case LoadState::Brewing:
+      return Leave::SkippedActive;
+    case LoadState::Handshake:
+    case LoadState::Settle:
+    case LoadState::InfoWait:
+    case LoadState::StageDose:
+    case LoadState::StageCup:
+      // the blob (the frame that arms) is not written yet: stop here, nothing will arm
+      tr("leave-cancel: load aborted at step %d (no blob written, nothing armed)", step_);
+      load_ = LoadState::None;
+      step_ = 0;
+      ackSeen_ = false;
+      awaitAck_ = 0;
+      tracker_.reset();
+      updateGate();
+      return Leave::AbortedBeforeArm;
+    case LoadState::ArmWait:
+    case LoadState::Ambiguous:
+      if (armedUnstarted() && (load_ != LoadState::ArmWait || armedStateSeen_)) break;  // armed: cancel now
+      if (tracker_.view(0).active || (stateKnown_ && isBrewActivity(state_) && state_ != ST_ARMED))
+        return Leave::SkippedActive;
+      leavePending_ = true;  // the blob is out: cancel when it arms, never before
+      leaveAt_ = now;
+      tr("leave-cancel: blob sent, waiting for 0x1F (<= %u ms) to cancel", unsigned(t_.leaveArmWaitMs));
+      return Leave::PendingArm;
+    case LoadState::Armed:
+      break;
+  }
+  if (!armedUnstarted()) return Leave::SkippedActive;  // started / paused: the brew goes on
+  if (cancel_ == CancelState::Requested || cancel_ == CancelState::Retrying) return Leave::Cancelled;
+  tr("leave-cancel: armed (0x1F, nothing started) -> 40519 + 8022");
+  return requestCancel(now) ? Leave::Cancelled : Leave::Failed;
 }
 
 bool MachineFsm::requestOverride(const Recipe& r, uint32_t now, LoadFail& why) {
@@ -625,6 +669,24 @@ void MachineFsm::acknowledgeOutcome() {
 
 // ---------------------------------------------------------------- time
 void MachineFsm::tick(uint32_t now) {
+  if (leavePending_) {
+    // XS-6 follow-up 2: the user left while the blob was out; cancel the moment it arms.
+    // during ArmWait only a 0x1F seen after the blob write counts (armedStateSeen_)
+    if (armedUnstarted() && (load_ != LoadState::ArmWait || armedStateSeen_)) {
+      leavePending_ = false;
+      tr("leave-cancel: armed after %u ms -> 40519 + 8022", unsigned(now - leaveAt_));
+      requestCancel(now);
+    } else if (tracker_.view(0).active || (stateKnown_ && isBrewActivity(state_) && state_ != ST_ARMED)) {
+      leavePending_ = false;
+      tr("leave-cancel: skipped (state 0x%02X, the brew started)", unsigned(state_));
+    } else if (load_ == LoadState::None || link_ == LinkState::Down) {
+      leavePending_ = false;
+      tr("leave-cancel: load ended without arming - nothing to cancel");
+    } else if (now - leaveAt_ >= t_.leaveArmWaitMs) {
+      leavePending_ = false;
+      tr("leave-cancel: not armed within %u ms - nothing sent", unsigned(t_.leaveArmWaitMs));
+    }
+  }
   if (overriding_) {
     // XS-6: the cancel of the armed recipe is confirmed only by an observed idle; then the new
     // recipe is loaded by the unchanged path (handshake, fresh idle, info, staging).

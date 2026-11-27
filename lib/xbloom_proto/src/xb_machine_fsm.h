@@ -76,7 +76,8 @@ struct FsmTimings {
   uint32_t ackFloorMs = 400;      // PLAN §4.5; set floor = ceiling = 2000 for the fixed-gap remedy
   uint32_t ackCeilMs = 2000;
   uint32_t armWaitMs = 10000;
-  uint32_t overrideIdleMs = 15000;  // cancel -> idle before a replacing load (cancel retry is at 5 s)
+  uint32_t overrideIdleMs = 15000;
+  uint32_t leaveArmWaitMs = 12000;   // leave during the blob: wait this long for 0x1F, then cancel  // cancel -> idle before a replacing load (cancel retry is at 5 s)
   uint32_t interCmdMs = 400;
   uint32_t cancelAckMs = 1000;
   uint32_t cancelConfirmMs = 5000;
@@ -111,6 +112,17 @@ class MachineFsm {
   // Sequence = XBRW Machine.ts cancelBrew/sendHome (40519 then 8022; our cancel path, with its
   // 16-byte retry), then an observed idle (<= overrideIdleMs), then the unchanged requestLoad.
   bool canOverride(LoadFail* why = nullptr) const;
+  // Loaded, waiting for the machine's button: state exactly 0x1F, awake, no brew activity and no
+  // pause seen (0x1F is also a paused brew). The one predicate behind REPLACE and leave-cancel.
+  bool armedUnstarted() const;
+  // XS-6 follow-up 2: the user left the detail / progress screen. Only OUR load is affected
+  // (a recipe armed by a reboot / the phone stays and is still replaceable): not staged yet ->
+  // aborted silently; staging begun but no blob -> aborted (nothing arms); blob sent -> cancel when
+  // 0x1F arrives (<= leaveArmWaitMs); armed + unstarted -> the user cancel (40519, 8022, retry).
+  // A running or paused brew is never touched. 40519 is only ever sent in 0x1F.
+  enum class Leave : uint8_t { NotOurs, AbortedBeforeArm, PendingArm, Cancelled, SkippedActive, Failed };
+  Leave requestLeaveCancel(uint32_t now);
+  bool leavePending() const { return leavePending_; }
   bool requestOverride(const Recipe& r, uint32_t now, LoadFail& why);
   bool overriding() const { return overriding_; }
   void abortOverride();  // the user left: the new recipe is never staged
@@ -212,6 +224,8 @@ class MachineFsm {
   bool stateKnown_ = false;
   bool asleep_ = false;
   bool overriding_ = false;
+  bool leavePending_ = false;
+  uint32_t leaveAt_ = 0;
   Recipe overrideRecipe_{};
   uint32_t overrideAt_ = 0;
   uint32_t lastRxAt_ = 0;

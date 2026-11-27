@@ -43,6 +43,11 @@ const ScreenOps& ops(Scr s);
 // other screens (Boot, Brew). Called by load() for every screen.
 void attachBackChevron(lv_obj_t* scr, Scr s);
 
+// XS-6 follow-up 2: a back / home navigation FROM these screens cancels our armed, unstarted
+// recipe (MachineCmdType::LeaveCancel). Not from Replace: its 취소 declines the replace and keeps
+// the armed recipe.
+constexpr bool backCancelsArmed(Scr from) { return from == Scr::Approve || from == Scr::Detail; }
+
 void go(Scr s);          // push + build + load
 void replace(Scr s);     // replace the current screen (no history)
 void back();

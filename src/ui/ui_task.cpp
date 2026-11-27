@@ -245,14 +245,24 @@ void replace(Scr s) {
   s_stack[s_depth - 1] = s;
 }
 
+// XS-6 follow-up 2: going back from the recipe detail or the send progress (Approve) means the
+// user is done with that recipe: OUR armed, unstarted recipe is cancelled (the machine task decides,
+// fire-and-forget; a running / paused brew is never touched). Leaving the Replace question is not
+// here on purpose: 취소 there declines the replace and keeps the armed recipe.
+void leaveCancel() {
+  if (backCancelsArmed(current())) postMachine(MachineCmdType::LeaveCancel);
+}
+
 void back() {
   if (s_depth <= 1) return;
+  leaveCancel();
   const Scr prev = s_stack[s_depth - 2];
   load(prev);
   --s_depth;
 }
 
 void home() {
+  leaveCancel();
   load(Scr::Home);
   s_stack[0] = Scr::Home;
   s_depth = 1;

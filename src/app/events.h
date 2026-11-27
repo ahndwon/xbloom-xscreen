@@ -12,7 +12,10 @@
 
 // ---------------- UI -> Machine
 // Refresh: Home pull-down - drop the link if it is up and reconnect (scan, connect, 8100, state).
-enum class MachineCmdType : uint8_t { Connect, Disconnect, LoadRecipe, Cancel, RefreshInfo, Forget, Acknowledge, Refresh };
+// LeaveCancel (XS-6 follow-up 2): the user navigated back from detail / progress - cancel OUR
+// armed, unstarted recipe (or abort our load before it arms); never a running / paused brew.
+enum class MachineCmdType : uint8_t { Connect, Disconnect, LoadRecipe, Cancel, RefreshInfo, Forget, Acknowledge, Refresh,
+                                      LeaveCancel };
 struct MachineCmd {
   MachineCmdType type;
   uint32_t recipeId;  // LoadRecipe

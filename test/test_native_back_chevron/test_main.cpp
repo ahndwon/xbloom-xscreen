@@ -430,6 +430,16 @@ static void test_brew_rim_dump() {
   ui::g.m = MachineSnapshot();
 }
 
+// XS-6 follow-up 2: which screens' back / home navigation cancels our armed recipe. The Replace
+// confirm is not one of them (its 취소 keeps the armed recipe).
+static void test_back_cancels_armed_screens() {
+  using ui::Scr;
+  TEST_ASSERT_TRUE(ui::backCancelsArmed(Scr::Approve));
+  TEST_ASSERT_TRUE(ui::backCancelsArmed(Scr::Detail));
+  TEST_ASSERT_FALSE(ui::backCancelsArmed(Scr::Replace));
+  TEST_ASSERT_FALSE(ui::backCancelsArmed(Scr::Home));
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -452,5 +462,6 @@ int main(int, char**) {
   RUN_TEST(test_rim_flush_geometry);
   RUN_TEST(test_chevron_clear_of_rim);
   RUN_TEST(test_brew_rim_dump);
+  RUN_TEST(test_back_cancels_armed_screens);
   return UNITY_END();
 }
