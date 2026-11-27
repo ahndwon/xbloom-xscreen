@@ -384,7 +384,6 @@ void drawRim() {
 
 bool s_pendingNoGrind = false;  // which button opened the bypass dialog
 const char* s_sendText = "SEND";  // the SEND pill's own (EN) text; REPLACE while armed (XS-6)
-lv_obj_t* s_confirm = nullptr;    // the "replace the loaded recipe?" overlay
 
 void doSend(bool replace = false) {
   g.sendNoGrind = s_pendingNoGrind && g.recipe.grinderOn;
@@ -393,62 +392,12 @@ void doSend(bool replace = false) {
   go(Scr::Approve);
 }
 
-// XS-6: a recipe is loaded on the machine (armed, not started). SEND reads REPLACE and asks once:
-// a dimmed screen, one quiet card (grey, 1 px outline, rounded), two thin outline buttons.
-void closeConfirm() {
-  if (s_confirm) lv_obj_del(s_confirm);
-  s_confirm = nullptr;
-}
-void showReplaceConfirm(lv_obj_t* scr) {
-  closeConfirm();
-  s_confirm = box(scr, theme::kSize, theme::kSize);
-  lv_obj_set_style_bg_color(s_confirm, theme::base(), 0);
-  lv_obj_set_style_bg_opa(s_confirm, LV_OPA_70, 0);
-  lv_obj_add_flag(s_confirm, LV_OBJ_FLAG_CLICKABLE);  // a tap outside the card = cancel
-  lv_obj_add_event_cb(s_confirm, [](lv_event_t* e) {
-    if (lv_event_get_target(e) == s_confirm) closeConfirm();
-  }, LV_EVENT_CLICKED, nullptr);
-  lv_obj_add_event_cb(s_confirm, [](lv_event_t* e) {
-    if (lv_event_get_target(e) == s_confirm) s_confirm = nullptr;
-  }, LV_EVENT_DELETE, nullptr);
-  lv_obj_t* card = box(s_confirm, 320, 176);
-  lv_obj_center(card);
-  lv_obj_set_style_radius(card, 28, 0);
-  lv_obj_set_style_bg_color(card, theme::card(), 0);
-  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(card, 1, 0);
-  lv_obj_set_style_border_color(card, theme::cardEdge(), 0);
-  lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // taps on the card do not close it
-  lv_obj_t* q = fitLabel(card, i18n::tr("Replace the loaded recipe?"), theme::sans20(), theme::text(), 280, 2, 0);
-  lv_obj_set_style_text_align(q, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_align(q, LV_ALIGN_TOP_MID, 0, 26);
-  auto thin = [&](const char* t, lv_color_t c, int x, lv_event_cb_t cb) {
-    lv_obj_t* b = outlinePill(card, i18n::tr(t), c, 128, 64, cb, nullptr);
-    lv_obj_set_style_border_width(b, 1, 0);
-    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, x, -18);
-    return b;
-  };
-  thin("CANCEL", theme::dim(), -72, [](lv_event_t*) { closeConfirm(); });
-  thin("REPLACE", theme::text(), 72, [](lv_event_t*) {
-    closeConfirm();
-    doSend(/*replace=*/true);
-  });
-}
-
-#if XB_ALLOW_BYPASS_ACK
-void ackCb(lv_event_t* e) {
-  lv_obj_t* mb = lv_event_get_current_target(e);
-  const uint16_t btn = lv_msgbox_get_active_btn(mb);
-  lv_msgbox_close(mb);
-  if (btn == 0) doSend();
-}
-#endif
-
 void send(lv_event_t* e) {
   if (!xb::recipeSendable(g.recipe)) return;
   s_pendingNoGrind = lv_event_get_user_data(e) != nullptr;
-  if (g.m.canOverride) {  // armed with a recipe that has not started: confirm the replace first
-    showReplaceConfirm(lv_obj_get_screen(lv_event_get_target(e)));
+  if (g.m.canOverride) {  // armed with a recipe that has not started: its own confirm screen
+    g.sendNoGrind = s_pendingNoGrind && g.recipe.grinderOn;
+    go(Scr::Replace);
     return;
   }
 #if XB_ALLOW_BYPASS_ACK
@@ -552,6 +501,32 @@ void kvRow(lv_obj_t* col, const char* k, const char* v, lv_color_t vc) {
   lv_obj_set_height(r, LV_MAX(lv_obj_get_style_height(kl, 0), lv_obj_get_style_height(vl, 0)) + 14);  // airy rows
 }
 
+// The first view's fixed geometry, shared with the replace screen so its actions sit exactly where
+// SEND / NO GRIND sit: head (caption, title) bottom-anchored kGapBig above a middle block of the
+// figures' height at kFigTop, foot (reason slot, primary pill, quiet button) kGapMid below it.
+int figuresHeight() {
+  const CardText mv = cardTextMetrics(theme::dotoHero()), ml = cardTextMetrics(theme::dotoLabel());
+  return (mv.padTop + mv.lineH + mv.padBottom) + (ml.padTop + ml.lineH + ml.padBottom);
+}
+
+// A quiet text action (NO GRIND, the replace screen's CANCEL): no fill, dim Doto label, a faint
+// round highlight when pressed, 64 px touch target - never a second pill next to the primary one.
+lv_obj_t* quietButton(lv_obj_t* parent, const char* text, lv_event_cb_t cb, void* ud) {
+  lv_obj_t* b = lv_btn_create(parent);
+  lv_obj_remove_style_all(b);
+  lv_obj_set_size(b, 180, 40);
+  lv_obj_set_ext_click_area(b, (theme::kMinTouch - 40) / 2);  // still a 64 px touch target
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(b, theme::raised(), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+  lv_obj_t* l = fitLabel(b, i18n::tr(text), theme::dotoLabel(), theme::dim(), 172, 1, 2);
+  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_color(l, theme::muted(), LV_STATE_DISABLED);
+  lv_obj_center(l);
+  return b;
+}
+
 void build(lv_obj_t* scr) {
   const xb::Recipe& r = g.recipe;
   s_highlight = -1;
@@ -616,25 +591,13 @@ void build(lv_obj_t* scr) {
   lv_obj_set_style_text_align(s_reason, LV_TEXT_ALIGN_CENTER, 0);
   gap(foot, kGapMid);
   s_sendText = r.grinderOn ? "SEND" : "SEND TO MACHINE";
-  s_confirm = nullptr;
   s_send = pill(foot, i18n::tr(s_sendText), theme::text(), theme::onAccent(), 240, 64,
                 send, nullptr);
   s_noGrind = nullptr;
   if (r.grinderOn) {
     // same recipe, grinder off, one shot: a quiet text button, never a second pill next to SEND
     gap(foot, kGapSmall);
-    s_noGrind = lv_btn_create(foot);
-    lv_obj_remove_style_all(s_noGrind);
-    lv_obj_set_size(s_noGrind, 180, 40);
-    lv_obj_set_ext_click_area(s_noGrind, (theme::kMinTouch - 40) / 2);  // still a 64 px touch target
-    lv_obj_set_style_radius(s_noGrind, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(s_noGrind, theme::raised(), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(s_noGrind, LV_OPA_COVER, LV_STATE_PRESSED);
-    lv_obj_add_event_cb(s_noGrind, send, LV_EVENT_CLICKED, reinterpret_cast<void*>(1));
-    lv_obj_t* l = fitLabel(s_noGrind, i18n::tr("NO GRIND"), theme::dotoLabel(), theme::dim(), 172, 1, 2);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(l, theme::muted(), LV_STATE_DISABLED);
-    lv_obj_center(l);
+    s_noGrind = quietButton(foot, "NO GRIND", send, reinterpret_cast<void*>(1));
   }
   lv_obj_align(figs, LV_ALIGN_TOP_MID, 0, kFigTop);
   lv_obj_update_layout(hero);
@@ -750,11 +713,89 @@ void update() {
 }
 }  // namespace detail
 
+// ======================================================================== Replace (XS-6)
+// Full round screen in the detail first view's language: muted caption where the cup tag sits,
+// the question in the title font where the name sits, the armed recipe (muted, struck through)
+// above the new one where the figures sit, and the actions exactly where SEND / NO GRIND sit:
+// the same white pill (REPLACE / 바꾸기) and the same quiet text button (CANCEL / 취소). The shared
+// '<' and the right swipe are back (= cancel), like every backAllowed screen.
+namespace replacescr {
+using detail::kFigTop;
+using detail::kGapBig;
+using detail::kGapMid;
+using detail::kGapSmall;
+using detail::kTitleW;
+lv_obj_t *s_primary = nullptr, *s_reason = nullptr;
+
+void confirm(lv_event_t*) {
+  if (!g.m.canOverride) return;  // the machine moved on (started / cleared) meanwhile
+  postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe),
+              g.sendNoGrind, /*replace=*/true);
+  replace(Scr::Approve);  // back from Approve returns to the recipe, not to this question
+}
+void cancel(lv_event_t*) { back(); }
+
+void build(lv_obj_t* scr) {
+  lv_obj_t* hero = detail::row(scr, theme::kSize, theme::kSize);
+  lv_obj_center(hero);
+  auto stack = [&](int w) {
+    lv_obj_t* c = detail::row(hero, w, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    return c;
+  };
+  lv_obj_t* head = stack(kTitleW);
+  lv_obj_t* cap = fitLabel(head, i18n::tr("ON THE MACHINE"), theme::dotoLabel(), theme::muted(), 300, 1, 2);
+  lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
+  detail::gap(head, kGapSmall);
+  lv_obj_t* q = fitLabel(head, i18n::tr("Replace the loaded recipe?"), theme::sans28(), theme::text(), kTitleW, 2, 0);
+  lv_obj_set_style_text_align(q, LV_TEXT_ALIGN_CENTER, 0);
+  // middle: the figures' block - the armed recipe (muted, struck through), then the new one
+  lv_obj_t* mid = detail::row(hero, 320, detail::figuresHeight());
+  lv_obj_set_flex_flow(mid, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(mid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(mid, kGapSmall, 0);
+  xb::Recipe armed;
+  const bool known = g.m.loadedRecipeId && store::byId(g.m.loadedRecipeId, armed);
+  lv_obj_t* was = fitLabel(mid, known ? armed.name : i18n::tr("RECIPE ON THE MACHINE"), theme::sans20(), theme::muted(),
+                           300, 1, 0);
+  lv_obj_set_style_text_align(was, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_decor(was, LV_TEXT_DECOR_STRIKETHROUGH, 0);
+  lv_obj_t* now = fitLabel(mid, g.recipe.name, theme::sans20(), theme::text(), 300, 1, 0);
+  lv_obj_set_style_text_align(now, LV_TEXT_ALIGN_CENTER, 0);
+  // foot: identical to the detail foot (reason slot, primary pill, quiet action)
+  lv_obj_t* foot = stack(300);
+  s_reason = fitLabel(foot, "", theme::dotoLabel(), theme::warn(), 300, 1, 1);
+  lv_obj_set_style_text_align(s_reason, LV_TEXT_ALIGN_CENTER, 0);
+  detail::gap(foot, kGapMid);
+  s_primary = pill(foot, i18n::tr("REPLACE"), theme::text(), theme::onAccent(), 240, 64, confirm, nullptr);
+  detail::gap(foot, kGapSmall);
+  detail::quietButton(foot, "CANCEL", cancel, nullptr);
+  lv_obj_align(mid, LV_ALIGN_TOP_MID, 0, kFigTop);
+  lv_obj_update_layout(hero);
+  lv_obj_align_to(head, mid, LV_ALIGN_OUT_TOP_MID, 0, -kGapBig);
+  lv_obj_align_to(foot, mid, LV_ALIGN_OUT_BOTTOM_MID, 0, kGapMid);
+  lv_obj_add_event_cb(scr, [](lv_event_t* e) {
+    if (lv_event_get_target(e) == lv_event_get_current_target(e)) s_primary = s_reason = nullptr;
+  }, LV_EVENT_DELETE, nullptr);
+}
+
+void update() {
+  if (!s_primary) return;
+  // the confirm stays possible only while the armed recipe is still unstarted
+  const char* why = g.m.canOverride ? nullptr : g.m.overriding ? "REPLACING" : "MACHINE BUSY";
+  setPillEnabled(s_primary, why == nullptr);
+  setText(s_reason, why ? why : "");
+}
+}  // namespace replacescr
+
 void recipesBuild(lv_obj_t* s) { list::build(s); }
 void recipesUpdate() { list::update(); }
 void categoriesBuild(lv_obj_t* s) { cats::build(s); }
 void categoriesUpdate() { cats::update(); }
 void detailBuild(lv_obj_t* s) { detail::build(s); }
 void detailUpdate() { detail::update(); }
+void replaceBuild(lv_obj_t* s) { replacescr::build(s); }
+void replaceUpdate() { replacescr::update(); }
 
 }  // namespace ui

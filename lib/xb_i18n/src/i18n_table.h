@@ -259,6 +259,8 @@ inline constexpr Pair kKo[] = {
   {"MACHINE NOT RESPONDING", "머신 응답 없음"},
   {"REPLACE", "바꾸기"},
   {"Replace the loaded recipe?", "올려둔 레시피를 바꿀까요?"},
+  {"ON THE MACHINE", "머신에 올려둔 레시피"},
+  {"RECIPE ON THE MACHINE", "머신의 레시피"},
   {"REPLACING", "바꾸는 중"},
   {"COULD NOT REPLACE THE LOADED RECIPE", "올려둔 레시피를 바꾸지 못함"},
   {"SLEEPING", "절전 중"},

@@ -90,6 +90,8 @@ void recipesBuild(lv_obj_t*);
 void recipesUpdate();
 void categoriesBuild(lv_obj_t*);
 void detailBuild(lv_obj_t*);
+void replaceBuild(lv_obj_t*);
+void replaceUpdate();
 void detailUpdate();
 static std::vector<Scr> g_nav;
 static lv_obj_t* g_screen = nullptr;
@@ -98,6 +100,7 @@ static void show(Scr s) {
   if (s == Scr::Recipes) recipesBuild(scr);
   else if (s == Scr::Categories) categoriesBuild(scr);
   else if (s == Scr::Detail) detailBuild(scr);
+  else if (s == Scr::Replace) replaceBuild(scr);
   attachBackChevron(scr, s);  // as ui_task load(): the shared '<' after the build
   lv_scr_load(scr);
   if (g_screen) lv_obj_del(g_screen);
@@ -107,13 +110,17 @@ void go(Scr s) {
   g_nav.push_back(s);
   show(s);
 }
-void replace(Scr s) { show(s); }
+static int g_replacedTo = -1;  // the screen replace() switched to (no history)
+void replace(Scr s) {
+  g_replacedTo = int(s);
+  show(s);
+}
 static int g_backs = 0;
 void back() { ++g_backs; }
 const ScreenOps& ops(Scr s) {  // the screens built here; backAllowed as in screens_ops.cpp
   static const ScreenOps kBack = {nullptr, nullptr, nullptr, nullptr, true};
   static const ScreenOps kNoBack = {nullptr, nullptr, nullptr, nullptr, false};
-  return s == Scr::Recipes || s == Scr::Detail || s == Scr::Categories ? kBack : kNoBack;
+  return s == Scr::Recipes || s == Scr::Detail || s == Scr::Categories || s == Scr::Replace ? kBack : kNoBack;
 }
 Scr current() { return g_nav.empty() ? Scr::Home : g_nav.back(); }
 void toast(const char*) {}
@@ -862,64 +869,145 @@ static lv_obj_t* findBtnShowing(lv_obj_t* o, const char* t) {
   return nullptr;
 }
 
-// Armed (0x1F) with a recipe that has not started: SEND reads REPLACE / 바꾸기, is enabled, and asks
-// "Replace the loaded recipe?" before posting LoadRecipe(replace = true). Brewing (not
-// overridable) keeps MACHINE BUSY / 머신 사용 중 and the normal label.
+static void armedSnapshot(uint32_t loadedId) {
+  ui::g.m = MachineSnapshot{};
+  ui::g.m.link = LinkUi::Ready;
+  ui::g.m.stateKnown = true;
+  ui::g.m.state = 0x1F;
+  ui::g.m.load = xb::LoadState::Armed;
+  ui::g.m.canOverride = true;
+  ui::g.m.loadedRecipeId = loadedId;
+}
+static xb::Recipe grinderRecipe(uint32_t id, const char* name) {
+  xb::Recipe r = recipe(id, name, 2);
+  r.grinderOn = true;
+  r.grind = 55;
+  r.rpm = 100;
+  for (int i = 0; i < r.pourCount; ++i) { r.pours[i].tempC = 93; r.pours[i].flow10 = 30; r.pours[i].pattern = 2; }
+  return r;
+}
+static lv_obj_t* labelWith(lv_obj_t* o, const char* t) {
+  if (lv_obj_check_type(o, &lv_label_class) && std::strstr(lv_label_get_text(o), t)) return o;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (lv_obj_t* r = labelWith(lv_obj_get_child(o, i), t)) return r;
+  return nullptr;
+}
+
+// Armed (0x1F) with a recipe that has not started: SEND reads REPLACE / 바꾸기 and is the SAME pill
+// (same size, colours, position); tapping opens the full Replace screen - nothing posted yet. The
+// Replace screen: caption, the question in the title font, the armed recipe (struck through) and
+// the new one, REPLACE exactly where SEND is (same pill), CANCEL exactly where NO GRIND is (same
+// quiet button). REPLACE posts LoadRecipe(replace) and switches to Approve; CANCEL goes back.
+// Brewing (not overridable) keeps MACHINE BUSY / 머신 사용 중 on the detail screen.
 static void test_detail_replace() {
   for (i18n::Lang lang : {i18n::Lang::Ko, i18n::Lang::En}) {
     g_lang = lang;
     const bool ko = lang == i18n::Lang::Ko;
-    xb::Recipe r = recipe(700, "Colombia Potosi Tres Dragones", 2);
-    r.grinderOn = true;
-    r.grind = 55;
-    r.rpm = 100;
-    for (int i = 0; i < r.pourCount; ++i) { r.pours[i].tempC = 93; r.pours[i].flow10 = 30; r.pours[i].pattern = 2; }
+    g_store.clear();
+    g_store.push_back(grinderRecipe(41, "Hario Neo Light"));  // armed on the machine
+    const xb::Recipe r = grinderRecipe(700, "Colombia Potosi Tres Dragones");
+    g_store.push_back(r);
     ui::g.recipe = r;
     ui::g.haveRecipe = true;
+    // the normal detail first, for the reference geometry of SEND / NO GRIND
     ui::g.m = MachineSnapshot{};
     ui::g.m.link = LinkUi::Ready;
     ui::g.m.stateKnown = true;
-    ui::g.m.state = 0x1F;
-    ui::g.m.load = xb::LoadState::Armed;
-    ui::g.m.canOverride = true;
+    ui::g.m.state = 0x01;
+    ui::g.m.canLoad = true;
     ui::go(ui::Scr::Detail);
+    ui::detailUpdate();
+    lv_refr_now(nullptr);
+    lv_obj_t* sendRef = findBtnShowing(ui::g_screen, i18n::tr("SEND"));
+    lv_obj_t* ngRef = findBtnShowing(ui::g_screen, i18n::tr("NO GRIND"));
+    TEST_ASSERT_NOT_NULL(sendRef);
+    TEST_ASSERT_NOT_NULL(ngRef);
+    lv_area_t sendA, ngA;
+    lv_obj_get_coords(sendRef, &sendA);
+    lv_obj_get_coords(ngRef, &ngA);
+    const lv_color_t sendBg = lv_obj_get_style_bg_color(sendRef, LV_PART_MAIN);
+    // armed: the same pill reads REPLACE
+    armedSnapshot(41);
     ui::detailUpdate();
     lv_refr_now(nullptr);
     const char* rep = i18n::tr("REPLACE");
     TEST_ASSERT_EQUAL_STRING(ko ? "\xEB\xB0\x94\xEA\xBE\xB8\xEA\xB8\xB0" : "REPLACE", rep);  // 바꾸기
     lv_obj_t* send = findBtnShowing(ui::g_screen, rep);
-    TEST_ASSERT_NOT_NULL(send);
+    TEST_ASSERT_EQUAL_PTR(sendRef, send);  // the very same SEND pill, only its label changed
     TEST_ASSERT_FALSE(lv_obj_has_state(send, LV_STATE_DISABLED));
     TEST_ASSERT_FALSE(labelShows(ui::g_screen, i18n::tr("MACHINE BUSY")));
     dump(ko ? "detail_replace_ko" : "detail_replace_en");
-    // tap: a confirm, nothing posted yet
     const int loads0 = g_loads;
     lv_event_send(send, LV_EVENT_CLICKED, nullptr);
-    lv_refr_now(nullptr);
     TEST_ASSERT_EQUAL(loads0, g_loads);
+    TEST_ASSERT_EQUAL(int(ui::Scr::Replace), int(ui::current()));
+    // ---- the Replace screen
+    ui::replaceUpdate();
+    lv_refr_now(nullptr);
     const char* q = i18n::tr("Replace the loaded recipe?");
     TEST_ASSERT_EQUAL_STRING(ko ? "\xEC\x98\xAC\xEB\xA0\xA4\xEB\x91\x94 \xEB\xA0\x88\xEC\x8B\x9C\xED\x94\xBC\xEB\xA5\xBC "
                                   "\xEB\xB0\x94\xEA\xBF\x80\xEA\xB9\x8C\xEC\x9A\x94?" : "Replace the loaded recipe?", q);
-    TEST_ASSERT_TRUE(labelShows(ui::g_screen, q));
-    lv_obj_t* overlay = lv_obj_get_child(ui::g_screen, int32_t(lv_obj_get_child_cnt(ui::g_screen)) - 1);
-    TEST_ASSERT_TRUE(labelShows(overlay, q));
-    checkView(overlay, 0, 479, ko ? "KO replace confirm" : "EN replace confirm");  // inside 220, no overlap
+    lv_obj_t* ql = labelWith(ui::g_screen, q);
+    TEST_ASSERT_NOT_NULL(ql);
+    TEST_ASSERT_EQUAL_PTR(theme::sans28(), lv_obj_get_style_text_font(ql, LV_PART_MAIN));  // the title font
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, i18n::tr("ON THE MACHINE")));
+    lv_obj_t* was = labelWith(ui::g_screen, "Hario Neo Light");
+    TEST_ASSERT_NOT_NULL(was);
+    TEST_ASSERT_EQUAL(LV_TEXT_DECOR_STRIKETHROUGH, lv_obj_get_style_text_decor(was, LV_PART_MAIN));
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, "Colombia Potosi"));
+    lv_obj_t* prim = findBtnShowing(ui::g_screen, rep);
+    lv_obj_t* canc = findBtnShowing(ui::g_screen, i18n::tr("CANCEL"));
+    TEST_ASSERT_NOT_NULL(prim);
+    TEST_ASSERT_NOT_NULL(canc);
+    lv_area_t pa, ca;
+    lv_obj_get_coords(prim, &pa);
+    lv_obj_get_coords(canc, &ca);
+    char msg[160];
+    std::snprintf(msg, sizeof msg, "REPLACE %d,%d..%d,%d vs SEND %d,%d..%d,%d", pa.x1, pa.y1, pa.x2, pa.y2, sendA.x1,
+                  sendA.y1, sendA.x2, sendA.y2);
+    TEST_ASSERT_TRUE_MESSAGE(_lv_area_is_equal(&pa, &sendA), msg);  // exactly where SEND is
+    std::snprintf(msg, sizeof msg, "CANCEL %d,%d..%d,%d vs NO GRIND %d,%d..%d,%d", ca.x1, ca.y1, ca.x2, ca.y2, ngA.x1,
+                  ngA.y1, ngA.x2, ngA.y2);
+    TEST_ASSERT_TRUE_MESSAGE(_lv_area_is_equal(&ca, &ngA), msg);  // exactly where NO GRIND is
+    TEST_ASSERT_EQUAL_HEX16(sendBg.full, lv_obj_get_style_bg_color(prim, LV_PART_MAIN).full);  // same pill
+    TEST_ASSERT_EQUAL(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(canc, LV_PART_MAIN));       // quiet text button
+    TEST_ASSERT_FALSE(lv_obj_has_state(prim, LV_STATE_DISABLED));
+    checkView(ui::g_screen, 0, 479, ko ? "KO replace screen" : "EN replace screen");  // inside 220, no overlap
+    // the shared '<' is there (backAllowed: '<' / swipe right = back = cancel)
+    bool chevron = false;
+    for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i)
+      chevron |= reinterpret_cast<uintptr_t>(lv_obj_get_user_data(lv_obj_get_child(ui::g_screen, i))) == 0xED6E;
+    TEST_ASSERT_TRUE(chevron);
     dump(ko ? "detail_replace_confirm_ko" : "detail_replace_confirm_en");
-    // CANCEL closes it, nothing posted
-    lv_obj_t* cancel = findBtnShowing(overlay, i18n::tr("CANCEL"));
-    TEST_ASSERT_NOT_NULL(cancel);
-    lv_event_send(cancel, LV_EVENT_CLICKED, nullptr);
-    TEST_ASSERT_FALSE(labelShows(ui::g_screen, q));
+    // CANCEL: back, nothing posted
+    const int backs0 = ui::g_backs;
+    lv_event_send(canc, LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_EQUAL(backs0 + 1, ui::g_backs);
     TEST_ASSERT_EQUAL(loads0, g_loads);
-    // again, and REPLACE posts LoadRecipe with replace = true
-    send = findBtnShowing(ui::g_screen, rep);
-    lv_event_send(send, LV_EVENT_CLICKED, nullptr);
-    overlay = lv_obj_get_child(ui::g_screen, int32_t(lv_obj_get_child_cnt(ui::g_screen)) - 1);
+    // REPLACE: LoadRecipe(replace = true), then Approve (no history entry for the question)
     const int rep0 = g_replaces;
-    lv_event_send(findBtnShowing(overlay, rep), LV_EVENT_CLICKED, nullptr);
+    ui::g_replacedTo = -1;
+    lv_event_send(prim, LV_EVENT_CLICKED, nullptr);
     TEST_ASSERT_EQUAL(loads0 + 1, g_loads);
     TEST_ASSERT_EQUAL(rep0 + 1, g_replaces);
-    // brewing / started: not overridable -> the existing busy message, the normal label
+    TEST_ASSERT_EQUAL(int(ui::Scr::Approve), ui::g_replacedTo);
+    // the machine moved on while the question was open: REPLACE disabled, busy line, nothing posted
+    ui::go(ui::Scr::Replace);
+    ui::g.m.canOverride = false;
+    ui::g.m.state = 0x23;
+    ui::replaceUpdate();
+    prim = findBtnShowing(ui::g_screen, rep);
+    TEST_ASSERT_TRUE(lv_obj_has_state(prim, LV_STATE_DISABLED));
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, i18n::tr("MACHINE BUSY")));
+    lv_event_send(prim, LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_EQUAL(loads0 + 1, g_loads);
+    // unknown armed recipe (dial / phone): a generic name, still struck through
+    armedSnapshot(0);
+    ui::go(ui::Scr::Replace);
+    lv_obj_t* gen = labelWith(ui::g_screen, i18n::tr("RECIPE ON THE MACHINE"));
+    TEST_ASSERT_NOT_NULL(gen);
+    TEST_ASSERT_EQUAL(LV_TEXT_DECOR_STRIKETHROUGH, lv_obj_get_style_text_decor(gen, LV_PART_MAIN));
+    // brewing on the detail screen: the existing busy message, the normal label
     ui::g.m.canOverride = false;
     ui::g.m.state = 0x23;
     ui::g.m.load = xb::LoadState::Brewing;
@@ -932,6 +1020,7 @@ static void test_detail_replace() {
     TEST_ASSERT_TRUE(lv_obj_has_state(normal, LV_STATE_DISABLED));
   }
   ui::g.m = MachineSnapshot{};
+  g_store.clear();
 }
 
 int main(int, char**) {

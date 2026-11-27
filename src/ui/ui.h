@@ -9,7 +9,8 @@
 
 namespace ui {
 
-enum class Scr : uint8_t { Boot, Setup, Keyboard, Home, Recipes, Detail, Approve, Brew, Done, Status, Settings, Categories };
+enum class Scr : uint8_t { Boot, Setup, Keyboard, Home, Recipes, Detail, Approve, Brew, Done, Status, Settings, Categories,
+                           Replace };  // Replace (XS-6): confirm replacing the armed, unstarted recipe
 
 struct State {
   MachineSnapshot m;

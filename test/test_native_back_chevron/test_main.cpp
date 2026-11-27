@@ -193,7 +193,7 @@ static void tapAt(int x, int y) {
 }
 
 static const char* const kNames[] = {"boot", "setup", "keyboard", "home", "recipes", "detail", "approve",
-                                     "brew", "done", "status", "settings", "cats"};
+                                     "brew", "done", "status", "settings", "cats", "replace"};
 constexpr int kScreens = int(sizeof kNames / sizeof kNames[0]);
 
 // As ui_task load(): a fresh screen, the screen's own build, then the shared chevron on top.

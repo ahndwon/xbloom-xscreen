@@ -33,6 +33,8 @@ void setupLeave();
 void keyboardBuild(lv_obj_t*);
 void keyboardLeave();
 void keyboardUpdate();
+void replaceBuild(lv_obj_t*);
+void replaceUpdate();
 
 const ScreenOps& ops(Scr s) {
   static const ScreenOps kOps[] = {
@@ -48,6 +50,7 @@ const ScreenOps& ops(Scr s) {
       /* Status   */ {statusBuild, statusUpdate, statusEvent, nullptr, true},
       /* Settings */ {settingsBuild, settingsUpdate, settingsEvent, nullptr, true},
       /* Categories */ {categoriesBuild, categoriesUpdate, nullptr, nullptr, true},
+      /* Replace  */ {replaceBuild, replaceUpdate, nullptr, nullptr, true},  // '<' / swipe right = cancel
   };
   return kOps[int(s)];
 }

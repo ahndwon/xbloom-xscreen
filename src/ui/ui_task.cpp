@@ -134,7 +134,7 @@ void relang(const char* trigger) {
   if (!i18n::reevaluate(trigger)) return;
   const Scr c = current();
   if (c == Scr::Home || c == Scr::Recipes || c == Scr::Settings || c == Scr::Status || c == Scr::Detail ||
-      c == Scr::Categories)
+      c == Scr::Categories || c == Scr::Replace)
     replace(c);
 }
 
