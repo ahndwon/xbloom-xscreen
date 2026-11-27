@@ -101,7 +101,7 @@ void build(lv_obj_t* scr) {
     snprintf(meta, sizeof meta, i18n::tr("%uG \xC2\xB7 %s \xC2\xB7 %luML%s%s"), g.recipe.doseG, ratio,
              (unsigned long)xb::totalPourMl(g.recipe),
              g.sendNoGrind ? i18n::tr(" \xC2\xB7 NO GRIND") : g.recipe.grinderOn ? "" : i18n::tr(" \xC2\xB7 GRINDER OFF"),
-             g.recipe.bypassMl ? i18n::tr(" \xC2\xB7 NO BYPASS") : "");
+             g.recipe.needsBypassAck ? i18n::tr(" \xC2\xB7 NO BYPASS") : "");
   }
   s_meta = micro(scr, meta, theme::dim());
   lv_obj_align(s_meta, LV_ALIGN_CENTER, 0, 70);

@@ -274,7 +274,7 @@ inline constexpr Pair kKo[] = {
   {"GRINDER", "그라인더"},
   {"TOO LONG", "너무 김"},
   {"BYPASS: VIEW ONLY", "바이패스: 보기 전용"},
-  {"BYPASS VOLUME", "바이패스 양"},
+  {"BYPASS VALUE", "바이패스 값"},
   {"TEA: VIEW ONLY", "차: 보기 전용"},
   {"ORIGINAL: VIEW ONLY", "구형: 보기 전용"},
   {"CENTRE POUR", "중앙 푸어"},

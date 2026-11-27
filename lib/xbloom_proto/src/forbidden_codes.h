@@ -14,6 +14,10 @@ namespace forbidden {
 constexpr uint16_t COMMIT = 0x1F42;  // 8002  commit: goes straight to grinding (never sent)
 constexpr uint16_t PAUSE  = 0x9E46;  // 40518 "start" in xbloom-ble, Pause on hardware (never sent)
 constexpr uint16_t RESUME = 0x9E4C;  // 40524 resume: restarts water flow (never sent)
+// Tea execute (starts an uploaded tea recipe): XBRW library/machine/Machine.ts brewOnce sends it
+// as the tea commit; docs/machine-integration/ble-protocol.md "Tea Recipe Make (Execute)" and the
+// 2026-10-16 three-steep capture ("command 4512 executed it"). A start code: never sent.
+constexpr uint16_t TEA_EXECUTE = 0x11A0;  // 4512
 
 // Also never sent by the product (not part of v1): FreeSolo, grinder, brewer-enter,
 // slot write and mode write.
@@ -25,7 +29,7 @@ constexpr uint16_t BREWER_ENTER = 0x1F47;  // 8007
 constexpr uint16_t SLOT_WRITE   = 0x2CF6;  // 11510
 constexpr uint16_t MODE_WRITE   = 0x2CF7;  // 11511
 
-constexpr uint16_t ALL[] = {COMMIT,     PAUSE,      RESUME,  FREESOLO_A,   FREESOLO_B,
+constexpr uint16_t ALL[] = {COMMIT,     PAUSE,      RESUME,  TEA_EXECUTE,  FREESOLO_A,   FREESOLO_B,
                             FREESOLO_C, GRINDER,    BREWER_ENTER, SLOT_WRITE, MODE_WRITE};
 
 }  // namespace forbidden

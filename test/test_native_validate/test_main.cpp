@@ -158,12 +158,30 @@ static void test_pause_pattern_dose() {
   }
 }
 
-static void test_center_pour_gated_until_qualified() {
+// Centre pour: segment bytes 2..3 are [pattern, vibration], independent. HomoLand
+// xbloom-studio-brew protocol.py (APK-decoded): MACHINE_PATTERN_CODES "center": 0, VIBRATION_CODES
+// none 0 / before 1 / after 2 / both 3; the official-app capture's "center single dot" 00 01
+// (Janczykkkko xbloom-ble PATTERN_CODES) is centre + vibrate-before under that reading
+// (HomoLand recipe.py from_dict). XBRW protocol.ts segmentsFor sends the same two bytes.
+static void test_center_pour_bytes() {
   RecipeInput in = baseInput();
+  in.grinder = GrinderInput::Off;
   in.pours[0].pattern = 0;
-  EXPECT_WHY(Unsendable::CenterPourUnqualified, in);
-  ValidateOptions o; o.centerPourQualified = true;
-  TEST_ASSERT_EQUAL(int(Unsendable::None), int(why(in, o)));
+  for (int vib = 0; vib < 4; ++vib) {
+    in.pours[0].vibBefore = vib & 1;
+    in.pours[0].vibAfter = (vib & 2) != 0;
+    Recipe r;
+    TEST_ASSERT_TRUE(buildRecipe(in, r));
+    uint8_t blob[kMaxBlobSegmentBytes + 3];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(encodeBlob(r, blob, sizeof blob, n)));
+    TEST_ASSERT_EQUAL_HEX8(0x00, blob[1 + 2]);         // centre
+    TEST_ASSERT_EQUAL_HEX8(uint8_t(vib), blob[1 + 3]);  // 00 00 plain, 00 01 = capture's "single dot"
+  }
+  // the build switch still exists: off restores the old gate
+  ValidateOptions o; o.centerPourQualified = false;
+  in.pours[0].vibBefore = in.pours[0].vibAfter = false;
+  TEST_ASSERT_EQUAL(int(Unsendable::CenterPourUnqualified), int(why(in, o)));
 }
 
 static void test_grinder_and_rpm() {
@@ -189,16 +207,62 @@ static void test_ratio_over_255_rejected() {
   EXPECT_WHY(Unsendable::Ratio, in);  // 150 ml / 1 g = 1500
 }
 
-static void test_bypass_view_only_by_default() {
+// Bypass is sent in 8102 as [f32 volume ml][f32 temperature C x 10][u32 dose]. Hardware-observed
+// by XBRW (docs/superpowers/specs/2026-09-10-brew-bypass-display-design.md: the arming frame
+// "... 00 00 A0 40 00 80 54 44 ..." = floats 5.0 ml and 850 -> 85 C; the machine fired the bypass,
+// event 40520); same in XBRW protocol.ts buildBypassDose (bypassTempValue "scaled") and HomoLand
+// xbloom-studio-brew build_a6 (tests: 20 -> 200.0, 98 -> 980.0).
+static void test_bypass_sent() {
   RecipeInput in = baseInput();
   in.bypassFlag = true; in.bypassMl = 40; in.bypassTemp = 85;
-  EXPECT_WHY(Unsendable::Bypass, in);   // Q5: blocked by default
-  ValidateOptions o; o.allowBypassAck = true;
   Recipe r;
+  TEST_ASSERT_TRUE(buildRecipe(in, r));
+  TEST_ASSERT_FALSE(r.needsBypassAck);
+  TEST_ASSERT_EQUAL(40, r.bypassMl);
+  TEST_ASSERT_EQUAL(85, r.bypassTempC);
+  LoadFrames f;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(r, f)));
+  // 8102 body at frame offset 10: 40.0f = 00 00 20 42, 850.0f = 00 80 54 44, dose 16 = 10 00 00 00
+  TEST_ASSERT_EQUAL_HEX16(CMD_BYPASS_DOSE, f.frames[1].code());
+  TEST_ASSERT_EQUAL(24, f.frames[1].len);
+  const uint8_t body[12] = {0x00, 0x00, 0x20, 0x42, 0x00, 0x80, 0x54, 0x44, 0x10, 0x00, 0x00, 0x00};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(body, f.frames[1].bytes + 10, 12);
+  // XBRW's own hardware frame: 5 ml at 85 C -> 00 00 A0 40 | 00 80 54 44
+  in.bypassMl = 5;
+  TEST_ASSERT_TRUE(buildRecipe(in, r));
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(r, f)));
+  const uint8_t xbrw[8] = {0x00, 0x00, 0xA0, 0x40, 0x00, 0x80, 0x54, 0x44};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(xbrw, f.frames[1].bytes + 10, 8);
+  // the other three frames are exactly those of the same recipe without a bypass
+  RecipeInput plain = baseInput();
+  Recipe p;
+  TEST_ASSERT_TRUE(buildRecipe(plain, p));
+  LoadFrames pf;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(p, pf)));
+  for (int k : {0, 2, 3}) {
+    TEST_ASSERT_EQUAL(pf.frames[k].len, f.frames[k].len);
+    TEST_ASSERT_EQUAL_MEMORY(pf.frames[k].bytes, f.frames[k].bytes, f.frames[k].len);
+  }
+  // bypass temperature by the pour rules: RT 20 -> 200.0f, BP 99.4 / 100 -> 99 -> 990.0f
+  in.bypassTemp = 20; TEST_ASSERT_TRUE(buildRecipe(in, r)); TEST_ASSERT_EQUAL(20, r.bypassTempC);
+  in.bypassTemp = 99.4; TEST_ASSERT_TRUE(buildRecipe(in, r)); TEST_ASSERT_EQUAL(99, r.bypassTempC);
+  in.bypassTemp = 100; TEST_ASSERT_TRUE(buildRecipe(in, r)); TEST_ASSERT_EQUAL(99, r.bypassTempC);
+  // refused, never replaced: volume outside 1..500, temperature 0 / 25 / 101
+  in.bypassTemp = 85;
+  in.bypassMl = 600; EXPECT_WHY(Unsendable::BypassImplausible, in);
+  in.bypassMl = 0; EXPECT_WHY(Unsendable::BypassImplausible, in);
+  in.bypassMl = 40;
+  for (double t : {0.0, 25.0, 101.0, 38.0}) in.bypassTemp = t, EXPECT_WHY(Unsendable::BypassImplausible, in);
+  // the old rule is still a build option
+  in.bypassTemp = 85;
+  ValidateOptions o; o.sendBypass = false;
+  TEST_ASSERT_EQUAL(int(Unsendable::Bypass), int(why(in, o)));
+  o.allowBypassAck = true;
   TEST_ASSERT_TRUE(buildRecipe(in, r, o));
   TEST_ASSERT_TRUE(r.needsBypassAck);
-  TEST_ASSERT_EQUAL(40, r.bypassMl);
-  in.bypassMl = 600; EXPECT_WHY(Unsendable::BypassImplausible, in);
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(r, f)));
+  const uint8_t zero[8] = {0};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(zero, f.frames[1].bytes + 10, 8);  // ack path: sent without it
 }
 
 // Cup: XBRW library/Recipe.ts (CUP_TYPE) + Machine.ts brewOnce: cupType is not in the BLE blob and
@@ -287,10 +351,10 @@ int main() {
   RUN_TEST(test_room_temperature_on_the_wire);
   RUN_TEST(test_flow_once);
   RUN_TEST(test_pause_pattern_dose);
-  RUN_TEST(test_center_pour_gated_until_qualified);
+  RUN_TEST(test_center_pour_bytes);
   RUN_TEST(test_grinder_and_rpm);
   RUN_TEST(test_ratio_over_255_rejected);
-  RUN_TEST(test_bypass_view_only_by_default);
+  RUN_TEST(test_bypass_sent);
   RUN_TEST(test_tea_original_vessel);
   RUN_TEST(test_utf8_truncation);
   RUN_TEST(test_validation_before_rounding);

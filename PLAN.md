@@ -21,7 +21,7 @@ approves on the machine), and shows machine status and live brew progress.
 > (the GPL fallback was *not* needed at build level; the driver is still unqualified on hardware).
 >
 > - Fail-closed readings made explicit as compile-time switches: centre pours unsendable until R14 is
->   qualified (`XB_CENTER_POUR_QUALIFIED=0`). The vessel gate (`XB_QUALIFIED_CUP_MASK`, R4) now admits
+>   qualified - now sendable (`XB_CENTER_POUR_QUALIFIED=1`, R14 resolved in XS-4). The vessel gate (`XB_QUALIFIED_CUP_MASK`, R4) now admits
 >   every coffee cup (0–3): cupType is not on the BLE wire and XBRW sends the same frames for all of
 >   them (XBRW `library/Recipe.ts` CUP_TYPE, `Machine.ts` brewOnce).
 > - §6 portal: Arduino-ESP32 2.0.14's `WebServer` has no raw-body handler, so credentials are posted as a
@@ -448,7 +448,11 @@ reason). Nothing is truncated and nothing is silently altered.
 Revision 1 clamped rpm and summed only Σml; both are replaced by the table. Any remap that *is* applied
 (BP→99) is visible before the user sends. Product gates after the table: tea stays view-only (XBRW brews
 it with 4513/4512, not implemented here); original-model (adaptedModel 2) recipes are sendable as XBRW
-sends them (their grind number is on the original's scale; the detail screen notes ORIGINAL).
+sends them (their grind number is on the original's scale; the detail screen notes ORIGINAL). Tea is checked before the coffee ratio rule and stays view-only: the official app starts tea from
+the app (tea upload `4513`, then the tea execute code, now in `forbidden_codes.h` and the build
+scanner); no source shows a loaded tea started on the machine. A coffee ratio above 25.5 stays
+unsendable: sources disagree on the byte (XBRW ceil + clamp at 255, HomoLand / BLE-py `round & 0xFF`
+wrap) and none states the machine's behaviour there.
 
 ### 4.5 Load flow ("send recipe → approve on machine") — port of `client.py: XBloomClient.load_recipe`
 
@@ -605,7 +609,7 @@ frames are stored in the debug ring with payload bytes 0–12 overwritten.
 | — | cancel frame | 12 bytes, no body (app capture) | 16 bytes (int 1) then `8022` | 12-byte form + `8022`; 16-byte form as the single retry; outcome confirmed by observed idle (§4.5) |
 | — | center pour, no agitation | `00 01` | `00 00` (independent bytes) | `00 00`, qualified in M3 (R14) |
 | — | mode in info blob vs event 11518 | n/a | ASCII ×8 at 51–58 vs 4 binary bytes | Separate decoders (§4.8) |
-| — | bypass in `A6` | always zero | float vol + float temp ("×10" scale **unconfirmed on hardware**, `protocol.ts:85-99`) | **Product always sends bypass = 0** (the only captured form). A recipe with bypass is never altered silently: sending it requires acknowledging a screen that states the omission (§5.4). Non-zero bypass exists only in bench builds until volume, temperature and cup total are measured (R5) |
+| — | bypass in `A6` | always zero | float vol + float temp ×10 | **Sent** (XS-4): `[f32 ml][f32 °C×10][u32 dose]`. XBRW's hardware frame log (2026-09-10) decoded `5.0` ml / `850` → 85 °C and the machine fired the bypass (`40520`); HomoLand's APK-decoded `build_a6` has the same layout. No bypass = both zero (unchanged). Volume 1–500 ml, temperature by the pour rules (RT 20, 39–99, BP → 99), else "BYPASS VALUE" (R5) |
 | — | Pro-mode switch before load | n/a | not required | Do not switch modes |
 
 All protocol knowledge is from firmware **V12.0D.500** only; show the firmware string on the
@@ -1161,7 +1165,7 @@ M1 can run in parallel with M0; M5/M6 are independent of M2–M4 (shared only vi
 | R2 | Negotiated MTU may be too small (out: long recipes; in: 75-byte info frame) | Log MTU in M2; minimum 78 or the link is unsupported; over-long frames refused, never fragmented (§4.1) |
 | R3 | Frame pacing (0.4 s vs 2 s); a lost ACK leaves the outcome unknown | ACK-paced, no replay, fail closed and reconcile passively (§4.5); fixed 2 s gap as the compile-time remedy; measure in M3 |
 | R4 | `A8` semantics unknown (cup range vs stage temps); wrong values might affect overflow protection | Constant (110, 90), no runtime override in product builds; qualified per vessel in M3; unqualified vessel types unsendable |
-| R5 | Bypass temperature encoding unconfirmed (`×10` vs plain); effect on cup total unknown | Product never sends non-zero bypass; bypass recipes need an explicit "brew without bypass" acknowledgement (§5.4). Bench builds measure volume, temperature and cup total before the feature is considered |
+| R5 | Bypass temperature encoding (`×10` vs plain) | Resolved (XS-4): ×10, per XBRW's hardware frame (850 for 85 °C, bypass fired) and HomoLand's APK-decoded `build_a6`; outlet temperature itself not thermometer-measured by any source |
 | R6 | Cloud API changes, account lockout, ToS | Read-only calls, low frequency (manual sync + at most once per boot), cache + three fallbacks |
 | R7 | Login plain vs encrypted, quoted vs raw Base64 body | [XBRW]'s live-verified forms only; no run-time probing; the alternate variant is a bench build switch (§5.5) |
 | R8 | TLS on core 2.0.14: CA bundle + time; internal-RAM pressure with BLE connected | SNTP/RTC before TLS; radio arbiter both directions; budget + thresholds in §3, soaked from **M2**; tracker marks gaps as unknown (weights are cumulative) |
@@ -1170,7 +1174,7 @@ M1 can run in parallel with M0; M5/M6 are independent of M2–M4 (shared only vi
 | R11 | Machine allows one BLE central; the phone app steals/blocks the link | Explicit error text; auto-retry with backoff |
 | R12 | NVS stores Wi-Fi password and cloud token unencrypted; residual password copies in buffers we do not own | Stated on the login screen; wipe table (§5.5); password never stored or compiled in (§6); flash + NVS encryption as documented hardening |
 | R13 | Build reproducibility | Pins probe-built here (§2); the machine-wide platform is 8.0.0, so the pin matters; M0 build gate incl. offline rebuild; `docs/build-lock.md` |
-| R14 | Center pour without agitation: `00 00` ([XBRW]) vs `00 01` ([BLE-py]) | Water-only qualification in M3 before center-pour recipes are sendable |
+| R14 | Center pour without agitation: `00 00` ([XBRW]) vs `00 01` ([BLE-py]) | Resolved (XS-4): pattern and vibration are independent bytes in the official app (HomoLand `MACHINE_PATTERN_CODES` / `VIBRATION_CODES`, APK-decoded); BLE-py's captured `00 01` is centre + vibrate-before. Centre pours are sendable |
 | R15 | Does the machine report state after `A4` alone, and is `8022` harmless on a running brew? Our session-start rule assumes yes / avoids the question | M2 observation; until then `8022` is never sent into a non-idle or unknown state |
 | R16 | LGPL core / licence inventory is an engineering reading | `THIRD_PARTY.md` from the link map; confirm before distribution beyond personal use |
 | R17 | Cancel wire form unresolved between refs | Outcome is taken only from observed state; both forms qualified in M3 |

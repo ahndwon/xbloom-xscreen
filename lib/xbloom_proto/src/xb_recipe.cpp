@@ -23,7 +23,7 @@ const char* unsendableText(Unsendable u) {
     case Unsendable::Ratio: return "RATIO > 25.5";
     case Unsendable::SegmentBytes: return "TOO LONG";
     case Unsendable::Bypass: return "BYPASS: VIEW ONLY";
-    case Unsendable::BypassImplausible: return "BYPASS VOLUME";
+    case Unsendable::BypassImplausible: return "BYPASS VALUE";
     case Unsendable::Tea: return "TEA: VIEW ONLY";
     case Unsendable::OriginalModel: return "ORIGINAL: VIEW ONLY";
     case Unsendable::CenterPourUnqualified: return "CENTRE POUR";
@@ -199,6 +199,11 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
     r.rpm = 0;
   }
 
+  // Tea before the coffee ratio rule: tea never travels on the coffee path (see below), and its
+  // ratio is encoded differently (HomoLand tea.py: grandWater x 10, low byte), so a tea recipe's
+  // honest reason is TEA, not the coffee ratio byte its few grams of leaves overflow.
+  if (r.cupType == 4) fail(Unsendable::Tea);
+
   // 11/12. ratio byte <= 255 (ceiling), segment bytes <= 255
   if (r.unsendable == Unsendable::None) {
     const int ratio = ratioByteCeil(totalPourMl(r), r.doseG);
@@ -209,21 +214,31 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
     if (seg > kMaxBlobSegmentBytes) fail(Unsendable::SegmentBytes);
   }
 
-  // Product-level gates (view-only categories), after the numeric rules.
+  // Bypass, after the numeric rules: volume 1..500 ml (XBRW bypassLimits.ts BYPASS_VOLUME),
+  // temperature by the pour rules (XBRW BYPASS_TEMPERATURE = TEMPERATURE 39..99; the official
+  // app's RT 20 and BP -> 99 as for pours; HomoLand recipe-schema.md: bypass_temp_c "RT, 40-95
+  // or BP"). Anything else is refused, never replaced (XBRW would fall back to 85 C).
   if (in.bypassFlag) {
-    if (!(in.bypassMl >= 1 && in.bypassMl <= 500)) {
+    const long bt = fin(in.bypassTemp) ? rnd(in.bypassTemp) : -1;
+    const bool rt = fin(in.bypassTemp) && std::fabs(in.bypassTemp - kRoomTempC) < 0.05;
+    const bool boil = bt == kTempMaxC + 1 || (fin(in.bypassTemp) && std::fabs(in.bypassTemp - 99.4) < 0.05);
+    if (!(in.bypassMl >= 1 && in.bypassMl <= 500) ||
+        !(rt || boil || (bt >= kTempMinC && bt <= kTempMaxC))) {
       fail(Unsendable::BypassImplausible);
     } else {
       r.bypassMl = uint16_t(rnd(in.bypassMl));
-      r.bypassTempC = uint8_t(fin(in.bypassTemp) && in.bypassTemp > 0 && in.bypassTemp < 255
-                                  ? rnd(in.bypassTemp) : 0);
-      if (opt.allowBypassAck) r.needsBypassAck = true;
-      else fail(Unsendable::Bypass);
+      r.bypassTempC = uint8_t(rt ? kRoomTempC : boil ? kBoilingWireC : bt);
+      if (!opt.sendBypass) {
+        if (opt.allowBypassAck) r.needsBypassAck = true;
+        else fail(Unsendable::Bypass);
+      }
     }
   }
-  // Tea stays view-only: XBRW brews tea with its own frames (4513 tea blob, 4512 start; Machine.ts
-  // brewOnce) that this firmware does not implement; the coffee path must never carry a tea recipe.
-  if (r.cupType == 4) fail(Unsendable::Tea);
+  // Tea stays view-only (checked above, before the ratio rule): every source starts tea from the
+  // app - the tea-blob upload is followed by the tea execute code in forbidden_codes.h (XBRW
+  // Machine.ts brewOnce; HomoLand protocol.py build_tea_start; the 2026-10-16 capture in XBRW
+  // ble-protocol.md) - and none shows a loaded tea started on the machine. This firmware never
+  // starts a brew, and the coffee path must never carry a tea recipe.
   // Original-model (adaptedModel 2) recipes are sendable: XBRW imports both partitions
   // (cloud/cloudLibrary.ts) and Machine.brewBlock has no model check. Their grind number is on
   // the original's scale (machineModel.ts: "the two grind scales do not convert"); the detail

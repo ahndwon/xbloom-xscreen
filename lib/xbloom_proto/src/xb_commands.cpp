@@ -13,10 +13,11 @@ void buildStatusQuery(TxFrame& f) { buildFrame(CMD_STATUS_QUERY, 1, nullptr, 0, 
 
 void buildInfoRequest(TxFrame& f) { buildFrame(CMD_INFO_REQUEST, 1, nullptr, 0, f); }
 
-void buildBypassDose(TxFrame& f, uint32_t doseG) {
+void buildBypassDose(TxFrame& f, uint32_t doseG, uint16_t bypassMl, uint8_t bypassTempC) {
   uint8_t body[12];
-  wrF32(body, 0.0f);       // bypass volume: always 0 in product builds (§4.9)
-  wrF32(body + 4, 0.0f);   // bypass temperature
+  const bool on = bypassMl > 0;  // no bypass: both 0 (the captured no-bypass form, unchanged)
+  wrF32(body, on ? float(bypassMl) : 0.0f);                 // bypass volume, ml
+  wrF32(body + 4, on ? float(bypassTempC) * 10.0f : 0.0f);  // bypass temperature, C x 10
   wrU32(body + 8, doseG);
   buildFrame(CMD_BYPASS_DOSE, 1, body, sizeof body, f);
 }

@@ -9,11 +9,22 @@
 #include <cstddef>
 #include <cstdint>
 
+#ifndef XB_SEND_BYPASS
+// Bypass water is sent in 8102 (xb_commands.h buildBypassDose: layout hardware-observed by XBRW,
+// same in HomoLand's decoded build_a6). 0 restores the old view-only rule.
+#define XB_SEND_BYPASS 1
+#endif
 #ifndef XB_ALLOW_BYPASS_ACK
-#define XB_ALLOW_BYPASS_ACK 0   // Q5 decision: bypass recipes are view-only unless built with 1
+#define XB_ALLOW_BYPASS_ACK 0   // with XB_SEND_BYPASS 0 only: send WITHOUT the bypass after an ack
 #endif
 #ifndef XB_CENTER_POUR_QUALIFIED
-#define XB_CENTER_POUR_QUALIFIED 0  // R14: centre pours stay unsendable until qualified on hardware
+// R14 resolved: centre pours are sendable. Pattern and vibration are independent bytes in the
+// official app: HomoLand/xbloom-studio-brew protocol.py MACHINE_PATTERN_CODES ("center": 0, "the
+// app's generic J15 commands") and VIBRATION_CODES (none 0, before 1, after 2, both 3), decoded
+// from the APK; its recipe.py reads the captured "center single dot" pair 00 01 (Janczykkkko
+// xbloom-ble PATTERN_CODES, "verified combos from the capture") as centre + vibrate-before. So a
+// centre pour is [pattern 0, vib from the cloud flags]: 00 00 without vibration, as XBRW sends.
+#define XB_CENTER_POUR_QUALIFIED 1
 #endif
 #ifndef XB_QUALIFIED_CUP_MASK
 // Every coffee cup: cupType is NOT on the BLE wire. XBRW library/Recipe.ts (CUP_TYPE comment) and
@@ -107,9 +118,9 @@ struct Recipe {
   bool rpmDefaulted;           // missing rpm with grinder on -> 120, shown as a chip
   bool bpRemapped;             // some pour had BP (99.4 / 100) -> 99, shown as a chip
   uint16_t bpPourMask;         // which pours were remapped (bit i = pour i)
-  uint16_t bypassMl;           // 0 = none (never sent in product builds)
+  uint16_t bypassMl;           // 0 = none; sent in 8102 (XB_SEND_BYPASS)
   uint8_t bypassTempC;
-  bool needsBypassAck;         // only with XB_ALLOW_BYPASS_ACK
+  bool needsBypassAck;         // only with XB_SEND_BYPASS 0 + XB_ALLOW_BYPASS_ACK: sent without it
   uint16_t ratioDisplayX10;    // cloud grandWater (display only), 0 unknown
   Unsendable unsendable;       // None = sendable
   uint8_t ratioByte;           // computed wire ratio (valid when sendable)
@@ -153,6 +164,7 @@ struct RecipeInput {
 };
 
 struct ValidateOptions {
+  bool sendBypass = XB_SEND_BYPASS != 0;
   bool allowBypassAck = XB_ALLOW_BYPASS_ACK != 0;
   bool centerPourQualified = XB_CENTER_POUR_QUALIFIED != 0;
   uint32_t qualifiedCupMask = XB_QUALIFIED_CUP_MASK;

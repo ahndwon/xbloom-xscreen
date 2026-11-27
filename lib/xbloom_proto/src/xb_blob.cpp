@@ -71,7 +71,10 @@ BlobErr buildLoadFrames(const Recipe& r, LoadFrames& out) {
   const BlobErr e = encodeBlob(r, blob, sizeof blob, n);
   if (e != BlobErr::Ok) return e;
   buildHandshake(out.frames[0]);
-  buildBypassDose(out.frames[1], r.doseG);
+  // the bypass travels only when it is part of what is sent (not on the "brew without bypass"
+  // acknowledgement path of XB_ALLOW_BYPASS_ACK builds)
+  const bool bypass = r.bypassMl > 0 && !r.needsBypassAck;
+  buildBypassDose(out.frames[1], r.doseG, bypass ? r.bypassMl : 0, bypass ? r.bypassTempC : 0);
   buildSetCup(out.frames[2]);
   buildPours(out.frames[3], r.grinderOn, blob, n);
   return BlobErr::Ok;

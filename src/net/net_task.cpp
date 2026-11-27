@@ -204,9 +204,11 @@ void doSync() {
                ? size_t(snprintf(temps + o, sizeof temps - o, "%sRT", k ? "," : ""))
                : size_t(snprintf(temps + o, sizeof temps - o, "%s%u%s", k ? "," : "", unsigned(r.pours[k].tempC),
                                  (r.bpPourMask >> k) & 1u ? "*" : ""));
-    Serial.printf("[sync]  #%u id=%u pours=%u grinder=%d cup=%u model=%u dose=%u temps=%s %s name=\"%s\" [%s]\n",
+    char byp[24] = "";
+    if (r.bypassMl) snprintf(byp, sizeof byp, " bypass=%uml@%u", unsigned(r.bypassMl), unsigned(r.bypassTempC));
+    Serial.printf("[sync]  #%u id=%u pours=%u grinder=%d cup=%u model=%u dose=%u temps=%s%s %s name=\"%s\" [%s]\n",
                   unsigned(i), unsigned(r.id), unsigned(r.pourCount), int(r.grinderOn), unsigned(r.cupType),
-                  unsigned(r.model), unsigned(r.doseG), temps,
+                  unsigned(r.model), unsigned(r.doseG), temps, byp,
                   xb::recipeSendable(r) ? "send" : xb::unsendableText(r.unsendable), r.name, hex);
   }
   if (ok && !store::replaceAccount(*acc, s_session.memberId, uint32_t(time(nullptr)),

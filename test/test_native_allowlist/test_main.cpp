@@ -40,6 +40,24 @@ static void test_allowlist_is_exactly_the_command_set() {
   TEST_ASSERT_EQUAL_HEX16(0x1F42, forbidden::COMMIT);
   TEST_ASSERT_EQUAL_HEX16(0x9E46, forbidden::PAUSE);
   TEST_ASSERT_EQUAL_HEX16(0x9E4C, forbidden::RESUME);
+  TEST_ASSERT_EQUAL_HEX16(0x11A0, forbidden::TEA_EXECUTE);  // 4512 tea execute (start)
+}
+
+// 4512 (tea execute, XBRW Machine.ts brewOnce: the tea commit) is a start code: refused in every
+// gate phase, whatever its body.
+static void test_tea_execute_refused_in_every_phase() {
+  TxFrame f;
+  TEST_ASSERT_TRUE(buildFrame(0x11A0, 1, nullptr, 0, f));
+  for (int p = 0; p <= int(GatePhase::Cancelling); ++p) {
+    FakeTransport t;
+    TxGate g(t);
+    g.setMtu(517);
+    g.setPhase(GatePhase(p));
+    g.observeState(0x01);
+    g.grantCancelToken();
+    TEST_ASSERT_EQUAL_STRING("FORBIDDEN", txResultName(g.write(f.bytes, f.len)));
+    TEST_ASSERT_EQUAL(0, t.sent.size());
+  }
 }
 
 static void test_forbidden_frames_refused_in_every_phase() {
@@ -148,6 +166,7 @@ static void test_state_dependent_writes_require_drained_rx_at_transport() {
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_tea_execute_refused_in_every_phase);
   RUN_TEST(test_allowlist_is_exactly_the_command_set);
   RUN_TEST(test_forbidden_frames_refused_in_every_phase);
   RUN_TEST(test_unknown_and_malformed_refused);

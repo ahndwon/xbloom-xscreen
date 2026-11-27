@@ -160,7 +160,7 @@ void card(const xb::Recipe& r) {
   lv_obj_t* top = box(c, kTextW, rowH);
   lv_obj_clear_flag(top, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(top, LV_OBJ_FLAG_EVENT_BUBBLE);
-  const char* badge = !ok ? xb::unsendableText(r.unsendable) : r.bypassMl ? "BYPASS NOT SENT" : nullptr;
+  const char* badge = !ok ? xb::unsendableText(r.unsendable) : r.needsBypassAck ? "BYPASS NOT SENT" : nullptr;
   int badgeW = 0;
   if (badge) {
     lv_obj_t* b = chip(top, badge, ok ? theme::dim() : theme::warn());
