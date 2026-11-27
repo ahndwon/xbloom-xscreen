@@ -383,12 +383,56 @@ void drawRim() {
 }
 
 bool s_pendingNoGrind = false;  // which button opened the bypass dialog
+const char* s_sendText = "SEND";  // the SEND pill's own (EN) text; REPLACE while armed (XS-6)
+lv_obj_t* s_confirm = nullptr;    // the "replace the loaded recipe?" overlay
 
-void doSend() {
+void doSend(bool replace = false) {
   g.sendNoGrind = s_pendingNoGrind && g.recipe.grinderOn;
   postMachine(MachineCmdType::LoadRecipe, g.recipe.id, g.recipe.needsBypassAck, xb::recipeFingerprint(g.recipe),
-              g.sendNoGrind);
+              g.sendNoGrind, replace);
   go(Scr::Approve);
+}
+
+// XS-6: a recipe is loaded on the machine (armed, not started). SEND reads REPLACE and asks once:
+// a dimmed screen, one quiet card (grey, 1 px outline, rounded), two thin outline buttons.
+void closeConfirm() {
+  if (s_confirm) lv_obj_del(s_confirm);
+  s_confirm = nullptr;
+}
+void showReplaceConfirm(lv_obj_t* scr) {
+  closeConfirm();
+  s_confirm = box(scr, theme::kSize, theme::kSize);
+  lv_obj_set_style_bg_color(s_confirm, theme::base(), 0);
+  lv_obj_set_style_bg_opa(s_confirm, LV_OPA_70, 0);
+  lv_obj_add_flag(s_confirm, LV_OBJ_FLAG_CLICKABLE);  // a tap outside the card = cancel
+  lv_obj_add_event_cb(s_confirm, [](lv_event_t* e) {
+    if (lv_event_get_target(e) == s_confirm) closeConfirm();
+  }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(s_confirm, [](lv_event_t* e) {
+    if (lv_event_get_target(e) == s_confirm) s_confirm = nullptr;
+  }, LV_EVENT_DELETE, nullptr);
+  lv_obj_t* card = box(s_confirm, 320, 176);
+  lv_obj_center(card);
+  lv_obj_set_style_radius(card, 28, 0);
+  lv_obj_set_style_bg_color(card, theme::card(), 0);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(card, 1, 0);
+  lv_obj_set_style_border_color(card, theme::cardEdge(), 0);
+  lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // taps on the card do not close it
+  lv_obj_t* q = fitLabel(card, i18n::tr("Replace the loaded recipe?"), theme::sans20(), theme::text(), 280, 2, 0);
+  lv_obj_set_style_text_align(q, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_align(q, LV_ALIGN_TOP_MID, 0, 26);
+  auto thin = [&](const char* t, lv_color_t c, int x, lv_event_cb_t cb) {
+    lv_obj_t* b = outlinePill(card, i18n::tr(t), c, 128, 64, cb, nullptr);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, x, -18);
+    return b;
+  };
+  thin("CANCEL", theme::dim(), -72, [](lv_event_t*) { closeConfirm(); });
+  thin("REPLACE", theme::text(), 72, [](lv_event_t*) {
+    closeConfirm();
+    doSend(/*replace=*/true);
+  });
 }
 
 #if XB_ALLOW_BYPASS_ACK
@@ -403,6 +447,10 @@ void ackCb(lv_event_t* e) {
 void send(lv_event_t* e) {
   if (!xb::recipeSendable(g.recipe)) return;
   s_pendingNoGrind = lv_event_get_user_data(e) != nullptr;
+  if (g.m.canOverride) {  // armed with a recipe that has not started: confirm the replace first
+    showReplaceConfirm(lv_obj_get_screen(lv_event_get_target(e)));
+    return;
+  }
 #if XB_ALLOW_BYPASS_ACK
   if (g.recipe.needsBypassAck) {
     static const char* btns[] = {"BREW WITHOUT", "CANCEL", ""};
@@ -567,7 +615,9 @@ void build(lv_obj_t* scr) {
   s_reason = fitLabel(foot, "", theme::dotoLabel(), theme::warn(), 300, 1, 1);
   lv_obj_set_style_text_align(s_reason, LV_TEXT_ALIGN_CENTER, 0);
   gap(foot, kGapMid);
-  s_send = pill(foot, i18n::tr(r.grinderOn ? "SEND" : "SEND TO MACHINE"), theme::text(), theme::onAccent(), 240, 64,
+  s_sendText = r.grinderOn ? "SEND" : "SEND TO MACHINE";
+  s_confirm = nullptr;
+  s_send = pill(foot, i18n::tr(s_sendText), theme::text(), theme::onAccent(), 240, 64,
                 send, nullptr);
   s_noGrind = nullptr;
   if (r.grinderOn) {
@@ -671,7 +721,10 @@ void build(lv_obj_t* scr) {
 void update() {
   const bool ok = xb::recipeSendable(g.recipe);
   const char* why = nullptr;
+  // XS-6: armed (0x1F) with a recipe that has not started - this one may replace it
+  const bool replace = ok && g.m.canOverride;
   if (!ok) why = xb::unsendableText(g.recipe.unsendable);
+  else if (replace) why = nullptr;
   else if (g.m.load != xb::LoadState::None) why = "MACHINE BUSY";
   else if (!g.m.canLoad) {
     switch (xb::LoadFail(g.m.loadBlock)) {
@@ -690,6 +743,7 @@ void update() {
     snprintf(whyBuf, sizeof whyBuf, i18n::tr("MACHINE NOT IDLE (%s)"), sn);
     why = whyBuf;
   }
+  setText(lv_obj_get_child(s_send, 0), replace ? "REPLACE" : s_sendText);
   setPillEnabled(s_send, why == nullptr);
   if (s_noGrind) setPillEnabled(s_noGrind, why == nullptr);
   setText(s_reason, why ? why : "");

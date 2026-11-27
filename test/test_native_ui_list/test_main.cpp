@@ -78,7 +78,11 @@ const char* display(const char* txt, const lv_font_t* font, char* buf, size_t ca
 }  // namespace i18n
 
 bool postNet(NetCmdType, const char*) { return true; }
-bool postMachine(MachineCmdType, uint32_t, bool, uint32_t, bool) { return true; }
+static int g_loads = 0, g_replaces = 0;  // LoadRecipe commands posted by the detail screen
+bool postMachine(MachineCmdType t, uint32_t, bool, uint32_t, bool, bool replace) {
+  if (t == MachineCmdType::LoadRecipe) { ++g_loads; g_replaces += replace; }
+  return true;
+}
 
 namespace ui {
 State g;
@@ -850,6 +854,86 @@ static void test_rim_flush_geometry() {
   TEST_ASSERT_TRUE(ui::kScrollArcW >= 2 && ui::kScrollArcR - ui::kScrollArcW > 200);
 }
 
+// ---------------------------------------------------------------- XS-6 replace
+static lv_obj_t* findBtnShowing(lv_obj_t* o, const char* t) {
+  if (lv_obj_check_type(o, &lv_btn_class) && labelShows(o, t) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return o;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (lv_obj_t* r = findBtnShowing(lv_obj_get_child(o, i), t)) return r;
+  return nullptr;
+}
+
+// Armed (0x1F) with a recipe that has not started: SEND reads REPLACE / 바꾸기, is enabled, and asks
+// "Replace the loaded recipe?" before posting LoadRecipe(replace = true). Brewing (not
+// overridable) keeps MACHINE BUSY / 머신 사용 중 and the normal label.
+static void test_detail_replace() {
+  for (i18n::Lang lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    g_lang = lang;
+    const bool ko = lang == i18n::Lang::Ko;
+    xb::Recipe r = recipe(700, "Colombia Potosi Tres Dragones", 2);
+    r.grinderOn = true;
+    r.grind = 55;
+    r.rpm = 100;
+    for (int i = 0; i < r.pourCount; ++i) { r.pours[i].tempC = 93; r.pours[i].flow10 = 30; r.pours[i].pattern = 2; }
+    ui::g.recipe = r;
+    ui::g.haveRecipe = true;
+    ui::g.m = MachineSnapshot{};
+    ui::g.m.link = LinkUi::Ready;
+    ui::g.m.stateKnown = true;
+    ui::g.m.state = 0x1F;
+    ui::g.m.load = xb::LoadState::Armed;
+    ui::g.m.canOverride = true;
+    ui::go(ui::Scr::Detail);
+    ui::detailUpdate();
+    lv_refr_now(nullptr);
+    const char* rep = i18n::tr("REPLACE");
+    TEST_ASSERT_EQUAL_STRING(ko ? "\xEB\xB0\x94\xEA\xBE\xB8\xEA\xB8\xB0" : "REPLACE", rep);  // 바꾸기
+    lv_obj_t* send = findBtnShowing(ui::g_screen, rep);
+    TEST_ASSERT_NOT_NULL(send);
+    TEST_ASSERT_FALSE(lv_obj_has_state(send, LV_STATE_DISABLED));
+    TEST_ASSERT_FALSE(labelShows(ui::g_screen, i18n::tr("MACHINE BUSY")));
+    dump(ko ? "detail_replace_ko" : "detail_replace_en");
+    // tap: a confirm, nothing posted yet
+    const int loads0 = g_loads;
+    lv_event_send(send, LV_EVENT_CLICKED, nullptr);
+    lv_refr_now(nullptr);
+    TEST_ASSERT_EQUAL(loads0, g_loads);
+    const char* q = i18n::tr("Replace the loaded recipe?");
+    TEST_ASSERT_EQUAL_STRING(ko ? "\xEC\x98\xAC\xEB\xA0\xA4\xEB\x91\x94 \xEB\xA0\x88\xEC\x8B\x9C\xED\x94\xBC\xEB\xA5\xBC "
+                                  "\xEB\xB0\x94\xEA\xBF\x80\xEA\xB9\x8C\xEC\x9A\x94?" : "Replace the loaded recipe?", q);
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, q));
+    lv_obj_t* overlay = lv_obj_get_child(ui::g_screen, int32_t(lv_obj_get_child_cnt(ui::g_screen)) - 1);
+    TEST_ASSERT_TRUE(labelShows(overlay, q));
+    checkView(overlay, 0, 479, ko ? "KO replace confirm" : "EN replace confirm");  // inside 220, no overlap
+    dump(ko ? "detail_replace_confirm_ko" : "detail_replace_confirm_en");
+    // CANCEL closes it, nothing posted
+    lv_obj_t* cancel = findBtnShowing(overlay, i18n::tr("CANCEL"));
+    TEST_ASSERT_NOT_NULL(cancel);
+    lv_event_send(cancel, LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_FALSE(labelShows(ui::g_screen, q));
+    TEST_ASSERT_EQUAL(loads0, g_loads);
+    // again, and REPLACE posts LoadRecipe with replace = true
+    send = findBtnShowing(ui::g_screen, rep);
+    lv_event_send(send, LV_EVENT_CLICKED, nullptr);
+    overlay = lv_obj_get_child(ui::g_screen, int32_t(lv_obj_get_child_cnt(ui::g_screen)) - 1);
+    const int rep0 = g_replaces;
+    lv_event_send(findBtnShowing(overlay, rep), LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_EQUAL(loads0 + 1, g_loads);
+    TEST_ASSERT_EQUAL(rep0 + 1, g_replaces);
+    // brewing / started: not overridable -> the existing busy message, the normal label
+    ui::g.m.canOverride = false;
+    ui::g.m.state = 0x23;
+    ui::g.m.load = xb::LoadState::Brewing;
+    ui::go(ui::Scr::Detail);
+    ui::detailUpdate();
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, i18n::tr("MACHINE BUSY")));
+    TEST_ASSERT_NULL(findBtnShowing(ui::g_screen, rep));
+    lv_obj_t* normal = findBtnShowing(ui::g_screen, i18n::tr("SEND"));
+    TEST_ASSERT_NOT_NULL(normal);
+    TEST_ASSERT_TRUE(lv_obj_has_state(normal, LV_STATE_DISABLED));
+  }
+  ui::g.m = MachineSnapshot{};
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -868,5 +952,6 @@ int main(int, char**) {
   RUN_TEST(test_long_titles_are_not_truncated);
   RUN_TEST(test_detail_layout_for_every_synced_recipe);
   RUN_TEST(test_rim_flush_geometry);
+  RUN_TEST(test_detail_replace);
   return UNITY_END();
 }

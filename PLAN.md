@@ -461,6 +461,15 @@ only with the grinder off (XBRW `Math.min`), with the grinder on it stays unsend
 byte below the real ratio made the machine skip grinding). Tea sends the cloud ratio `grandWater × 10`
 (HomoLand tea suffix), saturated at 255 (the capture carried 255 for 1:54 and brewed).
 
+**Replace an armed recipe (XS-6).** While the machine is armed (0x1F) with a recipe that has not
+started (no brew event, no pause: 0x1F is also a paused brew), SEND reads REPLACE and, after a
+confirm, cancels it with our existing user cancel - 40519 (12 bytes, byte-exact with the app capture
+quoted in HomoLand `build_cancel`), then 8022, the 16-byte 40519 retry at 5 s - exactly XBRW
+`cancelBrew` / `sendHome`; XBRW only loads from IDLE / COMPLETE / READY (`STARTABLE`) and HomoLand's
+`device-safety.md` says not to replace an armed recipe without the cancel. The new recipe is loaded
+by the unchanged path only after an observed idle (<= 15 s, else "COULD NOT REPLACE THE LOADED
+RECIPE"); leaving the screen abandons it. `MachineFsm::canOverride` refuses every other state.
+
 ### 4.5 Load flow ("send recipe → approve on machine") — port of `client.py: XBloomClient.load_recipe`
 
 **Session start (once per connection, not per load):** subscribe `ffe2` → `A4` → wait ≤ 1 s for a state

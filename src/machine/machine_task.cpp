@@ -217,7 +217,8 @@ void translate(const xb::FsmEvent& e) {
 // ---- XS-5: link freshness, pull-down refresh, SEND that first brings the machine back
 xb::LinkWatch s_watch;
 bool s_reconnecting = false;       // we dropped the link on purpose (stale / refresh / pre-send)
-uint32_t s_readyAt = 0;            // when the session became Ready (0 = not ready)
+uint32_t s_readyAt = 0;
+uint32_t s_overrideId = 0;         // XS-6: the recipe that replaces the armed one            // when the session became Ready (0 = not ready)
 bool s_refreshPending = false;     // Home pull-down: until the link + a state are back
 uint32_t s_refreshAt = 0;
 bool s_pending = false;            // a SEND held until the link / a woken machine is back
@@ -455,6 +456,11 @@ void task(void*) {
           break;
         case MachineCmdType::RefreshInfo: fsm.requestRefreshInfo(now); break;
         case MachineCmdType::Acknowledge:
+          if (fsm.overriding()) {  // left during the replace: the cancel stands, nothing is staged
+            fsm.abortOverride();
+            Serial.printf("[machine] override: abandoned - %u not staged\n", unsigned(s_overrideId));
+            s_overrideId = 0;
+          }
           fsm.acknowledgeOutcome();
           s_preFail = xb::LoadFail::None;
           if (s_pending) {  // the user left the send screen: never load behind their back
@@ -489,6 +495,25 @@ void task(void*) {
             Serial.printf("[machine] load %u NO GRIND (8004)\n", unsigned(r.id));
           }
           s_preFail = xb::LoadFail::None;
+          if (c.replace) {
+            // XS-6: the user confirmed REPLACE. Only an armed, unstarted recipe (0x1F, no brew or
+            // pause seen) is cancelled (40519, 8022), then the new one is staged after idle.
+            xb::LoadFail why;
+            if (!radio::tryAcquireForLoad()) {
+              postAppEvent(AppEvtType::Busy, 2, 0, "Sync in progress");
+              break;
+            }
+            Serial.printf("[machine] override: cancel armed %u -> %u (state 0x%02X)\n", unsigned(s_loadedId),
+                          unsigned(r.id), unsigned(fsm.state()));
+            if (fsm.requestOverride(r, now, why)) {
+              s_overrideId = r.id;
+            } else {
+              Serial.printf("[machine] override refused: %s - nothing sent\n", xb::loadFailText(why));
+              radio::release(radio::Owner::Machine);
+              postAppEvent(AppEvtType::LoadFailed, uint8_t(why));
+            }
+            break;
+          }
           if (fsm.freshIdle(now, xb::LinkWatch::kQuietMs)) {
             startLoad(r, now);
           } else {
@@ -641,6 +666,8 @@ void task(void*) {
       s.reconnecting = s_reconnecting || s_watch.stale();
       s.preparingSend = s_pending;
       s.rxAgeMs = fsm.lastRxAt() ? now - fsm.lastRxAt() : 0;
+      s.canOverride = fsm.canOverride() && !s_pending && !radio::portalUp();
+      s.overriding = fsm.overriding();
       xQueueOverwrite(g_q.machineSnap, &s);
     }
     for (size_t i = 0; i < nev; ++i) {
@@ -648,7 +675,11 @@ void task(void*) {
         Serial.printf("[machine] load failed: %s\n", xb::loadFailText(xb::LoadFail(evs[i].arg)));
       else if (evs[i].type == xb::FsmEvt::StateChanged)
         Serial.printf("[machine] state -> 0x%02X\n", unsigned(evs[i].arg));
-      else if (evs[i].type == xb::FsmEvt::LoadArmed)
+      else if (evs[i].type == xb::FsmEvt::OverrideStaging) {
+        Serial.printf("[machine] override: staging %u (armed recipe cleared)\n", unsigned(s_overrideId));
+        s_loadedId = s_overrideId;
+        s_overrideId = 0;
+      } else if (evs[i].type == xb::FsmEvt::LoadArmed)
         Serial.println("[machine] recipe armed - press the button on the machine to brew");
       translate(evs[i]);
     }

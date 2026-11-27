@@ -38,6 +38,7 @@ enum class LoadFail : uint8_t {
   StageDose, StageCup, LinkLost, NotLoaded,
   RxLost,   // a notification was lost before any staging frame: nothing staged, try again
   NoResponse,  // XS-5: the link / a woken machine did not come back before a SEND (nothing sent)
+  OverrideFailed,  // XS-6: the armed recipe was not cleared (no idle after the cancel): nothing staged
 };
 const char* loadFailText(LoadFail f);
 
@@ -47,6 +48,7 @@ enum class FsmEvt : uint8_t {
   LinkReady, LinkUnsupported, LinkDown, StateChanged, InfoUpdated,
   LoadStep, LoadArmed, LoadFailed, LoadAmbiguous, LoadNotLoaded,
   BrewStarted, BrewTerminal, CancelConfirmed, CancelNotConfirmed, CancelLinkLost,
+  OverrideStaging,  // XS-6: the armed recipe was cleared (idle seen); the new load starts now
 };
 
 struct FsmEvent {
@@ -74,6 +76,7 @@ struct FsmTimings {
   uint32_t ackFloorMs = 400;      // PLAN §4.5; set floor = ceiling = 2000 for the fixed-gap remedy
   uint32_t ackCeilMs = 2000;
   uint32_t armWaitMs = 10000;
+  uint32_t overrideIdleMs = 15000;  // cancel -> idle before a replacing load (cancel retry is at 5 s)
   uint32_t interCmdMs = 400;
   uint32_t cancelAckMs = 1000;
   uint32_t cancelConfirmMs = 5000;
@@ -103,6 +106,14 @@ class MachineFsm {
 
   bool requestLoad(const Recipe& r, uint32_t now, LoadFail& why);
   bool requestCancel(uint32_t now);
+  // XS-6 override: replace a recipe that is loaded on the machine but NOT started. Allowed only in
+  // the armed state 0x1F with no brew activity and no pause seen (0x1F is also a paused brew).
+  // Sequence = XBRW Machine.ts cancelBrew/sendHome (40519 then 8022; our cancel path, with its
+  // 16-byte retry), then an observed idle (<= overrideIdleMs), then the unchanged requestLoad.
+  bool canOverride(LoadFail* why = nullptr) const;
+  bool requestOverride(const Recipe& r, uint32_t now, LoadFail& why);
+  bool overriding() const { return overriding_; }
+  void abortOverride();  // the user left: the new recipe is never staged
   bool requestRefreshInfo(uint32_t now);
   // Link-silence probe (XS-5): 40521 only, never 8100 (which beeps); session phase only.
   bool requestInfoProbe(uint32_t now);
@@ -198,6 +209,9 @@ class MachineFsm {
   size_t mtu_ = 23;
   bool stateKnown_ = false;
   bool asleep_ = false;
+  bool overriding_ = false;
+  Recipe overrideRecipe_{};
+  uint32_t overrideAt_ = 0;
   uint32_t lastRxAt_ = 0;
   bool machineBrewStarted_ = false;  // safety signal independent of the lossy UI event queue
   uint8_t brewStartedState_ = 0;

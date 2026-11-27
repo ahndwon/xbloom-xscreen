@@ -257,6 +257,10 @@ inline constexpr Pair kKo[] = {
   // ---- load failures (xb::loadFailText)
   {"MACHINE NOT READY", "머신 준비 안 됨"},
   {"MACHINE NOT RESPONDING", "머신 응답 없음"},
+  {"REPLACE", "바꾸기"},
+  {"Replace the loaded recipe?", "올려둔 레시피를 바꿀까요?"},
+  {"REPLACING", "바꾸는 중"},
+  {"COULD NOT REPLACE THE LOADED RECIPE", "올려둔 레시피를 바꾸지 못함"},
   {"SLEEPING", "절전 중"},
   {"RECONNECTING", "다시 연결 중"},
   {"WAKING THE MACHINE", "머신 깨우는 중"},

@@ -112,7 +112,7 @@ size_t rxLog(RxLogEntry*, size_t) { return 0; }
 }  // namespace machine
 
 bool postNet(NetCmdType, const char*) { return true; }
-bool postMachine(MachineCmdType, uint32_t, bool, uint32_t, bool) { return true; }
+bool postMachine(MachineCmdType, uint32_t, bool, uint32_t, bool, bool) { return true; }
 
 namespace ui {
 State g;

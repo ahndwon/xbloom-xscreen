@@ -171,6 +171,9 @@ void update() {
       } else if (s_override[0]) {
         txt = s_override;
         col = theme::warn();
+      } else if (m.overriding) {  // XS-6: cancelling the armed recipe before the new one
+        txt = "REPLACING";
+        dotRingSet(s_ring, 0.1f, ac);
       } else if (m.preparingSend) {  // XS-5: the SEND is held until the machine is back
         txt = m.reconnecting || m.link != LinkUi::Ready ? "RECONNECTING" : "WAKING THE MACHINE";
         dotRingSet(s_ring, 0.1f, ac);
@@ -186,8 +189,15 @@ void update() {
       showBack = !m.canCancel;
       break;
   }
+  if (m.overriding) {  // XS-6: whatever the old recipe's load state says, this is a replace
+    stopBreath();
+    txt = "REPLACING";
+    col = theme::text();
+    showCancel = false;
+    showBack = false;
+  }
   lv_color_t cc;
-  const char* ct = cancelText(m.cancel, cc);
+  const char* ct = m.overriding ? nullptr : cancelText(m.cancel, cc);  // the replace's own cancel
   if (ct) {
     setText(s_cancelMsg, ct);
     setTextColor(s_cancelMsg, cc);

@@ -19,6 +19,7 @@ struct MachineCmd {
   bool bypassAcknowledged;  // only meaningful with XB_ALLOW_BYPASS_ACK
   uint32_t fingerprint;     // LoadRecipe: xb::recipeFingerprint of the recipe shown on Detail
   bool noGrind;             // LoadRecipe: one-shot send with the grinder off (stored recipe unchanged)
+  bool replace;             // LoadRecipe (XS-6): replace the armed, unstarted recipe (user confirmed)
 };
 
 // ---------------- UI / portal / machine -> Net
@@ -76,6 +77,8 @@ struct MachineSnapshot {
   bool reconnecting;              // the link was dropped on purpose (stale / refresh / pre-send)
   bool preparingSend;             // a SEND is waiting for the link / a woken machine
   uint32_t rxAgeMs;               // since the latest frame on this link
+  bool canOverride;               // XS-6: armed 0x1F, nothing started: SEND becomes REPLACE
+  bool overriding;                // XS-6: cancelling the armed recipe before the new load
 };
 
 enum class WifiUi : uint8_t { Off, Connecting, Up, Failed, Portal };
@@ -111,4 +114,4 @@ extern Queues g_q;
 void postAppEvent(AppEvtType t, uint8_t arg = 0, int16_t n = 0, const char* text = nullptr);
 bool postNet(NetCmdType t, const char* arg = nullptr);
 bool postMachine(MachineCmdType t, uint32_t recipeId = 0, bool bypassAck = false, uint32_t fingerprint = 0,
-                 bool noGrind = false);
+                 bool noGrind = false, bool replace = false);

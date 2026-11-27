@@ -25,6 +25,7 @@ const char* loadFailText(LoadFail f) {
     case LoadFail::NotLoaded: return "NOT LOADED";
     case LoadFail::RxLost: return "DATA LOST - TRY AGAIN";
     case LoadFail::NoResponse: return "MACHINE NOT RESPONDING";
+    case LoadFail::OverrideFailed: return "COULD NOT REPLACE THE LOADED RECIPE";
   }
   return "?";
 }
@@ -536,6 +537,51 @@ bool MachineFsm::requestCancel(uint32_t now) {
   return true;
 }
 
+bool MachineFsm::canOverride(LoadFail* why) const {
+  auto no = [&](LoadFail f) {
+    if (why) *why = f;
+    return false;
+  };
+  if (link_ != LinkState::Ready) return no(LoadFail::NotReady);
+  if (overriding_ || loadWriting() || refresh_ != Refresh::None) return no(LoadFail::Busy);
+  if (cancel_ == CancelState::Requested || cancel_ == CancelState::Retrying) return no(LoadFail::Busy);
+  // armed = 0x1F only: loaded, waiting for the machine's button. Every brewing / starting / tea
+  // state (0x10, 0x1E, 0x20, 0x22, 0x23, 0x3B, ...) and LOADING (0x1D) stay blocked.
+  if (!stateKnown_ || asleep_ || state_ != ST_ARMED) return no(LoadFail::NotIdle);
+  // 0x1F is also what a PAUSED brew reports (XBRW Machine.ts onState): only with no brew activity
+  // and no pause seen is it a loaded, unstarted recipe.
+  const BrewView v = tracker_.view(0);
+  if (v.active || v.paused || (v.phase != BrewPhase::Idle && v.phase != BrewPhase::Armed)) return no(LoadFail::NotIdle);
+  if (!(load_ == LoadState::None || load_ == LoadState::Armed || load_ == LoadState::Ambiguous))
+    return no(LoadFail::Busy);
+  if (why) *why = LoadFail::None;
+  return true;
+}
+
+bool MachineFsm::requestOverride(const Recipe& r, uint32_t now, LoadFail& why) {
+  if (!recipeSendable(r)) { why = LoadFail::Unsendable; return false; }
+  LoadFrames probe;
+  if (buildLoadFrames(r, probe) != BlobErr::Ok) { why = LoadFail::Unsendable; return false; }
+  if (probe.maxLen() + 3 > mtu_) { why = LoadFail::TooLong; return false; }
+  if (!canOverride(&why)) return false;
+  tr("override: cancel armed recipe (state 0x%02X), then stage %u", unsigned(state_), unsigned(r.id));
+  overrideRecipe_ = r;
+  overrideAt_ = now;
+  overriding_ = true;
+  if (!requestCancel(now)) {
+    overriding_ = false;
+    why = LoadFail::OverrideFailed;
+    return false;
+  }
+  return true;
+}
+
+void MachineFsm::abortOverride() {
+  if (!overriding_) return;
+  overriding_ = false;
+  tr("override: abandoned (user left) - %u not staged", unsigned(overrideRecipe_.id));
+}
+
 bool MachineFsm::requestRefreshInfo(uint32_t now) {
   if (link_ == LinkState::Down || loadWriting() || refresh_ != Refresh::None) return false;
   if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen || sess_ == Sess::Home || sess_ == Sess::Info)
@@ -579,6 +625,31 @@ void MachineFsm::acknowledgeOutcome() {
 
 // ---------------------------------------------------------------- time
 void MachineFsm::tick(uint32_t now) {
+  if (overriding_) {
+    // XS-6: the cancel of the armed recipe is confirmed only by an observed idle; then the new
+    // recipe is loaded by the unchanged path (handshake, fresh idle, info, staging).
+    if (cancel_ == CancelState::Confirmed && stateKnown_ && isIdleState(state_)) {
+      overriding_ = false;
+      cancel_ = CancelState::None;
+      load_ = LoadState::None;
+      tracker_.reset();
+      tr("override: idle 0x%02X after %u ms - staging %u", unsigned(state_), unsigned(now - overrideAt_),
+         unsigned(overrideRecipe_.id));
+      push(FsmEvt::OverrideStaging);
+      updateGate();
+      LoadFail w;
+      if (!requestLoad(overrideRecipe_, now, w)) {
+        lastFail_ = w;
+        push(FsmEvt::LoadFailed, uint8_t(w));
+      }
+    } else if (cancel_ == CancelState::NotConfirmed || cancel_ == CancelState::LinkLost || link_ == LinkState::Down ||
+               now - overrideAt_ >= t_.overrideIdleMs) {
+      overriding_ = false;
+      tr("override: no idle after the cancel (%u ms) - nothing staged", unsigned(now - overrideAt_));
+      lastFail_ = LoadFail::OverrideFailed;
+      push(FsmEvt::LoadFailed, uint8_t(LoadFail::OverrideFailed));
+    }
+  }
   if (link_ != LinkState::Down) {
     if (sess_ == Sess::IdleSeen) {
       // Every frame queued so far has been consumed and the latest state is still idle.

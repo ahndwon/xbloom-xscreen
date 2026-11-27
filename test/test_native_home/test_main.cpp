@@ -87,7 +87,7 @@ size_t rxLog(RxLogEntry*, size_t) { return 0; }
 
 bool postNet(NetCmdType, const char*) { return true; }
 static std::vector<MachineCmdType> g_cmds;  // commands Home posted to the machine task
-bool postMachine(MachineCmdType t, uint32_t, bool, uint32_t, bool) {
+bool postMachine(MachineCmdType t, uint32_t, bool, uint32_t, bool, bool) {
   g_cmds.push_back(t);
   return true;
 }
