@@ -618,6 +618,8 @@ void build(lv_obj_t* scr) {
     add(v);
   }
   if (r.model == 2) add(i18n::tr("ORIGINAL"));
+  // tea is uploaded (4513) and never started by us; starting it from the machine is unverified
+  if (r.cupType == 4) add(i18n::tr("TEA: START ON THE MACHINE (UNTESTED)"));
   if (*warn) {
     gap(s_col, kGapMid);
     lv_obj_t* w = fitLabel(s_col, warn, theme::dotoLabel(), theme::muted(), kKvW, 2, 1);

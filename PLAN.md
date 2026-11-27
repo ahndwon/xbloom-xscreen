@@ -448,11 +448,18 @@ reason). Nothing is truncated and nothing is silently altered.
 Revision 1 clamped rpm and summed only Σml; both are replaced by the table. Any remap that *is* applied
 (BP→99) is visible before the user sends. Product gates after the table: tea stays view-only (XBRW brews
 it with 4513/4512, not implemented here); original-model (adaptedModel 2) recipes are sendable as XBRW
-sends them (their grind number is on the original's scale; the detail screen notes ORIGINAL). Tea is checked before the coffee ratio rule and stays view-only: the official app starts tea from
-the app (tea upload `4513`, then the tea execute code, now in `forbidden_codes.h` and the build
-scanner); no source shows a loaded tea started on the machine. A coffee ratio above 25.5 stays
-unsendable: sources disagree on the byte (XBRW ceil + clamp at 255, HomoLand / BLE-py `round & 0xFF`
-wrap) and none states the machine's behaviour there.
+sends them (their grind number is on the original's scale; the detail screen notes ORIGINAL). **Tea (XS-4 phase 2)** is sent as an *upload only*: A4, A6 (no bypass, dose), then `4513` with the
+tea blob; no cup frame (XBRW `brewOnce`), and never the tea execute code (`4512`, in
+`forbidden_codes.h`, the TX gate and the build scanner). The blob is XBRW's `encodeTeaBlob`
+(steep bytes `[(-s % 60) & 0xFF, min × 32]`, first steep byte 6 = 120, grind `0xFE`) and matches
+byte-for-byte the 2026-10-16 three-steep capture that brewed on hardware. The load is complete on the
+`4513` acknowledgement (HomoLand `load_tea_recipe`); the machine holds the tea on its pre-start
+screen. **Unverified:** whether the machine's own control starts a loaded tea - every source starts it
+from the app with `4512`. Tea limits (XBRW): 1-3 steeps, ≤ 90 ml each, dose ≤ 10 g.
+**Ratio byte:** coffee keeps `ceil(10 × water / dose)` (unchanged); above 25.5 it saturates at 255
+only with the grinder off (XBRW `Math.min`), with the grinder on it stays unsendable (XBRW: a ratio
+byte below the real ratio made the machine skip grinding). Tea sends the cloud ratio `grandWater × 10`
+(HomoLand tea suffix), saturated at 255 (the capture carried 255 for 1:54 and brewed).
 
 ### 4.5 Load flow ("send recipe → approve on machine") — port of `client.py: XBloomClient.load_recipe`
 

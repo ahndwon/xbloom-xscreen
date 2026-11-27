@@ -27,9 +27,9 @@ void setUp() {}
 void tearDown() {}
 
 static void test_allowlist_is_exactly_the_command_set() {
-  const uint16_t expected[] = {CMD_HANDSHAKE, CMD_INFO_REQUEST, CMD_STATUS_QUERY, CMD_BYPASS_DOSE,
-                               CMD_SET_CUP,   CMD_POURS_GRIND,  CMD_POURS_NO_GRIND, CMD_CANCEL};
-  TEST_ASSERT_EQUAL(8, kAllowlistSize);
+  const uint16_t expected[] = {CMD_HANDSHAKE, CMD_INFO_REQUEST, CMD_STATUS_QUERY,   CMD_BYPASS_DOSE, CMD_SET_CUP,
+                               CMD_POURS_GRIND, CMD_POURS_NO_GRIND, CMD_TEA_UPLOAD, CMD_CANCEL};
+  TEST_ASSERT_EQUAL(9, kAllowlistSize);
   for (uint16_t c : expected) {
     bool found = false;
     for (size_t i = 0; i < kAllowlistSize; ++i) found |= kAllowlist[i].code == c;
@@ -41,6 +41,24 @@ static void test_allowlist_is_exactly_the_command_set() {
   TEST_ASSERT_EQUAL_HEX16(0x9E46, forbidden::PAUSE);
   TEST_ASSERT_EQUAL_HEX16(0x9E4C, forbidden::RESUME);
   TEST_ASSERT_EQUAL_HEX16(0x11A0, forbidden::TEA_EXECUTE);  // 4512 tea execute (start)
+}
+
+// 4513 (tea UPLOAD, XBRW brewOnce / HomoLand load_tea_recipe) is allowed only while staging a
+// load, like the coffee pours frames; 4512 (tea execute = start) stays forbidden everywhere.
+static void test_tea_upload_only_while_staging() {
+  TxFrame f;
+  const uint8_t blob[3] = {0, 0xFE, 0xFF};
+  TEST_ASSERT_TRUE(buildFrame(CMD_TEA_UPLOAD, 1, blob, sizeof blob, f));
+  for (int p = 0; p <= int(GatePhase::Cancelling); ++p) {
+    FakeTransport t;
+    TxGate g(t);
+    g.setMtu(517);
+    g.setPhase(GatePhase(p));
+    g.observeState(0x01);
+    const TxResult r = g.write(f.bytes, f.len);
+    if (GatePhase(p) == GatePhase::Staging) TEST_ASSERT_EQUAL(int(TxResult::Sent), int(r));
+    else TEST_ASSERT_NOT_EQUAL(int(TxResult::Sent), int(r));
+  }
 }
 
 // 4512 (tea execute, XBRW Machine.ts brewOnce: the tea commit) is a start code: refused in every
@@ -167,6 +185,7 @@ static void test_state_dependent_writes_require_drained_rx_at_transport() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_tea_execute_refused_in_every_phase);
+  RUN_TEST(test_tea_upload_only_while_staging);
   RUN_TEST(test_allowlist_is_exactly_the_command_set);
   RUN_TEST(test_forbidden_frames_refused_in_every_phase);
   RUN_TEST(test_unknown_and_malformed_refused);

@@ -198,6 +198,43 @@ static void test_happy_path_arms_and_writes_nothing_more() {
   TEST_ASSERT_EQUAL(0, h.fsm.tracker().view(h.now).pourIndex);
 }
 
+// Tea: A4 .. A6, then 4513 straight after the dose ACK (no cup frame), loaded on the 4513 ACK
+// (HomoLand client.py load_tea_recipe waits for the command echo only); nothing more is written,
+// in particular no start code: the machine holds the tea on its pre-start screen.
+static void test_tea_load_uploads_and_writes_nothing_more() {
+  RecipeInput in = baseInput();
+  in.cupType = 4;
+  in.dose = 5;
+  in.grinder = GrinderInput::Off;
+  in.pours[1].ml = 90;
+  in.pours[0].pattern = 0;
+  Recipe tea;
+  TEST_ASSERT_TRUE(buildRecipe(in, tea));
+  Harness h;
+  h.connectIdle();
+  LoadFail why;
+  TEST_ASSERT_TRUE(h.fsm.requestLoad(tea, h.now, why));
+  h.state(0x01);
+  h.advance(550);
+  h.state(0x01);
+  h.advance(2000);
+  h.info();
+  h.advance(50);
+  h.ack(CMD_BYPASS_DOSE);
+  h.advance(400);
+  h.ack(CMD_TEA_UPLOAD);
+  h.advance(100);
+  TEST_ASSERT_EQUAL(int(LoadState::Armed), int(h.fsm.loadState()));
+  TEST_ASSERT_TRUE(h.popUntil(FsmEvt::LoadArmed));
+  C expect = kSession;
+  expect.insert(expect.end(), {CMD_HANDSHAKE, CMD_STATUS_QUERY, CMD_INFO_REQUEST, CMD_BYPASS_DOSE, CMD_TEA_UPLOAD});
+  assertCodes(h, expect);
+  TEST_ASSERT_EQUAL(0u, h.countCode(CMD_SET_CUP));
+  h.advance(600000, 1000);  // ten minutes on the pre-start screen: still nothing written
+  assertCodes(h, expect);
+  TEST_ASSERT_FALSE(h.anyForbiddenSent());
+}
+
 static void test_ack_pacing_floor() {
   Harness h;
   h.connectIdle();
@@ -807,6 +844,7 @@ static void test_terminal_result_is_frozen_with_seq() {
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_tea_load_uploads_and_writes_nothing_more);
   RUN_TEST(test_session_start_idle);
   RUN_TEST(test_session_start_non_idle_sends_nothing_more);
   RUN_TEST(test_session_start_no_state_never_sends_home);

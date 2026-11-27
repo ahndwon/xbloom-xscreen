@@ -33,7 +33,7 @@ bool plausibleGrams(float g) { return std::isfinite(g) && g >= 0.0f && g <= 2000
 
 static bool isOurCommand(uint16_t c) {
   return c == CMD_HANDSHAKE || c == CMD_STATUS_QUERY || c == CMD_BYPASS_DOSE || c == CMD_SET_CUP ||
-         c == CMD_POURS_GRIND || c == CMD_POURS_NO_GRIND || c == CMD_CANCEL;
+         c == CMD_POURS_GRIND || c == CMD_POURS_NO_GRIND || c == CMD_TEA_UPLOAD || c == CMD_CANCEL;
 }
 
 Notification parseNotification(const RxFrame& f) {

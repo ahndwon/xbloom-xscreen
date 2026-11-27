@@ -114,8 +114,8 @@ static void test_bypass_tea_original() {
   TEST_ASSERT_EQUAL(40, r.bypassMl);
   TEST_ASSERT_EQUAL(85, r.bypassTempC);
   TEST_ASSERT_FALSE(r.needsBypassAck);
-  r = mapStr(J_ROW_TEA);
-  TEST_ASSERT_EQUAL(int(Unsendable::Tea), int(r.unsendable));
+  r = mapStr(J_ROW_TEA);  // tea is uploaded now; this fixture's 200 ml steep is over 90 ml
+  TEST_ASSERT_EQUAL(int(Unsendable::PourVolume), int(r.unsendable));
   r = mapStr(J_ROW_ORIGINAL);  // XBRW imports and brews adaptedModel 2 (cloudLibrary.ts, brewBlock)
   TEST_ASSERT_EQUAL(int(Unsendable::None), int(r.unsendable));
   TEST_ASSERT_EQUAL(2, r.model);  // kept, so the detail screen still notes ORIGINAL
@@ -254,23 +254,24 @@ static void test_cache_relaxed_reasons() {
   Recipe a = mapStr(J_ROW_OK);
   TEST_ASSERT_TRUE(recipeSendable(a));
   for (Unsendable u : {Unsendable::VesselUnqualified, Unsendable::OriginalModel, Unsendable::Bypass,
-                       Unsendable::Dose, Unsendable::PourTemp, Unsendable::Flow}) {
+                       Unsendable::Tea, Unsendable::Ratio, Unsendable::Dose, Unsendable::PourTemp,
+                       Unsendable::Flow}) {
     Recipe old = a;
     old.unsendable = u;
     std::vector<Recipe> out;
     const std::string c = encodeCache(5, 1, {old});
     TEST_ASSERT_TRUE(decodeCache(c.data(), c.size(), 5, out));
     TEST_ASSERT_EQUAL(1, int(out.size()));
-    const bool upgraded =
-        u == Unsendable::VesselUnqualified || u == Unsendable::OriginalModel || u == Unsendable::Bypass;
+    const bool upgraded = u == Unsendable::VesselUnqualified || u == Unsendable::OriginalModel ||
+                          u == Unsendable::Bypass || u == Unsendable::Tea || u == Unsendable::Ratio;
     TEST_ASSERT_EQUAL_MESSAGE(int(upgraded ? Unsendable::None : u), int(out[0].unsendable), unsendableText(u));
   }
   Recipe tea = mapStr(J_ROW_TEA);  // a re-check still applies the rules that remain
-  tea.unsendable = Unsendable::VesselUnqualified;
+  tea.unsendable = Unsendable::Tea;
   std::vector<Recipe> out;
   const std::string c = encodeCache(5, 1, {tea});
   TEST_ASSERT_TRUE(decodeCache(c.data(), c.size(), 5, out));
-  TEST_ASSERT_EQUAL(int(Unsendable::Tea), int(out[0].unsendable));
+  TEST_ASSERT_EQUAL(int(Unsendable::PourVolume), int(out[0].unsendable));  // TEA cleared, 200 ml tea is not
 }
 
 // The user's official-app recipes 1773643 "Cold brew NG— 16g 200ml v1" and 1773536 "Hot Bloom + RT —
@@ -322,10 +323,11 @@ static void test_room_temperature_recipes() {
 // The five recipes the last device sync still blocked, in their synced shapes (cup / dose / temps
 // from the [sync] log; pattern 1 = the centre pours the log reported). After XS-4:
 //  480894 "물 테스트"      cup 3, 1 pour 85 C, bypass  -> sendable (bypass sent in 8102)
-//  423951 "호지차 360"     cup 4, centre pours        -> TEA (centre no longer blocks; tea does)
-//  418306 "Eucalyptus Tea" cup 4, centre pours        -> TEA
-//  413984 "호지차"         cup 4, centre pours        -> TEA
-//  418266 "60s 60s"        cup 4, dose 3, 1:40        -> TEA (tea is checked before the coffee ratio)
+//  423951 "호지차 360"     cup 4, centre pours        -> sendable (tea upload 4513, XS-4 phase 2)
+//  418306 "Eucalyptus Tea" cup 4, centre pours        -> sendable
+//  413984 "호지차"         cup 4, centre pours        -> sendable
+//  418266 "60s 60s"        cup 4, dose 3, 1:40        -> sendable (tea ratio byte saturates at 255)
+// (pour volumes are not in the sync log; 60 ml steeps stand in, within the 90 ml tea limit)
 static std::string row(uint32_t id, int cup, int dose, std::initializer_list<int> temps, int pattern, int ml,
                        const char* extra = "") {
   std::string j = "{\"tableId\":" + std::to_string(id) + ",\"theName\":\"R\",\"dose\":" + std::to_string(dose) +
@@ -345,13 +347,26 @@ static void test_previously_blocked_recipes() {
   TEST_ASSERT_EQUAL(50, water.bypassMl);
   for (auto [id, dose, t1, t2, t3] : {std::array<int, 5>{423951, 5, 85, 80, 75}, {418306, 3, 92, 88, 80}, {413984, 3, 85, 80, 92}}) {
     Recipe tea = mapStr(row(uint32_t(id), 4, dose, {t1, t2, t3}, 1, 60).c_str());
-    TEST_ASSERT_EQUAL_MESSAGE(int(Unsendable::Tea), int(tea.unsendable), unsendableText(tea.unsendable));
+    TEST_ASSERT_EQUAL_MESSAGE(int(Unsendable::None), int(tea.unsendable), unsendableText(tea.unsendable));
+    LoadFrames f;
+    TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(tea, f)));
+    TEST_ASSERT_EQUAL_HEX16(CMD_TEA_UPLOAD, f.frames[3].code());
     TEST_ASSERT_EQUAL(int(Pattern::Center), tea.pours[0].pattern);
   }
   Recipe sixty = mapStr(row(418266, 4, 3, {92, 92}, 3, 60).c_str());  // 120 ml / 3 g = 1:40
-  TEST_ASSERT_EQUAL(int(Unsendable::Tea), int(sixty.unsendable));  // tea first: its true block
-  // the same ratio on a coffee cup is still blocked: no source states the byte above 25.5
-  TEST_ASSERT_EQUAL(int(Unsendable::Ratio), int(mapStr(row(1, 2, 3, {92, 92}, 3, 60).c_str()).unsendable));
+  TEST_ASSERT_EQUAL(int(Unsendable::None), int(sixty.unsendable));
+  TEST_ASSERT_EQUAL(255, sixty.ratioByte);  // 120 ml / 3 g = 40: saturates (no cloud ratio here)
+  // the same ratio on a coffee cup WITHOUT grinder saturates at 255 (XBRW); WITH the grinder it is
+  // still refused (a too-low ratio byte made the machine skip grinding, XBRW protocol.ts)
+  Recipe ng = mapStr(row(1, 2, 3, {92, 92}, 3, 60).c_str());
+  TEST_ASSERT_EQUAL(int(Unsendable::None), int(ng.unsendable));
+  TEST_ASSERT_EQUAL(255, ng.ratioByte);
+  Recipe gr = mapStr(row(1, 2, 3, {92, 92}, 3, 60, "\"isSetGrinderSize\":1,\"grinderSize\":50,\"rpm\":100,").c_str());
+  TEST_ASSERT_EQUAL(int(Unsendable::Ratio), int(gr.unsendable));
+  // the cloud's own ratio travels for tea: grandWater 12.5 -> byte 125
+  Recipe g125 = mapStr(row(2, 4, 3, {92, 92}, 3, 60, "\"grandWater\":12.5,").c_str());
+  TEST_ASSERT_EQUAL(int(Unsendable::None), int(g125.unsendable));
+  TEST_ASSERT_EQUAL(125, g125.ratioByte);
 }
 
 int main() {

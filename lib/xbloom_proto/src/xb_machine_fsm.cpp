@@ -630,6 +630,20 @@ bool MachineFsm::idleStillValid(uint32_t now) const {
   return stateKnown_ && isIdleState(state_) && !nonIdleSinceQuery_ && !tracker_.view(now).active;
 }
 
+// Step 7: the pours blob (8001 / 8004) or the tea upload (4513); the gate is still Staging here.
+void MachineFsm::sendBlob(uint32_t now) {
+  awaitAck_ = frames_.frames[3].code();
+  ackSeen_ = false;
+  armedStateSeen_ = false;
+  stepAt_ = now;
+  const bool ok = send(frames_.frames[3]);
+  load_ = LoadState::ArmWait;
+  step_ = 4;
+  push(FsmEvt::LoadStep, 4);
+  updateGate();
+  if (!ok) toAmbiguous();
+}
+
 void MachineFsm::beginStaging(uint32_t now) {
   load_ = LoadState::StageDose;
   step_ = 3;
@@ -733,7 +747,11 @@ void MachineFsm::loadTick(uint32_t now) {
       }
       break;
     case LoadState::StageDose:
-      if (ackSeen_ && dt >= t_.ackFloorMs) {
+      if (ackSeen_ && dt >= t_.ackFloorMs && frames_.frames[2].len == 0) {
+        // tea: no cup frame (xb_blob.h buildLoadFrames) - the blob follows the dose directly
+        if (!stateKnown_ && !(unknownLoad_ && gate_.unknownStagingOk())) { toAmbiguous(); return; }
+        sendBlob(now);
+      } else if (ackSeen_ && dt >= t_.ackFloorMs) {
         if (!stateKnown_ && !(unknownLoad_ && gate_.unknownStagingOk())) { toAmbiguous(); return; }
         awaitAck_ = CMD_SET_CUP;
         ackSeen_ = false;
@@ -747,22 +765,16 @@ void MachineFsm::loadTick(uint32_t now) {
     case LoadState::StageCup:
       if (ackSeen_ && dt >= t_.ackFloorMs) {
         if (!stateKnown_ && !(unknownLoad_ && gate_.unknownStagingOk())) { toAmbiguous(); return; }
-        awaitAck_ = frames_.frames[3].code();
-        ackSeen_ = false;
-        armedStateSeen_ = false;
-        stepAt_ = now;
-        const bool ok = send(frames_.frames[3]);  // gate is still Staging here
-        load_ = LoadState::ArmWait;
-        step_ = 4;
-        push(FsmEvt::LoadStep, 4);
-        updateGate();
-        if (!ok) toAmbiguous();
+        sendBlob(now);
       } else if (!ackSeen_ && dt >= t_.ackCeilMs) {
         failLoad(LoadFail::StageCup);
       }
       break;
     case LoadState::ArmWait:
-      if (ackSeen_ && armedStateSeen_) armedNow(now);
+      // A tea upload is complete on its acknowledgement: HomoLand xbloom-studio-brew client.py
+      // load_tea_recipe waits for the 4513 command echo only (its coffee load waits for ARMED),
+      // the machine then holds the tea on its pre-start screen. Coffee still needs ack + ARMED.
+      if (ackSeen_ && (armedStateSeen_ || frames_.frames[3].code() == CMD_TEA_UPLOAD)) armedNow(now);
       else if (dt >= t_.armWaitMs) toAmbiguous();
       break;
     default:

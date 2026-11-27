@@ -20,6 +20,11 @@ constexpr uint16_t CMD_SET_CUP        = 0x1FA8;  // 8104  set cup / stage temps 
 constexpr uint16_t CMD_POURS_GRIND    = 0x1F41;  // 8001  pours blob, grinder on
 constexpr uint16_t CMD_POURS_NO_GRIND = 0x1F44;  // 8004  pours blob, grinder off
 constexpr uint16_t CMD_CANCEL         = 0x9E47;  // 40519 cancel (user-initiated only)
+// Tea recipe UPLOAD (not start): XBRW library/machine/Machine.ts brewOnce sends it after 8100 /
+// 8102 for a tea recipe (protocol.ts encodeTeaBlob); HomoLand xbloom-studio-brew client.py
+// load_tea_recipe: "Upload a tea recipe and stop at the pre-start screen; never execute it."
+// The tea execute code that would start it is in forbidden_codes.h and never sent.
+constexpr uint16_t CMD_TEA_UPLOAD     = 0x11A1;  // 4513
 
 // ---- Notifications we decode ----
 constexpr uint16_t EVT_STATE          = 0x1F57;  // 8023  machine state byte

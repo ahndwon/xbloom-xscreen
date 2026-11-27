@@ -494,12 +494,15 @@ bool decodeItem(JsonVariantConst ov, xb::Recipe& out, const xb::ValidateOptions&
   xb::buildRecipe(in, out, opt);  // the cache is not trusted: every rule runs again
   // A stored reason is kept (never upgraded to sendable by a re-check): the cache holds narrowed
   // values (flow 3.54 is stored as 35, an invalid grinder as off) that could pass a rule the wide
-  // value failed. Except VESSEL, ORIGINAL and BYPASS, product gates dropped since: they are
+  // value failed. Except VESSEL, ORIGINAL, BYPASS, TEA and RATIO, gates relaxed since: they are
   // checked last, so a stored one means every numeric rule had passed, and the rules after them
   // (model, cup) re-run on lossless fields. DOSE / TEMPERATURE badges clear on the next sync.
   const xb::Unsendable stored = xb::Unsendable(int(u));
+  // TEA (now uploaded) and RATIO (tea ratio, no-grind saturation) are recorded only after every
+  // numeric rule passed, and the ratio / tea rules re-run on lossless fields (ml, dose, cup).
   const bool relaxed = stored == xb::Unsendable::VesselUnqualified || stored == xb::Unsendable::OriginalModel ||
-                       stored == xb::Unsendable::Bypass;  // bypass now sent: checked after every numeric rule
+                       stored == xb::Unsendable::Bypass || stored == xb::Unsendable::Tea ||
+                       stored == xb::Unsendable::Ratio;
   if (u != 0 && !relaxed) out.unsendable = stored;
   return true;
 }

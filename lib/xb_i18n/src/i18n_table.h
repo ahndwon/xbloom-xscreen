@@ -191,6 +191,7 @@ inline constexpr Pair kKo[] = {
   {"TIME", "시간"},
   {"TEMP", "온도"},
   {"RT", "상온"},  // the official app's room-temperature pour setting
+  {"TEA: START ON THE MACHINE (UNTESTED)", "차: 머신에서 시작 (미검증)"},
   {"RPM 120 (DEFAULT)", "RPM 120 (기본값)"},
   {"BP AS 99\xC2\xB0", "BP 99\xC2\xB0로 대체"},
   {"GRINDER OFF", "그라인더 끔"},

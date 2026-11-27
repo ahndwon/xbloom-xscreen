@@ -33,6 +33,8 @@ void buildPours(TxFrame& f, bool grinderOn, const uint8_t* blob, size_t n) {
   buildFrame(grinderOn ? CMD_POURS_GRIND : CMD_POURS_NO_GRIND, 1, blob, n, f);
 }
 
+void buildTeaUpload(TxFrame& f, const uint8_t* blob, size_t n) { buildFrame(CMD_TEA_UPLOAD, 1, blob, n, f); }
+
 void buildCancel(TxFrame& f) { buildFrame(CMD_CANCEL, 1, nullptr, 0, f); }
 
 void buildCancelAlt(TxFrame& f) {

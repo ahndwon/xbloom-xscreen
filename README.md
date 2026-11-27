@@ -83,6 +83,7 @@ Compile-time switches (all default to the safe setting):
 | Flag | Default | Meaning |
 |---|---|---|
 | `XB_SEND_BYPASS` | `1` | Bypass water is sent in `8102` as float volume (ml) + float temperature × 10 + dose (layout hardware-observed by XBRW, same in HomoLand's APK-decoded `build_a6`). 0 restores the old view-only rule. |
+| `XB_SEND_TEA` | `1` | Tea recipes are uploaded with `4513` (A4, A6, `4513`; no cup frame) and left on the machine's pre-start screen; the tea start code `4512` is forbidden. Starting a loaded tea from the machine's own control is **unverified**. 0 restores view-only tea. |
 | `XB_ALLOW_BYPASS_ACK` | `0` | Only with `XB_SEND_BYPASS=0`: send bypass recipes **without** the bypass after an acknowledgement screen. |
 | `XB_CENTER_POUR_QUALIFIED` | `1` | Centre pours are sent as `[pattern 0, vibration]`, independent bytes per the official app (HomoLand APK decode; the captured "single dot" `00 01` is centre + vibrate-before). 0 restores the old gate (PLAN R14). |
 | `XB_QUALIFIED_CUP_MASK` | `0x0F` | Coffee cup types that may be sent (bit n = cupType n). All four by default: cupType is not on the BLE wire, every cup gets the same frames (as XBRW). Narrow it to re-introduce a per-vessel gate. |

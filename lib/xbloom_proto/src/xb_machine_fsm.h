@@ -163,6 +163,7 @@ class MachineFsm {
   void onBrewEvent(const Notification& n, uint32_t now);
   void loadTick(uint32_t now);
   void beginStaging(uint32_t now);
+  void sendBlob(uint32_t now);
   bool idleStillValid(uint32_t now) const;
   void cancelTick(uint32_t now);
   void checkTracker(uint32_t now);

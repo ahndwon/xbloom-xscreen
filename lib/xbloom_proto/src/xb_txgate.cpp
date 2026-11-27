@@ -23,6 +23,7 @@ constexpr AllowRule kRules[] = {
     {CMD_SET_CUP,        G,        false,   false,        false,    true},   // 8104 staging
     {CMD_POURS_GRIND,    G,        false,   false,        false,    true},   // 8001 staging
     {CMD_POURS_NO_GRIND, G,        false,   false,        false,    true},   // 8004 staging
+    {CMD_TEA_UPLOAD,     G,        false,   false,        false,    true},   // 4513 staging (tea upload only)
     {CMD_CANCEL,         A | C,    false,   false,        true,     false},  // 40519 user-initiated
 };
 
@@ -40,7 +41,8 @@ static_assert(noForbiddenInAllowlist(), "a forbidden code is in the TX allowlist
 static_assert(!listContains(forbidden::COMMIT), "commit must never be allowlisted");
 static_assert(!listContains(forbidden::PAUSE), "pause must never be allowlisted");
 static_assert(!listContains(forbidden::RESUME), "resume must never be allowlisted");
-static_assert(sizeof(kRules) / sizeof(kRules[0]) == 8, "allowlist must equal the §4.3 command set");
+static_assert(!listContains(forbidden::TEA_EXECUTE), "tea execute (start) must never be allowlisted");
+static_assert(sizeof(kRules) / sizeof(kRules[0]) == 9, "allowlist must equal the §4.3 command set");
 
 bool isForbidden(uint16_t code) {
   for (uint16_t f : forbidden::ALL)
@@ -49,8 +51,8 @@ bool isForbidden(uint16_t code) {
 }
 }  // namespace
 
-const AllowRule kAllowlist[] = {kRules[0], kRules[1], kRules[2], kRules[3],
-                                kRules[4], kRules[5], kRules[6], kRules[7]};
+const AllowRule kAllowlist[] = {kRules[0], kRules[1], kRules[2], kRules[3], kRules[4],
+                                kRules[5], kRules[6], kRules[7], kRules[8]};
 const size_t kAllowlistSize = sizeof(kRules) / sizeof(kRules[0]);
 
 bool stateIsActive(uint8_t s) {

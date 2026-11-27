@@ -14,6 +14,11 @@
 // same in HomoLand's decoded build_a6). 0 restores the old view-only rule.
 #define XB_SEND_BYPASS 1
 #endif
+#ifndef XB_SEND_TEA
+// Tea recipes are uploaded with 4513 and left on the machine's pre-start screen (no start code).
+// 0 restores the old view-only rule.
+#define XB_SEND_TEA 1
+#endif
 #ifndef XB_ALLOW_BYPASS_ACK
 #define XB_ALLOW_BYPASS_ACK 0   // with XB_SEND_BYPASS 0 only: send WITHOUT the bypass after an ack
 #endif
@@ -165,6 +170,7 @@ struct RecipeInput {
 
 struct ValidateOptions {
   bool sendBypass = XB_SEND_BYPASS != 0;
+  bool sendTea = XB_SEND_TEA != 0;
   bool allowBypassAck = XB_ALLOW_BYPASS_ACK != 0;
   bool centerPourQualified = XB_CENTER_POUR_QUALIFIED != 0;
   uint32_t qualifiedCupMask = XB_QUALIFIED_CUP_MASK;

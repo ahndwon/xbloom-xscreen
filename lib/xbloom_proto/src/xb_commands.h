@@ -19,6 +19,8 @@ void buildBypassDose(TxFrame& f, uint32_t doseG, uint16_t bypassMl = 0, uint8_t 
 // 8104: f32 a, f32 b — compile-time constant (110, 90), PLAN.md §4.9 C3.
 void buildSetCup(TxFrame& f);
 void buildPours(TxFrame& f, bool grinderOn, const uint8_t* blob, size_t n);
+// 4513 tea recipe upload with the tea blob (xb_blob.h encodeTeaBlob). Upload only.
+void buildTeaUpload(TxFrame& f, const uint8_t* blob, size_t n);
 // 40519 cancel. Primary: the app-captured 12-byte frame (no body). Alternate (single retry):
 // 16-byte form with a u32 1 body.
 void buildCancel(TxFrame& f);

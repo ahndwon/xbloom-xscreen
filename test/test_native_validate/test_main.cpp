@@ -129,6 +129,97 @@ static void test_room_temperature_on_the_wire() {
   }
 }
 
+// The tea recipe of the 2026-10-16 three-steep capture (XBRW library/machine/__tests__/fixtures/
+// teaCapture.ts, firmware V12.0D.500: all three steeps brewed, steeps measured 44.6 / 59.3 /
+// 89.6 s): 5 g, 90 ml 92 C spiral 45 s, 90 ml 92 C centre 60 s, 90 ml 80 C centre 90 s, 3.5 ml/s.
+static RecipeInput teaCaptureInput() {
+  RecipeInput in = baseInput();
+  in.cupType = 4;
+  in.dose = 5;
+  in.grinder = GrinderInput::Off;
+  in.pourCount = 3;
+  const double temps[3] = {92, 92, 80}, pauses[3] = {45, 60, 90};
+  const int patterns[3] = {2, 0, 0};
+  for (int i = 0; i < 3; ++i) {
+    in.pours[i] = PourInput();
+    in.pours[i].ml = 90; in.pours[i].tempC = temps[i]; in.pours[i].pauseS = pauses[i];
+    in.pours[i].pattern = patterns[i]; in.pours[i].flow = 3.5;
+  }
+  return in;
+}
+
+// Tea goes up with 4513 (upload only): the frames are A4, A6 (no bypass, dose 5), nothing for the
+// cup, and 4513 whose payload is byte-for-byte the captured upload
+// [24 | 90 92 2 0 211 0 120 35 | 90 92 0 0 0 32 0 35 | 90 80 0 0 226 32 0 35 | 254 255]
+// (XBRW protocol.ts encodeTeaBlob: steep bytes teaSteepBytes, byte 6 = 120 on the first steep,
+// grind 0xFE; ratio 270 ml / 5 g = 54 does not fit and saturates at 255, as captured).
+static void test_tea_upload_matches_capture() {
+  Recipe r;
+  TEST_ASSERT_TRUE(buildRecipe(teaCaptureInput(), r));
+  TEST_ASSERT_EQUAL(255, r.ratioByte);
+  LoadFrames f;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(r, f)));
+  TEST_ASSERT_EQUAL_HEX16(CMD_HANDSHAKE, f.frames[0].code());
+  TEST_ASSERT_EQUAL_HEX16(CMD_BYPASS_DOSE, f.frames[1].code());
+  const uint8_t dose[12] = {0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0};  // no bypass, dose 5
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(dose, f.frames[1].bytes + 10, 12);
+  TEST_ASSERT_EQUAL(0, f.frames[2].len);  // XBRW brewOnce: tea sends no cup frame
+  TEST_ASSERT_EQUAL_HEX16(CMD_TEA_UPLOAD, f.frames[3].code());
+  TEST_ASSERT_EQUAL_HEX16(0x11A1, f.frames[3].code());  // 4513
+  const uint8_t captured[27] = {24, 90, 92, 2, 0, 211, 0, 120, 35, 90, 92, 0, 0, 0, 32, 0,
+                                35, 90, 80, 0, 0, 226, 32, 0, 35, 254, 255};
+  TEST_ASSERT_EQUAL(12 + 27, f.frames[3].len);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(captured, f.frames[3].bytes + 10, 27);
+  // XBRW's own steep cases: 90 s -> E2 20, 60 s -> 00 20, 0 s -> 00 00
+  uint8_t b[2];
+  teaSteepBytes(90, b); TEST_ASSERT_EQUAL_HEX8(226, b[0]); TEST_ASSERT_EQUAL_HEX8(32, b[1]);
+  teaSteepBytes(60, b); TEST_ASSERT_EQUAL_HEX8(0, b[0]); TEST_ASSERT_EQUAL_HEX8(32, b[1]);
+  teaSteepBytes(0, b); TEST_ASSERT_EQUAL_HEX8(0, b[0]); TEST_ASSERT_EQUAL_HEX8(0, b[1]);
+  // tea limits (XBRW cardLimits.ts): 4 steeps, a 91 ml steep, 11 g are refused
+  RecipeInput in = teaCaptureInput();
+  in.pours[0].ml = 91; EXPECT_WHY(Unsendable::PourVolume, in);
+  in = teaCaptureInput(); in.dose = 11; EXPECT_WHY(Unsendable::Dose, in);
+  in = teaCaptureInput(); in.pourCount = 4; in.pours[3] = in.pours[2]; EXPECT_WHY(Unsendable::PourCount, in);
+}
+
+// Ratio byte. Coffee keeps ceil(10 x water / dose) (XBRW protocol.ts ratioByte; already-sendable
+// recipes unchanged). Above 25.5: no grinder -> 255 (XBRW's Math.min saturation); grinder on ->
+// still refused (XBRW: a ratio byte below the real ratio made the machine skip grinding). Tea: the
+// cloud ratio grandWater x 10 (HomoLand tea suffix int(grand_water * 10)), saturated at 255.
+static void test_ratio_byte() {
+  Recipe r;
+  TEST_ASSERT_TRUE(buildRecipe(baseInput(), r));
+  TEST_ASSERT_EQUAL(94, r.ratioByte);  // 150 ml / 16 g = 9.375 -> 94 (unchanged)
+  RecipeInput in = baseInput();
+  in.dose = 5;  // 150 / 5 = 30.0
+  EXPECT_WHY(Unsendable::Ratio, in);  // grinder on: refused
+  in.grinder = GrinderInput::Off;
+  TEST_ASSERT_TRUE(buildRecipe(in, r));
+  TEST_ASSERT_EQUAL(255, r.ratioByte);
+  uint8_t blob[kMaxBlobSegmentBytes + 3];
+  size_t n = 0;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(encodeBlob(r, blob, sizeof blob, n)));
+  TEST_ASSERT_EQUAL_HEX8(kGrindOffWire, blob[n - 2]);
+  TEST_ASSERT_EQUAL_HEX8(0xFF, blob[n - 1]);
+  // "60s 60s" (id 418266): tea, 3 g, two 92 C steeps; the cloud ratio decides the byte
+  RecipeInput tea = teaCaptureInput();
+  tea.dose = 3;
+  tea.pourCount = 2;
+  tea.pours[1].tempC = 92;
+  tea.ratioDisplay = 12.5;  // the official app's 1:12.5 -> 125 = 0x7D
+  TEST_ASSERT_TRUE(buildRecipe(tea, r));
+  TEST_ASSERT_EQUAL(125, r.ratioByte);
+  LoadFrames f;
+  TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(r, f)));
+  TEST_ASSERT_EQUAL_HEX8(0x7D, f.frames[3].bytes[f.frames[3].len - 3]);  // before the CRC
+  tea.ratioDisplay = 60;  // 180 ml / 3 g: does not fit -> 255
+  TEST_ASSERT_TRUE(buildRecipe(tea, r));
+  TEST_ASSERT_EQUAL(255, r.ratioByte);
+  tea.ratioDisplay = 0;  // no cloud ratio: from the pours, saturated
+  TEST_ASSERT_TRUE(buildRecipe(tea, r));
+  TEST_ASSERT_EQUAL(255, r.ratioByte);
+}
+
 static void test_flow_once() {
   RecipeInput in = baseInput();
   in.pours[0].flow = 2.9; EXPECT_WHY(Unsendable::Flow, in);
@@ -272,7 +363,10 @@ static void test_bypass_sent() {
 // Original (adaptedModel 2): XBRW imports both partitions (cloudLibrary.ts) and brewBlock has no
 // model check -> sendable.
 static void test_tea_original_vessel() {
-  RecipeInput in = baseInput(); in.cupType = 4; EXPECT_WHY(Unsendable::Tea, in);
+  RecipeInput in = baseInput(); in.cupType = 4;
+  EXPECT_WHY(Unsendable::PourVolume, in);  // tea: a 115 ml steep is over XBRW's 90 ml tea limit
+  ValidateOptions noTea; noTea.sendTea = false;
+  TEST_ASSERT_EQUAL(int(Unsendable::Tea), int(why(in, noTea)));  // the old rule is a build option
   in = baseInput(); in.model = 2; EXPECT_WHY(Unsendable::None, in);
   Recipe omni;
   TEST_ASSERT_TRUE(buildRecipe(baseInput(), omni));
@@ -349,6 +443,8 @@ int main() {
   RUN_TEST(test_temperature_and_bp);
   RUN_TEST(test_room_temperature);
   RUN_TEST(test_room_temperature_on_the_wire);
+  RUN_TEST(test_tea_upload_matches_capture);
+  RUN_TEST(test_ratio_byte);
   RUN_TEST(test_flow_once);
   RUN_TEST(test_pause_pattern_dose);
   RUN_TEST(test_center_pour_bytes);

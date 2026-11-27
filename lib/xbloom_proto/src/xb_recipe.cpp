@@ -199,14 +199,22 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
     r.rpm = 0;
   }
 
-  // Tea before the coffee ratio rule: tea never travels on the coffee path (see below), and its
-  // ratio is encoded differently (HomoLand tea.py: grandWater x 10, low byte), so a tea recipe's
-  // honest reason is TEA, not the coffee ratio byte its few grams of leaves overflow.
-  if (r.cupType == 4) fail(Unsendable::Tea);
+  // Tea: uploaded with 4513 (xb_blob.h encodeTeaBlob), never on the coffee path, never started by
+  // us. XBRW's tea limits (library/cardLimits.ts brewProblems, the app whose tea path brewed on
+  // hardware): 1..3 steeps (MAX_TEA_POURS), 1..90 ml each (TEA_POUR_VOLUME), dose up to 10 g.
+  // The steep time is the pour's pause (0..255 s here; XBRW allows 360).
+  if (r.cupType == 4) {
+    if (!opt.sendTea) fail(Unsendable::Tea);
+    if (r.pourCount > 3) fail(Unsendable::PourCount);
+    for (size_t i = 0; i < r.pourCount; ++i)
+      if (r.pours[i].ml > 90) fail(Unsendable::PourVolume);
+    if (r.doseG > 10) fail(Unsendable::Dose);
+  }
 
-  // 11/12. ratio byte <= 255 (ceiling), segment bytes <= 255
+  // 11/12. ratio byte (xb_blob.h ratioByteFor: coffee ceiling, saturated at 255 only without the
+  // grinder; tea from the cloud ratio), segment bytes <= 255
   if (r.unsendable == Unsendable::None) {
-    const int ratio = ratioByteCeil(totalPourMl(r), r.doseG);
+    const int ratio = ratioByteFor(r);
     if (ratio < 0) fail(Unsendable::Ratio);
     else r.ratioByte = uint8_t(ratio);
     const size_t seg = segmentBytesFor(r.pours, r.pourCount);
@@ -234,11 +242,10 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
       }
     }
   }
-  // Tea stays view-only (checked above, before the ratio rule): every source starts tea from the
-  // app - the tea-blob upload is followed by the tea execute code in forbidden_codes.h (XBRW
-  // Machine.ts brewOnce; HomoLand protocol.py build_tea_start; the 2026-10-16 capture in XBRW
-  // ble-protocol.md) - and none shows a loaded tea started on the machine. This firmware never
-  // starts a brew, and the coffee path must never carry a tea recipe.
+  // Tea (checked above): sent as an upload only. Every source starts tea from the app with the
+  // tea execute code (forbidden_codes.h, never sent); whether the machine's own control starts a
+  // loaded tea is NOT confirmed by any source (HomoLand client.py: the upload "stop[s] at the
+  // pre-start screen"). The detail screen says so.
   // Original-model (adaptedModel 2) recipes are sendable: XBRW imports both partitions
   // (cloud/cloudLibrary.ts) and Machine.brewBlock has no model check. Their grind number is on
   // the original's scale (machineModel.ts: "the two grind scales do not convert"); the detail

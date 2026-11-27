@@ -204,8 +204,12 @@ void doSync() {
                ? size_t(snprintf(temps + o, sizeof temps - o, "%sRT", k ? "," : ""))
                : size_t(snprintf(temps + o, sizeof temps - o, "%s%u%s", k ? "," : "", unsigned(r.pours[k].tempC),
                                  (r.bpPourMask >> k) & 1u ? "*" : ""));
-    char byp[24] = "";
-    if (r.bypassMl) snprintf(byp, sizeof byp, " bypass=%uml@%u", unsigned(r.bypassMl), unsigned(r.bypassTempC));
+    char byp[48] = "";
+    size_t bo = 0;
+    if (r.bypassMl) bo += size_t(snprintf(byp, sizeof byp, " bypass=%uml@%u", unsigned(r.bypassMl), unsigned(r.bypassTempC)));
+    // the cloud ratio (grandWater) next to ours, and the tea marker (tea goes up with 4513)
+    snprintf(byp + bo, sizeof byp - bo, " ml=%lu ratio=%u.%u%s", (unsigned long)xb::totalPourMl(r),
+             unsigned(r.ratioDisplayX10 / 10), unsigned(r.ratioDisplayX10 % 10), r.cupType == 4 ? " tea" : "");
     Serial.printf("[sync]  #%u id=%u pours=%u grinder=%d cup=%u model=%u dose=%u temps=%s%s %s name=\"%s\" [%s]\n",
                   unsigned(i), unsigned(r.id), unsigned(r.pourCount), int(r.grinderOn), unsigned(r.cupType),
                   unsigned(r.model), unsigned(r.doseG), temps, byp,
