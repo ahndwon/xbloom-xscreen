@@ -33,6 +33,16 @@ constexpr size_t kMaxPours = 12;
 constexpr int kDoseMinG = 1, kDoseMaxG = 31;
 constexpr int kTempMinC = 39, kTempMaxC = 99;
 constexpr int kBoilingWireC = 99;  // what the official app's BP / 100 C setting is sent as
+// The official app's RT (room temperature / pass-through) setting: TemperatureConstant.RT = 20.0
+// in the Android app (decoded from the public APK by HomoLand/xbloom-studio-brew,
+// packages/core/xbloom_ble/protocol.py ROOM_TEMPERATURE_C, references/sources.md). The cloud
+// stores an RT pour as the number 20 (that repo's xbloom_catalog.py reads/writes RT as 20; our
+// own sync of the official-app recipes shows 20), and the pour segment carries it unchanged as
+// the temperature byte 20 = 0x14 (its _pour_segments: `temp = int(p["temp"]) & 0xFF`). The app's
+// numeric range starts at 40, so exactly 20 is RT, never a literal heat target; any other value
+// below kTempMinC stays unsendable. Not a promise of cooling: the machine passes tank water.
+constexpr int kRoomTempC = 20;
+inline bool isRoomTemp(uint8_t tempC) { return tempC == kRoomTempC; }
 
 // Identity ranges, disjoint by source, so an id alone names one recipe (review #7):
 // cloud tableIds 1..kCloudIdMax, local (share/manual) kLocalIdBase..<kSampleIdBase, samples above.

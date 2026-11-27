@@ -543,10 +543,16 @@ void build(lv_obj_t* scr) {
   struct Fig { char v[12]; const char* unit; char lbl[32]; } fig[3];
   snprintf(fig[0].v, sizeof fig[0].v, "%u", r.doseG);
   snprintf(fig[1].v, sizeof fig[1].v, "%lu", (unsigned long)xb::totalPourMl(r));
-  snprintf(fig[2].v, sizeof fig[2].v, "%u", mainTempC(r));
+  const uint8_t mainT = mainTempC(r);
   fig[0].unit = "G";
   fig[1].unit = "ML";
-  fig[2].unit = "\xC2\xB0" "C";
+  if (xb::isRoomTemp(mainT)) {  // the app's RT setting, not a 20 C heat target: "RT" / "상온"
+    i18n::display("RT", theme::dotoHero(), fig[2].v, sizeof fig[2].v);
+    fig[2].unit = "";
+  } else {
+    snprintf(fig[2].v, sizeof fig[2].v, "%u", mainT);
+    fig[2].unit = "\xC2\xB0" "C";
+  }
   const char* const lbls[3] = {"DOSE", "WATER", "TEMP"};
   const lv_font_t* fv = theme::dotoHero();
   int rowW = 2 * kFigGap;
@@ -641,7 +647,8 @@ void build(lv_obj_t* scr) {
     lv_obj_align(dotIcon(pr, pourIcon(p.pattern), 3, recipeAccent(r)), LV_ALIGN_LEFT_MID, 50, 0);
     snprintf(v, sizeof v, "%uML", p.ml);
     cell(v, theme::text(), 88, 76, LV_TEXT_ALIGN_RIGHT);
-    snprintf(v, sizeof v, "%u\xC2\xB0", p.tempC);
+    if (xb::isRoomTemp(p.tempC)) snprintf(v, sizeof v, "%s", i18n::tr("RT"));
+    else snprintf(v, sizeof v, "%u\xC2\xB0", p.tempC);
     cell(v, theme::text(), 176, 52, LV_TEXT_ALIGN_RIGHT);
     snprintf(v, sizeof v, "%uS", p.pauseS);  // the wait after this pour
     cell(v, theme::muted(), 236, 56, LV_TEXT_ALIGN_RIGHT);

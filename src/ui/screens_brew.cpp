@@ -310,7 +310,8 @@ void update() {
   } else if (b.phase == xb::BrewPhase::Pouring && ours && b.pourIndex >= 0 && b.pourIndex < r.pourCount) {
     const xb::Pour& p = r.pours[b.pourIndex];
     const char* pat = p.pattern == 0 ? "CENTER" : p.pattern == 1 ? "RING" : "SPIRAL";
-    snprintf(st, sizeof st, i18n::tr("POURING \xC2\xB7 %s \xC2\xB7 %u\xC2\xB0 TARGET"), pat, p.tempC);
+    if (xb::isRoomTemp(p.tempC)) snprintf(st, sizeof st, i18n::tr("POURING \xC2\xB7 %s \xC2\xB7 RT"), pat);
+    else snprintf(st, sizeof st, i18n::tr("POURING \xC2\xB7 %s \xC2\xB7 %u\xC2\xB0 TARGET"), pat, p.tempC);
   } else {
     snprintf(st, sizeof st, "%s", xb::brewPhaseName(b));
   }

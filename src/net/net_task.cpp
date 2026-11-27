@@ -195,12 +195,15 @@ void doSync() {
     const xb::Recipe& r = (*acc)[i];
     char hex[3 * 12 + 1] = "";
     for (size_t k = 0; k < 12 && r.name[k]; ++k) snprintf(hex + 3 * k, 4, "%02X ", (unsigned char)r.name[k]);
-    // the fields the send gates read (cup / model / dose / pour temps, BP pours marked '*'), and
+    // the fields the send gates read (cup / model / dose / pour temps, BP pours marked '*', RT
+    // pours as "RT"), and
     // the result: "send" or the first unsendable reason
     char temps[xb::kMaxPours * 5 + 1] = "";
     for (size_t k = 0, o = 0; k < r.pourCount && k < xb::kMaxPours && o + 6 < sizeof temps; ++k)
-      o += size_t(snprintf(temps + o, sizeof temps - o, "%s%u%s", k ? "," : "", unsigned(r.pours[k].tempC),
-                           (r.bpPourMask >> k) & 1u ? "*" : ""));
+      o += xb::isRoomTemp(r.pours[k].tempC)
+               ? size_t(snprintf(temps + o, sizeof temps - o, "%sRT", k ? "," : ""))
+               : size_t(snprintf(temps + o, sizeof temps - o, "%s%u%s", k ? "," : "", unsigned(r.pours[k].tempC),
+                                 (r.bpPourMask >> k) & 1u ? "*" : ""));
     Serial.printf("[sync]  #%u id=%u pours=%u grinder=%d cup=%u model=%u dose=%u temps=%s %s name=\"%s\" [%s]\n",
                   unsigned(i), unsigned(r.id), unsigned(r.pourCount), int(r.grinderOn), unsigned(r.cupType),
                   unsigned(r.model), unsigned(r.doseG), temps,

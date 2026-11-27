@@ -190,6 +190,7 @@ inline constexpr Pair kKo[] = {
   {"WATER ML", "물 ML"},
   {"TIME", "시간"},
   {"TEMP", "온도"},
+  {"RT", "상온"},  // the official app's room-temperature pour setting
   {"RPM 120 (DEFAULT)", "RPM 120 (기본값)"},
   {"BP AS 99\xC2\xB0", "BP 99\xC2\xB0로 대체"},
   {"GRINDER OFF", "그라인더 끔"},
@@ -241,6 +242,7 @@ inline constexpr Pair kKo[] = {
   {"RING", "링"},
   {"SPIRAL", "나선"},
   {"POURING \xC2\xB7 %s \xC2\xB7 %u\xC2\xB0 TARGET", "푸어 중 \xC2\xB7 %s \xC2\xB7 목표 %u\xC2\xB0"},
+  {"POURING \xC2\xB7 %s \xC2\xB7 RT", "푸어 중 \xC2\xB7 %s \xC2\xB7 상온"},
   {"~%s LEFT (EST.)", "약 %s 남음"},
   {"WATER LOW", "물 부족"},
   {"ENJOY", "맛있게 드세요"},

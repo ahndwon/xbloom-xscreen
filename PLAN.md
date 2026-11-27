@@ -435,7 +435,7 @@ reason). Nothing is truncated and nothing is silently altered.
 | every numeric | finite (no NaN/Inf), parses as a number | unsendable |
 | pour count | 1…12 (the `Recipe` POD) | unsendable "too many pours" — never truncated |
 | each pour `ml` | integer after rounding, **1…1016** (≤ 7 lead chunks + remainder); zero/negative stages are not skipped | unsendable |
-| each pour temp | whole °C after rounding, **39…99** (XBRW `cardLimits.ts` TEMPERATURE / `units.ts` CELSIUS_RANGE); the official app's boiling setting (cloud "BP" 99.4, or 100) → 99 is the only remap (XBRW `clampCelsius(round)`), shown as a `BP AS 99°` note on the detail screen | other values unsendable (never silently heated or cooled) |
+| each pour temp | whole °C after rounding, **39…99** (XBRW `cardLimits.ts` TEMPERATURE / `units.ts` CELSIUS_RANGE); the official app's boiling setting (cloud "BP" 99.4, or 100) → 99 is the only remap (XBRW `clampCelsius(round)`), shown as a `BP AS 99°` note on the detail screen; the app's **RT** (room temperature) setting is the cloud value exactly 20 and is sent unchanged as the temperature byte 20 = 0x14 (official app `TemperatureConstant.RT = 20.0`, decoded from the APK by HomoLand/xbloom-studio-brew `protocol.py` `ROOM_TEMPERATURE_C`; shown as `RT` / `상온`) | other values unsendable (never silently heated or cooled; 19.6 or 25 is not RT) |
 | flow | 3.0…3.5 ml/s, converted to tenths **once** (`lround(flow·10)`), stored as u8 | unsendable |
 | pause | 0…255 s | unsendable |
 | pattern | 0/1/2 after mapping (§5.4) | unknown cloud value → unsendable |

@@ -657,6 +657,7 @@ static void test_detail_layout_for_every_synced_recipe() {
       for (int i = 0; i < r.pourCount; ++i) {
         r.pours[i].ml = uint16_t(30 + 10 * i + (k % 7 == 3 ? 300 : 0));  // some 4-digit water totals
         r.pours[i].tempC = uint8_t(i == 0 && k % 2 ? 96 - 3 : 93 - (k % 3));
+        if (k % 7 == 5 && i > 0) r.pours[i].tempC = xb::kRoomTempC;  // the app's RT pours (1773643 shape)
         r.pours[i].pauseS = 30;
         r.pours[i].flow10 = 35;
         r.pours[i].vib = i % 2;
@@ -769,6 +770,18 @@ static void test_detail_layout_for_every_synced_recipe() {
         TEST_ASSERT_TRUE_MESSAGE(n.y1 > s.y2 + 4 && lv_obj_get_height(noGrind) < lv_obj_get_height(send), what);
         TEST_ASSERT_EQUAL_MESSAGE(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(noGrind, LV_PART_MAIN), what);
       }
+      if (k % 7 == 5) {  // RT is shown as "RT" / "상온", never as a 20° heat target
+        const char* rt = i18n::tr("RT");
+        TEST_ASSERT_TRUE_MESSAGE(labelShows(hero, rt), what);  // the TEMP figure (RT carries most water)
+        int rtRows = 0;
+        for (uint32_t i = 0; i < lv_obj_get_child_cnt(col); ++i) {
+          lv_obj_t* c = lv_obj_get_child(col, i);
+          if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(c)) == 0x9042 && labelShows(c, rt)) ++rtRows;
+        }
+        TEST_ASSERT_EQUAL_MESSAGE(int(r.pourCount) - 1, rtRows, what);
+        TEST_ASSERT_FALSE_MESSAGE(labelShows(col, "20\xC2\xB0"), what);
+        TEST_ASSERT_EQUAL_STRING(g_lang == i18n::Lang::Ko ? "\xEC\x83\x81\xEC\x98\xA8" : "RT", rt);  // 상온
+      }
       // nothing below the fold is a chip box
       for (uint32_t i = 1; i < lv_obj_get_child_cnt(col); ++i)
         TEST_ASSERT_FALSE_MESSAGE(lv_obj_get_style_bg_opa(lv_obj_get_child(col, i), LV_PART_MAIN) > 0, what);
@@ -795,6 +808,12 @@ static void test_detail_layout_for_every_synced_recipe() {
         lv_area_t a;
         scrollToMiddle(col, c, a);
         checkView(ui::g_screen, a.y1, a.y2, what);
+      }
+      if (k == 5) {  // RT pours: the first view and the pour list
+        lv_obj_scroll_to_y(col, 0, LV_ANIM_OFF);
+        dump(lang == i18n::Lang::Ko ? "detail_rt_ko" : "detail_rt_en");
+        lv_obj_scroll_to_y(col, poursY - 100 - ha.y1, LV_ANIM_OFF);
+        dump(lang == i18n::Lang::Ko ? "detail_rt_pours_ko" : "detail_rt_pours_en");
       }
       if (k == 0) {  // the busiest first view: grinder (NO GRIND), blocked ("why" line), bypass
         lv_obj_scroll_to_y(col, 0, LV_ANIM_OFF);

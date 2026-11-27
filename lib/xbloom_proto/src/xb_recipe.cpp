@@ -124,15 +124,18 @@ bool buildRecipe(const RecipeInput& in, Recipe& r, const ValidateOptions& opt) {
     // 4. temperature: whole degrees 39..99 after rounding (XBRW normaliseCelsius rounds the
     //    fractional Celsius xBloom derives from Fahrenheit; brewProblems then wants 39..99). The
     //    official app's boiling setting (BP = 99.4, or 100) is sent as 99 and flagged, exactly as
-    //    XBRW's clampCelsius(round(t)) does; anything else outside the band stays unsendable
-    //    (XBRW would also clamp e.g. 25 -> 39, which would silently heat a cold recipe).
+    //    XBRW's clampCelsius(round(t)) does; the app's RT setting (exactly 20) is sent as 20;
+    //    anything else outside the band stays unsendable (XBRW would clamp e.g. 25 -> 39, which
+    //    would silently heat a cold recipe).
     const long t = fin(p.tempC) ? rnd(p.tempC) : 0;
     if (p.tempIsBP || (fin(p.tempC) && t == kTempMaxC + 1)) {
       o.tempC = kBoilingWireC;
       r.bpRemapped = true;
       r.bpPourMask = uint16_t(r.bpPourMask | (1u << i));
+    } else if (fin(p.tempC) && std::fabs(p.tempC - kRoomTempC) < 0.05) {
+      o.tempC = kRoomTempC;  // RT: the app's own value, sent unchanged (xb_recipe.h kRoomTempC)
     } else if (fin(p.tempC)) {
-      if (t < kTempMinC || t > kTempMaxC) fail(Unsendable::PourTemp);
+      if (t < kTempMinC || t > kTempMaxC) fail(Unsendable::PourTemp);  // 19.6 is not RT
       o.tempC = uint8_t(t < 0 ? 0 : (t > 255 ? 255 : t));
     }
     // 5. flow 3.0..3.5, converted to tenths once

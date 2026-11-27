@@ -263,8 +263,55 @@ static void test_cache_relaxed_reasons() {
   TEST_ASSERT_EQUAL(int(Unsendable::Tea), int(out[0].unsendable));
 }
 
+// The user's official-app recipes 1773643 "Cold brew NG— 16g 200ml v1" and 1773536 "Hot Bloom + RT —
+// 16g 200ml v1" (sync log: temps=65,20,20,20,20,20,20,20,20): the 20 C pours are the app's RT
+// setting (TemperatureConstant.RT = 20.0, HomoLand xbloom-studio-brew protocol.py; cloud carries
+// RT as 20, its xbloom_catalog.py). Shapes reproduced: 9 pours, 16 g, 200 ml; grinder off / on.
+static std::string rtRow(uint32_t id, bool grind) {
+  std::string j = "{\"tableId\":" + std::to_string(id) + ",\"theName\":\"RT\",\"dose\":16.00,\"cupType\":2,"
+                  "\"adaptedModel\":1,\"grandWater\":12.5," +
+                  std::string(grind ? "\"isSetGrinderSize\":1,\"grinderSize\":50,\"rpm\":100," : "\"isSetGrinderSize\":2,") +
+                  "\"pourList\":[";
+  for (int k = 0; k < 9; ++k)
+    j += std::string(k ? "," : "") + "{\"volume\":" + (k ? "20" : "40") + ",\"temperature\":" + (k ? "20.00" : "65.00") +
+         ",\"flowRate\":3.0,\"pausing\":0,\"pattern\":3}";
+  return j + "]}";
+}
+static void test_room_temperature_recipes() {
+  for (bool grind : {false, true}) {
+    Recipe r = mapStr(rtRow(grind ? 1773536 : 1773643, grind).c_str());
+    TEST_ASSERT_EQUAL_MESSAGE(int(Unsendable::None), int(r.unsendable), unsendableText(r.unsendable));
+    TEST_ASSERT_EQUAL(9, r.pourCount);
+    TEST_ASSERT_EQUAL(200, int(totalPourMl(r)));
+    TEST_ASSERT_EQUAL(65, r.pours[0].tempC);
+    for (int k = 1; k < 9; ++k) TEST_ASSERT_TRUE(isRoomTemp(r.pours[k].tempC));
+    TEST_ASSERT_EQUAL(grind, r.grinderOn);
+    // the cache round trip keeps it sendable, RT stays 20
+    std::vector<Recipe> out;
+    const std::string c = encodeCache(5, 1, {r});
+    TEST_ASSERT_TRUE(decodeCache(c.data(), c.size(), 5, out));
+    TEST_ASSERT_EQUAL(int(Unsendable::None), int(out[0].unsendable));
+    TEST_ASSERT_EQUAL(20, out[0].pours[8].tempC);
+  }
+  // a literal cold value that is not RT stays blocked
+  std::string cold = rtRow(1, false);
+  for (size_t at = cold.find("20.00"); at != std::string::npos; at = cold.find("20.00")) cold.replace(at, 5, "25.00");
+  TEST_ASSERT_EQUAL(int(Unsendable::PourTemp), int(mapStr(cold.c_str()).unsendable));
+  // A copy stored by the previous build carries TEMPERATURE: kept on load (the stored values are
+  // narrowed and could hide a later failure, e.g. an invalid grinder stored as off) and replaced by
+  // the freshly validated recipe on the next sync, which is what store::replaceAccount does.
+  Recipe old = mapStr(rtRow(1773643, false).c_str());
+  old.unsendable = Unsendable::PourTemp;
+  std::vector<Recipe> out;
+  const std::string c = encodeCache(5, 1, {old});
+  TEST_ASSERT_TRUE(decodeCache(c.data(), c.size(), 5, out));
+  TEST_ASSERT_EQUAL(int(Unsendable::PourTemp), int(out[0].unsendable));
+  TEST_ASSERT_TRUE(recipeSendable(mapStr(rtRow(1773643, false).c_str())));  // after one sync
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_room_temperature_recipes);
   RUN_TEST(test_cache_relaxed_reasons);
   RUN_TEST(test_row_ok);
   RUN_TEST(test_grinder_normalisation);

@@ -1,11 +1,13 @@
 #include <unity.h>
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 
 #include "../fixtures/recipe_util.h"
 #include "xb_blob.h"
+#include "xb_codes.h"
 
 using namespace xb;
 
@@ -75,6 +77,55 @@ static void test_temperature_and_bp() {
     TEST_ASSERT_EQUAL(99, r.pours[0].tempC);
     TEST_ASSERT_TRUE(r.bpRemapped);
     TEST_ASSERT_EQUAL(1, r.bpPourMask);
+  }
+}
+
+// RT (room temperature): the official app's TemperatureConstant.RT = 20.0, decoded from the public
+// Android APK by HomoLand/xbloom-studio-brew (packages/core/xbloom_ble/protocol.py
+// ROOM_TEMPERATURE_C; references/sources.md). The cloud stores an RT pour as 20 (its
+// xbloom_catalog.py; our sync of official-app recipes 1773643 / 1773536). Exactly 20 is RT and
+// sendable; every other sub-39 value stays unsendable, and the general 39..99 band is unchanged.
+static void test_room_temperature() {
+  RecipeInput in = baseInput();
+  for (double rt : {20.0, 20.04, 19.96}) {
+    in.pours[1].tempC = rt;
+    Recipe r;
+    TEST_ASSERT_TRUE_MESSAGE(buildRecipe(in, r), std::to_string(rt).c_str());
+    TEST_ASSERT_EQUAL(kRoomTempC, r.pours[1].tempC);
+    TEST_ASSERT_TRUE(isRoomTemp(r.pours[1].tempC));
+    TEST_ASSERT_FALSE(r.bpRemapped);
+  }
+  for (double cold : {19.6, 20.5, 19.0, 21.0, 25.0, 0.0, 38.0, 10.0})  // literal cold values: not RT
+    in.pours[1].tempC = cold, EXPECT_WHY(Unsendable::PourTemp, in);
+  TEST_ASSERT_FALSE(isRoomTemp(93));
+  TEST_ASSERT_EQUAL(20, kRoomTempC);
+}
+
+// The pour byte for RT is 20 = 0x14 in the 8004 (no grind) and 8001 (grind) pours frames: the
+// temperature byte of a segment is the value itself (HomoLand protocol.py _pour_segments:
+// `temp = int(p["temp"]) & 0xFF`; XBRW library/machine/protocol.ts segmentsFor:
+// `Math.round(pour.temperature)`). Shape of recipe 1773643: 65 then RT pours.
+static void test_room_temperature_on_the_wire() {
+  for (bool grind : {false, true}) {
+    RecipeInput in = baseInput();
+    in.grinder = grind ? GrinderInput::On : GrinderInput::Off;
+    in.pours[0].tempC = 65;
+    in.pours[1].tempC = 20;
+    Recipe r;
+    TEST_ASSERT_TRUE(buildRecipe(in, r));
+    uint8_t blob[kMaxBlobSegmentBytes + 3];
+    size_t n = 0;
+    TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(encodeBlob(r, blob, sizeof blob, n)));
+    // [seg len] then 8-byte segments [ml, temp, pattern, vib, pause, 0, rpm, flow]
+    TEST_ASSERT_EQUAL_HEX8(65, blob[1 + 1]);
+    TEST_ASSERT_EQUAL_HEX8(0x14, blob[1 + 8 + 1]);
+    LoadFrames f;
+    TEST_ASSERT_EQUAL(int(BlobErr::Ok), int(buildLoadFrames(r, f)));
+    TEST_ASSERT_EQUAL_HEX16(grind ? CMD_POURS_GRIND : CMD_POURS_NO_GRIND, f.frames[3].code());
+    bool found = false;  // the same blob, byte for byte, inside the pours frame
+    for (size_t k = 0; k + n <= f.frames[3].len && !found; ++k)
+      found = std::memcmp(f.frames[3].bytes + k, blob, n) == 0;
+    TEST_ASSERT_TRUE(found);
   }
 }
 
@@ -232,6 +283,8 @@ int main() {
   RUN_TEST(test_pour_count_never_truncated);
   RUN_TEST(test_pour_volume);
   RUN_TEST(test_temperature_and_bp);
+  RUN_TEST(test_room_temperature);
+  RUN_TEST(test_room_temperature_on_the_wire);
   RUN_TEST(test_flow_once);
   RUN_TEST(test_pause_pattern_dose);
   RUN_TEST(test_center_pour_gated_until_qualified);
