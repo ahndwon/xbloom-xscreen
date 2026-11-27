@@ -11,6 +11,7 @@ namespace xb {
 const char* stateName(uint8_t s) {
   switch (s) {
     case ST_IDLE_PRO: return "IDLE";
+    case ST_STANDBY: return "STANDBY";
     case ST_NO_WATER: return "NO WATER";
     case ST_NO_BEANS: return "NO BEANS";
     case ST_BREWING_10:

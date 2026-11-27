@@ -692,7 +692,13 @@ void update() {
   else if (!g.m.canLoad) {
     switch (xb::LoadFail(g.m.loadBlock)) {
       case xb::LoadFail::MtuTooSmall: why = "LINK NOT SUPPORTED"; break;
-      case xb::LoadFail::NotIdle: why = g.m.stateKnown ? "MACHINE NOT IDLE" : "STATE UNKNOWN"; break;
+      case xb::LoadFail::NotIdle:
+        // XS-7: a running brew / grinder / tea job is "MACHINE BUSY"; faults keep their name
+        why = !g.m.stateKnown ? "STATE UNKNOWN"
+              : xb::classifyState(g.m.state) == xb::StateClass::Busy || g.m.brew.active ? "MACHINE BUSY"
+              : xb::classifyState(g.m.state) == xb::StateClass::Fault ? xb::stateName(g.m.state)  // NO WATER ...
+                                                                       : "MACHINE NOT IDLE";
+        break;
       case xb::LoadFail::Busy: why = "BUSY"; break;
       default: why = g.m.link == LinkUi::Ready ? "WIFI SETUP OPEN" : "NOT CONNECTED"; break;
     }
@@ -703,7 +709,7 @@ void update() {
     const char* sn = xb::stateName(g.m.state);
     char st[16];
     if (!sn) { snprintf(st, sizeof st, "0x%02X", g.m.state); sn = st; }
-    snprintf(whyBuf, sizeof whyBuf, i18n::tr("MACHINE NOT IDLE (%s)"), sn);
+    snprintf(whyBuf, sizeof whyBuf, i18n::tr("MACHINE NOT IDLE (%s)"), i18n::tr(sn));  // the state name too
     why = whyBuf;
   }
   setText(lv_obj_get_child(s_send, 0), replace ? "REPLACE" : s_sendText);

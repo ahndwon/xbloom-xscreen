@@ -524,7 +524,7 @@ void task(void*) {
             s_pendAt = now;
             s_pendStepAt = 0;
             s_pendStep = xb::PreSend::Wait;
-            Serial.printf("[machine] pre-send: holding load %u - link %s%s, state %s0x%02X%s, last frame %lu ms ago\n",
+            Serial.printf("[machine] pre-send: holding load %u - link %s%s, state %s0x%02X%s, last frame %lu ms ago (recover first)\n",
                           unsigned(r.id), s_link.connected() ? "up" : "DOWN", s_watch.stale() ? " (stale)" : "",
                           fsm.stateKnown() ? "" : "unknown/", unsigned(fsm.state()), fsm.asleep() ? " ASLEEP" : "",
                           (unsigned long)(fsm.lastRxAt() ? now - fsm.lastRxAt() : 0));
@@ -577,7 +577,9 @@ void task(void*) {
       v.freshIdle = fsm.freshIdle(now, xb::LinkWatch::kQuietMs);
       v.stale = s_watch.stale();
       v.asleepOrUnknown = fsm.asleep() || !fsm.stateKnown();
-      v.busyNotIdle = fsm.stateKnown() && !xb::isIdleState(fsm.state());
+      const xb::StateClass sc = xb::classifyState(fsm.state());
+      v.recoverable = fsm.stateKnown() && sc == xb::StateClass::Recoverable && !fsm.tracker().view(now).active;
+      v.busyNotIdle = fsm.stateKnown() && !xb::isIdleState(fsm.state()) && !v.recoverable;
       v.waitedMs = now - s_pendAt;
       const xb::PreSend step = xb::preSend(v);
       const bool repeat = step == s_pendStep && s_pendStepAt && now - s_pendStepAt < xb::kPreSendRetryMs;
@@ -597,8 +599,13 @@ void task(void*) {
         Serial.printf("[machine] pre-send: %s\n", preSendName(step));
         if (step == xb::PreSend::Connect) { want = true; nextAttempt = now; backoff = 2000; s_reconnecting = true; }
         else if (step == xb::PreSend::Reconnect) forceReconnect("pre-send (stale link)");
-        else if (step == xb::PreSend::Wake && !fsm.requestRefreshInfo(now))
-          Serial.println("[machine] pre-send: wake not possible right now (session busy), retrying");
+        else if (step == xb::PreSend::Wake) {
+          const char* nm = xb::stateName(fsm.state());
+          Serial.printf("[machine] pre-send: wake from state %s0x%02X %s (8100 handshake + 40521)\n",
+                        fsm.stateKnown() ? "" : "unknown/", unsigned(fsm.state()), nm ? nm : "(undocumented)");
+          if (!fsm.requestRefreshInfo(now, /*forceHandshake=*/true))
+            Serial.println("[machine] pre-send: wake not sendable in this state (gate) - waiting for idle");
+        }
       }
     }
     // Collect this tick's events. If an outcome is among them, the snapshot that carries the
@@ -639,9 +646,10 @@ void task(void*) {
       const bool can = fsm.canLoad(&why);
       // XS-5: link down / session starting / a sleeping machine's stale state are recovered by the
       // SEND itself (pre-send connect / wake), so SEND stays available for them.
+      // XS-7: also a Recoverable state (standby 0x0A, brew-done 0x24, undocumented ...)
       const bool recoverable = want && !s_pending &&
-                               (why == xb::LoadFail::NotReady || (why == xb::LoadFail::NotIdle && fsm.asleep() &&
-                                                                  !fsm.tracker().view(now).active));
+                               xb::sendRecoverable(why, fsm.stateKnown(), fsm.state(), fsm.asleep(),
+                                                   fsm.tracker().view(now).active);
       s.canLoad = (can || recoverable) && !s_pending && !radio::portalUp();
       s.loadBlock = uint8_t(s_pending ? xb::LoadFail::Busy : why);
       s.canCancel = fsm.canCancel();

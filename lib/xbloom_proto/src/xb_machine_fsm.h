@@ -114,7 +114,9 @@ class MachineFsm {
   bool requestOverride(const Recipe& r, uint32_t now, LoadFail& why);
   bool overriding() const { return overriding_; }
   void abortOverride();  // the user left: the new recipe is never staged
-  bool requestRefreshInfo(uint32_t now);
+  // forceHandshake (XS-7 SEND wake): always 8100 (it beeps; the user just pressed SEND), even if
+  // the last handshake is recent - a standby (0x0A) machine answers a fresh session.
+  bool requestRefreshInfo(uint32_t now, bool forceHandshake = false);
   // Link-silence probe (XS-5): 40521 only, never 8100 (which beeps); session phase only.
   bool requestInfoProbe(uint32_t now);
   bool canLoad(LoadFail* why = nullptr) const;  // cached view for the UI; the load re-verifies

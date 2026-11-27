@@ -582,14 +582,14 @@ void MachineFsm::abortOverride() {
   tr("override: abandoned (user left) - %u not staged", unsigned(overrideRecipe_.id));
 }
 
-bool MachineFsm::requestRefreshInfo(uint32_t now) {
+bool MachineFsm::requestRefreshInfo(uint32_t now, bool forceHandshake) {
   if (link_ == LinkState::Down || loadWriting() || refresh_ != Refresh::None) return false;
   if (sess_ == Sess::WaitState || sess_ == Sess::IdleSeen || sess_ == Sess::Home || sess_ == Sess::Info)
     return false;
   updateGate();
   if (gate_.phase() != GatePhase::Session) return false;
   TxFrame f;
-  if (!handshakeEver_ || now - lastHandshakeAt_ > t_.handshakeFreshMs) {
+  if (forceHandshake || !handshakeEver_ || now - lastHandshakeAt_ > t_.handshakeFreshMs) {
     buildHandshake(f);
     stepAt_ = now;
     if (!send(f)) return false;

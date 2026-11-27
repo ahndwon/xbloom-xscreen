@@ -1023,6 +1023,49 @@ static void test_detail_replace() {
   g_store.clear();
 }
 
+// XS-7: standby (0x0A) is recovered by the SEND itself - the snapshot keeps canLoad true, so the
+// detail SEND is the normal enabled 머신으로 전송 / SEND with no reason line; a running brew (0x23)
+// reads MACHINE BUSY / 머신 사용 중, a fault keeps MACHINE NOT IDLE (NO WATER).
+static void test_detail_standby_and_busy_wording() {
+  for (i18n::Lang lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    g_lang = lang;
+    xb::Recipe r = recipe(800, "Light Roast No grind", 1);
+    for (int i = 0; i < r.pourCount; ++i) { r.pours[i].tempC = 93; r.pours[i].flow10 = 30; r.pours[i].pattern = 2; }
+    ui::g.recipe = r;
+    ui::g.haveRecipe = true;
+    ui::g.m = MachineSnapshot{};
+    ui::g.m.link = LinkUi::Ready;
+    ui::g.m.stateKnown = true;
+    ui::g.m.state = 0x0A;
+    ui::g.m.canLoad = true;  // machine task: sendRecoverable(NotIdle, 0x0A) -> SEND recovers first
+    ui::go(ui::Scr::Detail);
+    ui::detailUpdate();
+    lv_obj_t* send = findBtnShowing(ui::g_screen, i18n::tr("SEND TO MACHINE"));
+    TEST_ASSERT_NOT_NULL(send);
+    TEST_ASSERT_FALSE(lv_obj_has_state(send, LV_STATE_DISABLED));
+    TEST_ASSERT_FALSE(labelShows(ui::g_screen, i18n::tr("MACHINE NOT IDLE")));
+    TEST_ASSERT_FALSE(labelShows(ui::g_screen, i18n::tr("MACHINE BUSY")));
+    const int loads0 = g_loads;
+    lv_event_send(send, LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_EQUAL(loads0 + 1, g_loads);  // a normal SEND (not a replace)
+    // brewing: busy wording
+    ui::g.m.canLoad = false;
+    ui::g.m.loadBlock = uint8_t(xb::LoadFail::NotIdle);
+    ui::g.m.state = 0x23;
+    ui::go(ui::Scr::Detail);
+    ui::detailUpdate();
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, i18n::tr("MACHINE BUSY")));
+    TEST_ASSERT_TRUE(lv_obj_has_state(findBtnShowing(ui::g_screen, i18n::tr("SEND TO MACHINE")), LV_STATE_DISABLED));
+    // no water: the fault keeps its name
+    ui::g.m.state = 0x0C;
+    ui::detailUpdate();
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, i18n::tr("NO WATER")));
+    TEST_ASSERT_FALSE(labelShows(ui::g_screen, i18n::tr("MACHINE BUSY")));
+  }
+  TEST_ASSERT_EQUAL_STRING("\xEB\x8C\x80\xEA\xB8\xB0 \xED\x99\x94\xEB\xA9\xB4", i18n::translate(i18n::Lang::Ko, "STANDBY"));  // 대기 화면
+  ui::g.m = MachineSnapshot{};
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -1042,5 +1085,6 @@ int main(int, char**) {
   RUN_TEST(test_detail_layout_for_every_synced_recipe);
   RUN_TEST(test_rim_flush_geometry);
   RUN_TEST(test_detail_replace);
+  RUN_TEST(test_detail_standby_and_busy_wording);
   return UNITY_END();
 }

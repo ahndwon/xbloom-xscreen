@@ -12,6 +12,9 @@
 #pragma once
 #include <cstdint>
 
+#include "xb_codes.h"
+#include "xb_machine_fsm.h"
+
 namespace xb {
 
 class LinkWatch {
@@ -71,7 +74,8 @@ struct PreSendView {
   bool freshIdle;      // MachineFsm::freshIdle(now, LinkWatch::kQuietMs)
   bool stale;          // LinkWatch says stale
   bool asleepOrUnknown;// 8009 seen, or no state known
-  bool busyNotIdle;    // a known, awake, non-idle state (brewing, armed, ...)
+  bool recoverable;    // XS-7: a known non-idle state that is not busy / fault / armed (0x0A ...)
+  bool busyNotIdle;    // a known, awake state the load must refuse (busy / fault / armed)
   uint32_t waitedMs;   // since the SEND
 };
 // The caller issues Connect / Reconnect / Wake once and repeats the same step at most every
@@ -82,12 +86,22 @@ constexpr uint32_t kPreSendRetryMs = 6000;
 inline PreSend preSend(const PreSendView& v) {
   if (v.freshIdle) return PreSend::Load;
   if (v.waitedMs >= kPreSendMs) return PreSend::GiveUp;
-  if (v.linkReady && v.busyNotIdle && !v.asleepOrUnknown && !v.stale)
+  if (v.linkReady && v.busyNotIdle && !v.recoverable && !v.asleepOrUnknown && !v.stale)
     return PreSend::Load;  // let the load refuse it with its precise reason (MACHINE NOT IDLE ...)
   if (!v.linkUp) return PreSend::Connect;
   if (v.stale) return PreSend::Reconnect;
-  if (v.linkReady && v.asleepOrUnknown) return PreSend::Wake;
+  if (v.linkReady && (v.asleepOrUnknown || v.recoverable)) return PreSend::Wake;
   return PreSend::Wait;  // link up, session still starting
+}
+
+// XS-7: may SEND start (and recover) although MachineFsm::canLoad said no? Link down / session
+// starting (NotReady), a sleeping machine's hint, and a Recoverable state (standby 0x0A ...) are
+// brought back by the SEND itself. Busy / Fault / Armed and any brew in progress are not.
+inline bool sendRecoverable(LoadFail why, bool stateKnown, uint8_t state, bool asleep, bool brewActive) {
+  if (brewActive) return false;
+  if (why == LoadFail::NotReady) return true;
+  if (why != LoadFail::NotIdle || !stateKnown) return false;
+  return asleep ? classifyState(state) != StateClass::Busy : classifyState(state) == StateClass::Recoverable;
 }
 
 }  // namespace xb

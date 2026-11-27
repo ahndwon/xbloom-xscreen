@@ -53,6 +53,8 @@ constexpr uint16_t EVT_AWAKE          = 0x1F4B;  // 8011
 // ---- Machine state byte (EVT_STATE) ----
 enum : uint8_t {
   ST_IDLE_PRO       = 0x01,
+  ST_STANDBY        = 0x0A,   // undocumented (XBRW / xbloom-ble tables lack it); our logs xs5:127,
+                              // xs7:137: after minutes idle, streams continue, before 8009 sleep
   ST_NO_WATER       = 0x0C,
   ST_NO_BEANS       = 0x0F,
   ST_BREWING_10     = 0x10,
@@ -70,6 +72,30 @@ enum : uint8_t {
 };
 
 inline bool isIdleState(uint8_t s) { return s == ST_IDLE_PRO || s == ST_IDLE_EASY; }
+
+// What a SEND does in a state (XS-7). Idle: load. Armed: REPLACE (XS-6). Busy: a brew / grinder /
+// tea / dispense / slot job is running - refused ("MACHINE BUSY"). Fault: no water / no beans -
+// refused with its name. Recoverable: anything else (standby 0x0A, brew-done 0x24 waiting for the
+// cup to be lifted, slots-saved 0x25, scale sub-states 0x04/0x05, undocumented codes): SEND holds,
+// wakes the machine (8100) and loads only after an observed idle; nothing is staged otherwise.
+// Sources: XBRW ble-protocol.md state table (0x02 grinder, 0x03 FreeSolo dispensing, 0x10/0x23/0x3B
+// brewing, 0x1D loading, 0x1E awaiting confirm, 0x20 pre-brew, 0x22 starting, 0x24 ready, 0x43 saving
+// slots, 0x45 tea steeping), xbloom-ble telemetry.py STATE_NAMES (0x24 "returns to idle once the cup
+// is lifted"), XBRW Machine.ts STARTABLE = IDLE / COMPLETE / READY.
+enum class StateClass : uint8_t { Idle, Armed, Busy, Fault, Recoverable };
+constexpr uint8_t ST_GRINDER_BUSY = 0x02, ST_DISPENSING = 0x03, ST_TEA_STEEPING = 0x45;
+inline StateClass classifyState(uint8_t s) {
+  switch (s) {
+    case ST_IDLE_PRO: case ST_IDLE_EASY: return StateClass::Idle;
+    case ST_ARMED: return StateClass::Armed;
+    case ST_GRINDER_BUSY: case ST_DISPENSING: case ST_BREWING_10: case ST_LOADING: case ST_AWAIT_CONFIRM:
+    case ST_PREBREW: case ST_STARTING: case ST_BREWING_23: case ST_BREWING_3B: case ST_SLOTS_SAVING:
+    case ST_TEA_STEEPING:
+      return StateClass::Busy;
+    case ST_NO_WATER: case ST_NO_BEANS: return StateClass::Fault;
+    default: return StateClass::Recoverable;
+  }
+}
 inline bool isBrewingState(uint8_t s) {
   return s == ST_BREWING_10 || s == ST_BREWING_23 || s == ST_BREWING_3B;
 }
