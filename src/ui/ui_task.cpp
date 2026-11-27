@@ -348,13 +348,15 @@ const char* stateWord() {
   if (!g.haveM) return "STARTING";
   switch (g.m.link) {
     case LinkUi::Off: return "BLE OFF";
-    case LinkUi::Scanning: return "SEARCHING";
-    case LinkUi::Connecting: return "CONNECTING";
+    case LinkUi::Scanning: return g.m.reconnecting ? "RECONNECTING" : "SEARCHING";
+    case LinkUi::Connecting: return g.m.reconnecting ? "RECONNECTING" : "CONNECTING";
     case LinkUi::NotFound: return "NOT FOUND";
     case LinkUi::Unsupported: return "LINK TOO SMALL";
     case LinkUi::NoStatus: return "NO STATUS CHANNEL";
     case LinkUi::Ready: break;
   }
+  if (g.m.reconnecting) return "RECONNECTING";  // stale link: never a cached IDLE
+  if (g.m.asleep) return "SLEEPING";            // 8009: the cached state is only a hint
   if (!g.m.stateKnown) return "NO STATE YET";
   if (g.m.brew.active) return "BREWING";
   const char* n = xb::stateName(g.m.state);

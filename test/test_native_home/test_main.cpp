@@ -86,7 +86,16 @@ size_t rxLog(RxLogEntry*, size_t) { return 0; }
 }  // namespace machine
 
 bool postNet(NetCmdType, const char*) { return true; }
-bool postMachine(MachineCmdType, uint32_t, bool, uint32_t, bool) { return true; }
+static std::vector<MachineCmdType> g_cmds;  // commands Home posted to the machine task
+bool postMachine(MachineCmdType t, uint32_t, bool, uint32_t, bool) {
+  g_cmds.push_back(t);
+  return true;
+}
+static int refreshes() {
+  int n = 0;
+  for (auto c : g_cmds) n += c == MachineCmdType::Refresh;
+  return n;
+}
 
 namespace ui {
 State g;
@@ -326,6 +335,81 @@ static void test_drag_from_chevron_navigates_once() {
   TEST_ASSERT_EQUAL(2, int(navCount()));  // the swipe only, not swipe + tap
 }
 
+// ---------------------------------------------------------------- XS-5 pull-down refresh
+static void dragV(int x, int y0, int y1) {  // vertical drag, 20 px per read
+  for (int y = y0; y0 < y1 ? y <= y1 : y >= y1; y += y0 < y1 ? 20 : -20) {
+    lv_indev_data_t d{};
+    d.point = {lv_coord_t(x), lv_coord_t(y)};
+    d.state = LV_INDEV_STATE_PRESSED;
+    s_touch.push_back(d);
+  }
+  s_touch.push_back(lv_indev_data_t{});
+  advance(800);
+}
+static lv_obj_t* spinner() {
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
+    lv_obj_t* o = lv_obj_get_child(ui::g_screen, i);
+    if (lv_obj_check_type(o, &lv_spinner_class)) return o;
+  }
+  return nullptr;
+}
+
+// A downward swipe that starts in the top band (y < 80) posts Refresh and shows the cue; it does
+// not navigate. Starting lower (the state word, the RECIPES pill) it does nothing.
+static void test_pull_down_from_top_refreshes() {
+  freshHome();
+  lv_obj_t* sp = spinner();
+  TEST_ASSERT_NOT_NULL(sp);
+  TEST_ASSERT_TRUE(lv_obj_has_flag(sp, LV_OBJ_FLAG_HIDDEN));
+  TEST_ASSERT_FALSE(lv_obj_has_flag(sp, LV_OBJ_FLAG_CLICKABLE));
+  // the cue: inside the 220 px circle, centred, above the icon row (y 55..95)
+  lv_area_t a;
+  lv_obj_get_coords(sp, &a);
+  TEST_ASSERT_TRUE(a.y2 < 55 && std::abs((a.x1 + a.x2) / 2 - 240) <= 1);
+  TEST_ASSERT_TRUE(std::hypot(240.0 - 240.0, a.y1 - 240.0) <= 220.0);
+  TEST_ASSERT_EQUAL(3, int(lv_obj_get_style_arc_width(sp, LV_PART_INDICATOR)));
+  g_cmds.clear();
+  dragV(240, 30, 300);
+  TEST_ASSERT_EQUAL(1, refreshes());
+  TEST_ASSERT_EQUAL(1, int(navCount()));  // still Home
+  TEST_ASSERT_FALSE(lv_obj_has_flag(sp, LV_OBJ_FLAG_HIDDEN));
+  ui::homeUpdate();  // the state word is filled in; the cue stays during its minimum time
+  TEST_ASSERT_FALSE(lv_obj_has_flag(sp, LV_OBJ_FLAG_HIDDEN));
+  dump("home_refresh_ko");
+  // the machine task reports it running, then done: the cue goes (after its minimum time)
+  ui::g.m.refreshing = true;
+  ui::homeUpdate();
+  TEST_ASSERT_FALSE(lv_obj_has_flag(sp, LV_OBJ_FLAG_HIDDEN));
+  ui::g.m.refreshing = false;
+  advance(800);
+  ui::homeUpdate();
+  TEST_ASSERT_TRUE(lv_obj_has_flag(sp, LV_OBJ_FLAG_HIDDEN));
+  // no acknowledgement at all: gone after 3 s, never stuck
+  dragV(240, 30, 300);
+  TEST_ASSERT_EQUAL(2, refreshes());
+  advance(3200);
+  ui::homeUpdate();
+  TEST_ASSERT_TRUE(lv_obj_has_flag(sp, LV_OBJ_FLAG_HIDDEN));
+  // down swipes that start elsewhere do nothing
+  freshHome();
+  g_cmds.clear();
+  dragV(240, 200, 420);  // from the state word
+  dragV(150, 120, 400);  // from the centre's left part
+  dragV(60, 150, 420);   // from bare screen below the band (the press lands on the screen itself)
+  TEST_ASSERT_EQUAL(0, refreshes());
+  TEST_ASSERT_EQUAL(1, int(navCount()));
+  // an up swipe from the top band does nothing either
+  dragV(240, 60, 20);
+  TEST_ASSERT_EQUAL(0, refreshes());
+  // left / right swipes and the chevron still navigate (and never refresh)
+  drag(380, 100, 240);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
+  freshHome();
+  drag(100, 380, 240);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
+  TEST_ASSERT_EQUAL(0, refreshes());
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -348,5 +432,6 @@ int main(int, char**) {
   RUN_TEST(test_swipes_both_directions);
   RUN_TEST(test_taps);
   RUN_TEST(test_drag_from_chevron_navigates_once);
+  RUN_TEST(test_pull_down_from_top_refreshes);
   return UNITY_END();
 }

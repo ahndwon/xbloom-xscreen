@@ -12,6 +12,7 @@
 #include "net/cloud_client.h"
 #include "net/recipe_store.h"
 #include "xb_codes.h"
+#include "xb_linkwatch.h"
 #include "xb_machine_fsm.h"
 
 namespace machine {
@@ -213,6 +214,30 @@ void translate(const xb::FsmEvent& e) {
   }
 }
 
+// ---- XS-5: link freshness, pull-down refresh, SEND that first brings the machine back
+xb::LinkWatch s_watch;
+bool s_reconnecting = false;       // we dropped the link on purpose (stale / refresh / pre-send)
+uint32_t s_readyAt = 0;            // when the session became Ready (0 = not ready)
+bool s_refreshPending = false;     // Home pull-down: until the link + a state are back
+uint32_t s_refreshAt = 0;
+bool s_pending = false;            // a SEND held until the link / a woken machine is back
+xb::Recipe s_pendRecipe;
+uint32_t s_pendAt = 0, s_pendStepAt = 0;
+xb::PreSend s_pendStep = xb::PreSend::Wait;
+xb::LoadFail s_preFail = xb::LoadFail::None;  // shown until the next SEND / acknowledgement
+
+const char* preSendName(xb::PreSend p) {
+  switch (p) {
+    case xb::PreSend::Load: return "load";
+    case xb::PreSend::Connect: return "connect";
+    case xb::PreSend::Reconnect: return "reconnect (stale link)";
+    case xb::PreSend::Wake: return "wake (8100 + 40521)";
+    case xb::PreSend::Wait: return "wait";
+    case xb::PreSend::GiveUp: return "give up";
+  }
+  return "?";
+}
+
 void task(void*) {
   static xb::TxGate gate(s_link.gateTransport());
   gate.setLogger(logTx, nullptr);
@@ -222,6 +247,35 @@ void task(void*) {
 
   bool want = true;
   uint32_t nextAttempt = 0, backoff = 2000, lastSnap = 0, seenOverflow = 0;
+  // Drop the link now and let the normal path reconnect at once (scan, connect, 8100, state).
+  auto forceReconnect = [&](const char* why) {
+    Serial.printf("[ble] reconnect start: %s - dropping the link\n", why);
+    s_reconnecting = true;
+    s_watch.reset();
+    want = true;
+    nextAttempt = millis() + 300;
+    backoff = 2000;
+    s_link.disconnect();
+  };
+  // The original SEND path, unchanged: radio, then MachineFsm::requestLoad (A4 .. blob).
+  auto startLoad = [&](xb::Recipe& r, uint32_t t) {
+    if (!radio::tryAcquireForLoad()) {
+      if (radio::portalUp()) postAppEvent(AppEvtType::Busy, 1, 0, "Close Wi-Fi setup first");
+      else postAppEvent(AppEvtType::Busy, 2, 0, "Sync in progress");  // UI offers "stop sync and send"
+      return;
+    }
+    xb::LoadFail why;
+    Serial.printf("[machine] load %u requested: link %u, state %s0x%02X, %lu frames on this link\n",
+                  unsigned(r.id), unsigned(fsm.link()), fsm.stateKnown() ? "" : "unknown/last ",
+                  unsigned(fsm.state()), (unsigned long)s_rxFrames);
+    if (fsm.requestLoad(r, t, why)) {
+      s_loadedId = r.id;
+    } else {
+      Serial.printf("[machine] load refused: %s\n", xb::loadFailText(why));
+      radio::release(radio::Owner::Machine);
+      postAppEvent(AppEvtType::LoadFailed, uint8_t(why));
+    }
+  };
   int failures = 0;
   static uint8_t rec[xb::kMaxNotification + kRxRecordHeader];
 
@@ -295,7 +349,14 @@ void task(void*) {
 
     // ---- link management
     if (!s_link.connected()) {
-      if (s_link.takeDisconnected()) fsm.onLinkDown(now);
+      if (s_link.takeDisconnected()) {
+        // NimBLE disconnect: forget the machine state at once (Home never shows a cached IDLE),
+        // then the attempt below reconnects with the usual backoff.
+        fsm.onLinkDown(now);
+        s_watch.reset();
+        Serial.printf("[ble] link down: machine state cleared, reconnecting (next attempt in %ld ms)\n",
+                      long(int32_t(nextAttempt - now) > 0 ? int32_t(nextAttempt - now) : 0));
+      }
       // No BLE scan/connect while the setup portal is up: the scan starves the SoftAP (coex) and
       // phones then report "not connected to the internet" for 192.168.4.1.
       const bool due = int32_t(now - nextAttempt) >= 0;
@@ -326,7 +387,9 @@ void task(void*) {
           s_linkUi = LinkUi::Connecting;
           s_rxFrames = 0;
           rxSeenReset();
+          s_watch.reset();
           fsm.onLinkUp(s_link.mtu(), now, s_link.generation());
+          if (s_reconnecting) Serial.println("[ble] reconnect: link up, session (8100 handshake, state) starting");
         } else {
           const AttachFail af = s_link.lastAttachFail();
           const bool noStatus = af == AttachFail::NoStatusChar || af == AttachFail::NoCccd ||
@@ -348,6 +411,8 @@ void task(void*) {
       }
     } else if (s_link.takeDisconnected()) {
       fsm.onLinkDown(now);
+      s_watch.reset();
+      Serial.println("[ble] link down (already reconnected): machine state cleared");
     } else if (radio::portalUp() && radio::owner() != radio::Owner::Machine) {
       // Setup portal up and nothing in flight: drop the link so Wi-Fi gets the radio (DHCP to the
       // phone failed while connected). It reconnects when the portal closes.
@@ -366,6 +431,21 @@ void task(void*) {
       now = millis();
       switch (c.type) {
         case MachineCmdType::Connect: want = true; nextAttempt = now; backoff = 2000; break;
+        case MachineCmdType::Refresh:
+          // Home pull-down. Doubles as the field check of the reconnect path: the log shows
+          // "refresh (pull-down)", "reconnect start", "reconnect: link up", "refresh: done".
+          if (fsm.loadState() != xb::LoadState::None || fsm.tracker().view(now).active) {
+            Serial.println("[ble] refresh (pull-down) ignored: a load / brew is in progress");
+            break;
+          }
+          s_refreshPending = true;
+          s_refreshAt = now;
+          Serial.printf("[ble] refresh (pull-down): link %s, state %s0x%02X%s, last frame %lu ms ago\n",
+                        s_link.connected() ? "up" : "down", fsm.stateKnown() ? "" : "unknown/", unsigned(fsm.state()),
+                        fsm.asleep() ? " asleep" : "", (unsigned long)(fsm.lastRxAt() ? now - fsm.lastRxAt() : 0));
+          if (s_link.connected()) forceReconnect("pull-down refresh");
+          else { want = true; nextAttempt = now; backoff = 2000; Serial.println("[ble] reconnect start: pull-down refresh (link was down)"); s_reconnecting = true; }
+          break;
         case MachineCmdType::Disconnect: want = false; s_link.disconnect(); break;
         case MachineCmdType::Forget:
           settings::forgetMachine();
@@ -374,7 +454,14 @@ void task(void*) {
           nextAttempt = now + 500;
           break;
         case MachineCmdType::RefreshInfo: fsm.requestRefreshInfo(now); break;
-        case MachineCmdType::Acknowledge: fsm.acknowledgeOutcome(); break;
+        case MachineCmdType::Acknowledge:
+          fsm.acknowledgeOutcome();
+          s_preFail = xb::LoadFail::None;
+          if (s_pending) {  // the user left the send screen: never load behind their back
+            s_pending = false;
+            Serial.println("[machine] pre-send: cancelled (left the screen) - nothing sent");
+          }
+          break;
         case MachineCmdType::Cancel: fsm.requestCancel(now); break;  // user-initiated only
         case MachineCmdType::LoadRecipe: {
           xb::Recipe r;
@@ -401,21 +488,21 @@ void task(void*) {
             r = xb::withoutGrinder(r);
             Serial.printf("[machine] load %u NO GRIND (8004)\n", unsigned(r.id));
           }
-          if (!radio::tryAcquireForLoad()) {
-            if (radio::portalUp()) postAppEvent(AppEvtType::Busy, 1, 0, "Close Wi-Fi setup first");
-            else postAppEvent(AppEvtType::Busy, 2, 0, "Sync in progress");  // UI offers "stop sync and send"
-            break;
-          }
-          xb::LoadFail why;
-          Serial.printf("[machine] load %u requested: link %u, state %s0x%02X, %lu frames on this link\n",
-                        unsigned(r.id), unsigned(fsm.link()), fsm.stateKnown() ? "" : "unknown/last ",
-                        unsigned(fsm.state()), (unsigned long)s_rxFrames);
-          if (fsm.requestLoad(r, now, why)) {
-            s_loadedId = r.id;
+          s_preFail = xb::LoadFail::None;
+          if (fsm.freshIdle(now, xb::LinkWatch::kQuietMs)) {
+            startLoad(r, now);
           } else {
-            Serial.printf("[machine] load refused: %s\n", xb::loadFailText(why));
-            radio::release(radio::Owner::Machine);
-            postAppEvent(AppEvtType::LoadFailed, uint8_t(why));
+            // XS-5: the link is down / stale, or the machine sleeps / its state is unknown. Hold
+            // the SEND, bring the machine back first (connect / reconnect / 8100 + 40521), then load.
+            s_pending = true;
+            s_pendRecipe = r;
+            s_pendAt = now;
+            s_pendStepAt = 0;
+            s_pendStep = xb::PreSend::Wait;
+            Serial.printf("[machine] pre-send: holding load %u - link %s%s, state %s0x%02X%s, last frame %lu ms ago\n",
+                          unsigned(r.id), s_link.connected() ? "up" : "DOWN", s_watch.stale() ? " (stale)" : "",
+                          fsm.stateKnown() ? "" : "unknown/", unsigned(fsm.state()), fsm.asleep() ? " ASLEEP" : "",
+                          (unsigned long)(fsm.lastRxAt() ? now - fsm.lastRxAt() : 0));
           }
           break;
         }
@@ -427,6 +514,68 @@ void task(void*) {
     drainRx(0);
     now = millis();
     fsm.tick(now);
+
+    // ---- XS-5: link freshness (see xb_linkwatch.h for N)
+    switch (s_watch.tick(now, s_link.connected() && fsm.link() == xb::LinkState::Ready, fsm.lastRxAt())) {
+      case xb::LinkWatch::Action::Probe:
+        Serial.printf("[ble] link quiet %lu ms: probing with 40521 info\n", (unsigned long)(now - fsm.lastRxAt()));
+        fsm.requestInfoProbe(now);  // silent; 8100 would beep
+        break;
+      case xb::LinkWatch::Action::Stale:
+        Serial.printf("[ble] link STALE: no frame for %lu ms after the probe\n", (unsigned long)(now - fsm.lastRxAt()));
+        if (fsm.loadState() == xb::LoadState::None) forceReconnect("stale link");
+        break;
+      default:
+        break;
+    }
+    if (fsm.link() != xb::LinkState::Ready) s_readyAt = 0;
+    else if (!s_readyAt) s_readyAt = now ? now : 1;
+    if (s_reconnecting && s_readyAt && (fsm.stateKnown() || now - s_readyAt > 8000)) {
+      s_reconnecting = false;  // a machine that reports no state still has a live link
+      if (fsm.stateKnown()) Serial.printf("[ble] reconnect success: state 0x%02X\n", unsigned(fsm.state()));
+      else Serial.println("[ble] reconnect success: link ready, no state reported yet");
+    }
+    if (s_refreshPending) {
+      if (fsm.link() == xb::LinkState::Ready && fsm.stateKnown() && !s_reconnecting && now - s_refreshAt > 500) {
+        s_refreshPending = false;
+        Serial.printf("[ble] refresh: done in %lu ms (state 0x%02X)\n", (unsigned long)(now - s_refreshAt), unsigned(fsm.state()));
+      } else if (now - s_refreshAt > xb::kPreSendMs) {
+        s_refreshPending = false;
+        Serial.println("[ble] refresh: machine did not come back (link / state)");
+      }
+    }
+    // ---- XS-5: a held SEND
+    if (s_pending) {
+      xb::PreSendView v;
+      v.linkUp = s_link.connected();
+      v.linkReady = v.linkUp && fsm.link() == xb::LinkState::Ready;
+      v.freshIdle = fsm.freshIdle(now, xb::LinkWatch::kQuietMs);
+      v.stale = s_watch.stale();
+      v.asleepOrUnknown = fsm.asleep() || !fsm.stateKnown();
+      v.busyNotIdle = fsm.stateKnown() && !xb::isIdleState(fsm.state());
+      v.waitedMs = now - s_pendAt;
+      const xb::PreSend step = xb::preSend(v);
+      const bool repeat = step == s_pendStep && s_pendStepAt && now - s_pendStepAt < xb::kPreSendRetryMs;
+      if (step == xb::PreSend::Load) {
+        s_pending = false;
+        Serial.printf("[machine] pre-send: machine back after %lu ms (state 0x%02X) - loading\n",
+                      (unsigned long)v.waitedMs, unsigned(fsm.state()));
+        startLoad(s_pendRecipe, now);
+      } else if (step == xb::PreSend::GiveUp) {
+        s_pending = false;
+        s_preFail = xb::LoadFail::NoResponse;
+        Serial.printf("[machine] pre-send: gave up after %lu ms - nothing sent\n", (unsigned long)v.waitedMs);
+        postAppEvent(AppEvtType::LoadFailed, uint8_t(xb::LoadFail::NoResponse));
+      } else if (step != xb::PreSend::Wait && !repeat) {
+        s_pendStep = step;
+        s_pendStepAt = now;
+        Serial.printf("[machine] pre-send: %s\n", preSendName(step));
+        if (step == xb::PreSend::Connect) { want = true; nextAttempt = now; backoff = 2000; s_reconnecting = true; }
+        else if (step == xb::PreSend::Reconnect) forceReconnect("pre-send (stale link)");
+        else if (step == xb::PreSend::Wake && !fsm.requestRefreshInfo(now))
+          Serial.println("[machine] pre-send: wake not possible right now (session busy), retrying");
+      }
+    }
     // Collect this tick's events. If an outcome is among them, the snapshot that carries the
     // frozen result is published *before* the events, so the UI never pairs an outcome with a
     // previous snapshot; the UI also navigates from terminal.seq alone if an event is dropped.
@@ -462,11 +611,17 @@ void task(void*) {
       s.stateKnown = fsm.stateKnown();
       s.state = fsm.state();
       xb::LoadFail why = xb::LoadFail::None;
-      s.canLoad = fsm.canLoad(&why) && !radio::portalUp();
-      s.loadBlock = uint8_t(why);
+      const bool can = fsm.canLoad(&why);
+      // XS-5: link down / session starting / a sleeping machine's stale state are recovered by the
+      // SEND itself (pre-send connect / wake), so SEND stays available for them.
+      const bool recoverable = want && !s_pending &&
+                               (why == xb::LoadFail::NotReady || (why == xb::LoadFail::NotIdle && fsm.asleep() &&
+                                                                  !fsm.tracker().view(now).active));
+      s.canLoad = (can || recoverable) && !s_pending && !radio::portalUp();
+      s.loadBlock = uint8_t(s_pending ? xb::LoadFail::Busy : why);
       s.canCancel = fsm.canCancel();
       s.load = fsm.loadState();
-      s.lastFail = fsm.lastLoadFail();
+      s.lastFail = s_preFail != xb::LoadFail::None ? s_preFail : fsm.lastLoadFail();
       s.loadStep = int8_t(fsm.loadStep());
       s.cancel = fsm.cancelState();
       s.brew = bv;
@@ -481,6 +636,11 @@ void task(void*) {
       s.nowMs = now;
       s.rxFrames = s_rxFrames;
       strlcpy(s.machineName, s_link.displayName(), sizeof s.machineName);
+      s.asleep = fsm.asleep();
+      s.refreshing = s_refreshPending;
+      s.reconnecting = s_reconnecting || s_watch.stale();
+      s.preparingSend = s_pending;
+      s.rxAgeMs = fsm.lastRxAt() ? now - fsm.lastRxAt() : 0;
       xQueueOverwrite(g_q.machineSnap, &s);
     }
     for (size_t i = 0; i < nev; ++i) {

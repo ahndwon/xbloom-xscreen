@@ -24,6 +24,7 @@ const char* loadFailText(LoadFail f) {
     case LoadFail::LinkLost: return "LINK LOST";
     case LoadFail::NotLoaded: return "NOT LOADED";
     case LoadFail::RxLost: return "DATA LOST - TRY AGAIN";
+    case LoadFail::NoResponse: return "MACHINE NOT RESPONDING";
   }
   return "?";
 }
@@ -117,6 +118,8 @@ void MachineFsm::startSessionInfo(uint32_t now) {
 // ---------------------------------------------------------------- link
 void MachineFsm::onLinkUp(size_t mtu, uint32_t now, uint32_t gen) {
   gen_ = gen;
+  asleep_ = false;
+  lastRxAt_ = now ? now : 1;  // the silence clock starts at the link
   mtu_ = mtu;
   gate_.setMtu(mtu);
   gate_.forgetState();
@@ -151,6 +154,7 @@ void MachineFsm::onLinkDown(uint32_t now) {
   (void)now;
   link_ = LinkState::Down;
   stateKnown_ = false;
+  asleep_ = false;
   gate_.forgetState();
   sess_ = Sess::None;
   refresh_ = Refresh::None;
@@ -230,6 +234,7 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
     return;
   }
   ++rxSinceA4_;
+  lastRxAt_ = now ? now : 1;  // any well-formed frame on this link (the link watch reads it)
   const Notification n = parseNotification(f);
   switch (n.kind) {
     case NKind::Ack:
@@ -262,6 +267,20 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
     case NKind::ModeEvent:
       modeEvt_ = decodeModeEvent(f.body, f.bodyLen);
       break;
+    // 8009 / 8011 (XBRW ble-protocol.md, our log 2026-11 xs5: 8009 after ~25 min idle, the water
+    // stream stops, the cup stream continues). Asleep is shown on Home and makes a SEND wake the
+    // machine (a fresh 8100 handshake) before the load; the cached state is not trusted then.
+    case NKind::Sleeping:
+      if (!asleep_) tr("machine sleeping (8009): state %s0x%02X kept only as a hint", stateKnown_ ? "" : "unknown/",
+                       unsigned(state_));
+      asleep_ = true;
+      push(FsmEvt::StateChanged, state_);
+      break;
+    case NKind::Awake:
+      if (asleep_) tr("machine awake (8011)");
+      asleep_ = false;
+      push(FsmEvt::StateChanged, state_);
+      break;
     case NKind::BrewStart:
     case NKind::PourStart:
     case NKind::Bypass:
@@ -277,6 +296,7 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
 }
 
 void MachineFsm::onState(uint8_t s, uint32_t now) {
+  asleep_ = false;  // a reported state is a machine that answers
   const bool wasActive = stateKnown_ && stateIsActive(state_);
   const bool wasBrewActivity = stateKnown_ && isBrewActivity(state_);
   const bool changed = !stateKnown_ || s != state_;
@@ -531,6 +551,16 @@ bool MachineFsm::requestRefreshInfo(uint32_t now) {
     refreshAt_ = now;
     return true;
   }
+  buildInfoRequest(f);
+  return send(f);
+}
+
+bool MachineFsm::requestInfoProbe(uint32_t now) {
+  (void)now;
+  if (link_ == LinkState::Down || loadWriting()) return false;
+  updateGate();
+  if (gate_.phase() != GatePhase::Session) return false;
+  TxFrame f;
   buildInfoRequest(f);
   return send(f);
 }

@@ -256,6 +256,10 @@ inline constexpr Pair kKo[] = {
   {"not observed - check the machine", "확인 못 함 - 머신을 확인하세요"},
   // ---- load failures (xb::loadFailText)
   {"MACHINE NOT READY", "머신 준비 안 됨"},
+  {"MACHINE NOT RESPONDING", "머신 응답 없음"},
+  {"SLEEPING", "절전 중"},
+  {"RECONNECTING", "다시 연결 중"},
+  {"WAKING THE MACHINE", "머신 깨우는 중"},
   {"RECIPE TOO LONG FOR THIS LINK", "레시피가 너무 깁니다"},
   {"RECIPE CANNOT BE SENT", "보낼 수 없는 레시피"},
   {"MACHINE INFO UNAVAILABLE", "머신 응답 없음 - 다시 시도하세요"},

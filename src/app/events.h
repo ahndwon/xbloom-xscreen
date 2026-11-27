@@ -11,7 +11,8 @@
 #include "xb_tracker.h"
 
 // ---------------- UI -> Machine
-enum class MachineCmdType : uint8_t { Connect, Disconnect, LoadRecipe, Cancel, RefreshInfo, Forget, Acknowledge };
+// Refresh: Home pull-down - drop the link if it is up and reconnect (scan, connect, 8100, state).
+enum class MachineCmdType : uint8_t { Connect, Disconnect, LoadRecipe, Cancel, RefreshInfo, Forget, Acknowledge, Refresh };
 struct MachineCmd {
   MachineCmdType type;
   uint32_t recipeId;  // LoadRecipe
@@ -70,6 +71,11 @@ struct MachineSnapshot {
   uint32_t nowMs;
   uint32_t rxFrames;              // frames received on this connection
   char machineName[24];           // clean adv name or "xBloom ABCD"
+  bool asleep;                    // 8009 seen and nothing since: the cached state is only a hint
+  bool refreshing;                // a pull-down refresh is in progress
+  bool reconnecting;              // the link was dropped on purpose (stale / refresh / pre-send)
+  bool preparingSend;             // a SEND is waiting for the link / a woken machine
+  uint32_t rxAgeMs;               // since the latest frame on this link
 };
 
 enum class WifiUi : uint8_t { Off, Connecting, Up, Failed, Portal };

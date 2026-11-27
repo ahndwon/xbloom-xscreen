@@ -43,13 +43,43 @@ namespace homes {
 lv_obj_t *s_ring, *s_icon, *s_word, *s_sub, *s_wifi, *s_user, *s_batt, *s_banner, *s_bannerLbl;
 
 void toRecipes(lv_event_t*) { go(Scr::Categories); }
+
+// ---- pull-down refresh (XS-5): a downward swipe that STARTS in the top band reconnects the
+// machine (drop the link if up, scan / connect / 8100 / state). The press is recorded on the
+// screen itself: in the top band nothing else is clickable (the icon row and the state ring are
+// not), so a press on a button / the centre never arms it. Cue: a small thin spinner at the top.
+constexpr int kPullBandPx = 80;          // touch must start above this y
+constexpr uint32_t kPullPressMaxMs = 1500;  // and the swipe must follow that press
+constexpr uint32_t kCueMinMs = 700, kCueNoAckMs = 3000, kCueMaxMs = 25000;
+lv_obj_t* s_spin = nullptr;
+int s_pressY = -1;
+uint32_t s_pressAt = 0, s_cueAt = 0;
+bool s_cueAcked = false;  // the machine task reported the refresh as running
+
+void onPressed(lv_event_t* e) {
+  lv_point_t p;
+  lv_indev_get_point(lv_indev_get_act(), &p);
+  s_pressY = p.y;
+  s_pressAt = millis();
+  (void)e;
+}
+void startRefresh() {
+  postMachine(MachineCmdType::Refresh);
+  s_cueAt = millis();
+  s_cueAcked = false;
+  if (s_spin) setHidden(s_spin, false);
+}
+
 // Swipe left = recipes (the page to the right), swipe right = machine status (no chevron for it:
-// the bottom "i" button is its tap target). Home has backAllowed = false (screens_ops.cpp), so
-// ui_task's right-swipe-back never takes this gesture.
+// the bottom "i" button is its tap target), swipe down from the top band = refresh. Home has
+// backAllowed = false (screens_ops.cpp), so ui_task's right-swipe-back never takes this gesture.
 void swipe(lv_event_t*) {
   const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
+  const bool fromTop = s_pressY >= 0 && s_pressY < kPullBandPx && millis() - s_pressAt <= kPullPressMaxMs;
+  s_pressY = -1;  // one press arms at most one gesture
   if (d == LV_DIR_LEFT) go(Scr::Categories);
   else if (d == LV_DIR_RIGHT) go(Scr::Status);
+  else if (d == LV_DIR_BOTTOM && fromTop) startRefresh();
 }
 
 void toStatus(lv_event_t*) { go(Scr::Status); }
@@ -91,6 +121,24 @@ void build(lv_obj_t* scr) {
   lv_obj_align(s_banner, LV_ALIGN_CENTER, 0, 44);
   // the left-edge '<' (tap = swipe left, Categories) is attached by load() after this build
   lv_obj_add_event_cb(scr, swipe, LV_EVENT_GESTURE, nullptr);
+  lv_obj_add_event_cb(scr, onPressed, LV_EVENT_PRESSED, nullptr);
+  // refresh cue: 28 px spinner, 3 px rounded arc in the secondary colour, centred at y 34 (top at
+  // r = 220, inside the safe circle; clear of the icon row at y 55..95)
+  s_spin = lv_spinner_create(scr, 1000, 70);
+  lv_obj_set_size(s_spin, 28, 28);
+  lv_obj_align(s_spin, LV_ALIGN_TOP_MID, 0, 20);
+  lv_obj_set_style_arc_width(s_spin, 3, LV_PART_MAIN);
+  lv_obj_set_style_arc_width(s_spin, 3, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(s_spin, theme::line(), LV_PART_MAIN);
+  lv_obj_set_style_arc_color(s_spin, theme::dim(), LV_PART_INDICATOR);
+  lv_obj_set_style_arc_rounded(s_spin, true, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_rounded(s_spin, true, LV_PART_MAIN);
+  lv_obj_clear_flag(s_spin, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(s_spin, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_add_event_cb(s_spin, [](lv_event_t* e) {
+    if (lv_event_get_target(e) == s_spin) s_spin = nullptr;
+  }, LV_EVENT_DELETE, nullptr);
+  s_pressY = -1;
   setHidden(s_banner, true);
   // bottom chord: RECIPES (primary) + status + settings
   // RECIPES sits above the two round buttons with a clear gap (no overlap on the round panel).
@@ -113,6 +161,13 @@ void build(lv_obj_t* scr) {
 }
 
 void update() {
+  if (s_spin && !lv_obj_has_flag(s_spin, LV_OBJ_FLAG_HIDDEN)) {
+    // visible until the machine task reports the refresh finished (or failed), never forever
+    const uint32_t t = millis() - s_cueAt;
+    if (g.m.refreshing) s_cueAcked = true;
+    const bool done = s_cueAcked && !g.m.refreshing && t >= kCueMinMs;
+    if (done || (!s_cueAcked && t >= kCueNoAckMs) || t >= kCueMaxMs) setHidden(s_spin, true);
+  }
   lv_color_t c = theme::warn();
   switch (g.m.link) {
     case LinkUi::Ready: c = theme::success(); break;

@@ -171,6 +171,9 @@ void update() {
       } else if (s_override[0]) {
         txt = s_override;
         col = theme::warn();
+      } else if (m.preparingSend) {  // XS-5: the SEND is held until the machine is back
+        txt = m.reconnecting || m.link != LinkUi::Ready ? "RECONNECTING" : "WAKING THE MACHINE";
+        dotRingSet(s_ring, 0.1f, ac);
       } else if (m.cancel == xb::CancelState::None) {
         txt = "STARTING";
       }

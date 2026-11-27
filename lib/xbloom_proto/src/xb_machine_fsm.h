@@ -37,6 +37,7 @@ enum class LoadFail : uint8_t {
   None, NotReady, Busy, MtuTooSmall, TooLong, Unsendable, NotIdle, Preflight, NoWater,
   StageDose, StageCup, LinkLost, NotLoaded,
   RxLost,   // a notification was lost before any staging frame: nothing staged, try again
+  NoResponse,  // XS-5: the link / a woken machine did not come back before a SEND (nothing sent)
 };
 const char* loadFailText(LoadFail f);
 
@@ -103,6 +104,8 @@ class MachineFsm {
   bool requestLoad(const Recipe& r, uint32_t now, LoadFail& why);
   bool requestCancel(uint32_t now);
   bool requestRefreshInfo(uint32_t now);
+  // Link-silence probe (XS-5): 40521 only, never 8100 (which beeps); session phase only.
+  bool requestInfoProbe(uint32_t now);
   bool canLoad(LoadFail* why = nullptr) const;  // cached view for the UI; the load re-verifies
   bool canCancel() const;
   void acknowledgeOutcome();  // UI left the result screen: clear terminal load state
@@ -113,6 +116,17 @@ class MachineFsm {
   LinkState link() const { return link_; }
   size_t mtu() const { return mtu_; }
   bool stateKnown() const { return stateKnown_; }
+  // The machine reported 8009 (sleeping) and nothing since: its cached state is only a hint.
+  bool asleep() const { return asleep_; }
+  // Arrival time of the latest well-formed frame on this link (0 = none since boot).
+  uint32_t lastRxAt() const { return lastRxAt_; }
+  // Ready to send now: link ready, an idle state known, the machine awake, and frames still
+  // arriving (within maxSilenceMs). The machine reports its state only on a change, so the state
+  // itself can be old; the live frame stream is what proves it is still the current one.
+  bool freshIdle(uint32_t now, uint32_t maxSilenceMs) const {
+    return link_ == LinkState::Ready && stateKnown_ && !asleep_ && isIdleState(state_) && lastRxAt_ != 0 &&
+           int32_t(now - lastRxAt_) <= int32_t(maxSilenceMs);  // a frame stamped after `now` is fresh
+  }
   uint8_t state() const { return state_; }
   const MachineInfo& info() const { return info_; }
   bool infoFresh(uint32_t now) const { return infoAt_ != 0 && info_.valid && now - infoAt_ <= t_.infoStaleMs; }
@@ -183,6 +197,8 @@ class MachineFsm {
   LinkState link_ = LinkState::Down;
   size_t mtu_ = 23;
   bool stateKnown_ = false;
+  bool asleep_ = false;
+  uint32_t lastRxAt_ = 0;
   bool machineBrewStarted_ = false;  // safety signal independent of the lossy UI event queue
   uint8_t brewStartedState_ = 0;
   uint8_t transientActive_ = 0;
