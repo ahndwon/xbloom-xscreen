@@ -5,8 +5,9 @@
 #include <string.h>
 
 #include "app/favorites.h"
-#include "net/ota.h"
 #include "app/settings.h"
+#include "app/update_ticket.h"
+#include "net/ota.h"
 #include "board.h"
 #include "lvgl_port.h"
 #include "net/recipe_store.h"
@@ -117,7 +118,8 @@ void bootButton(uint32_t now) {
     s_bootWoke = s_off || s_dimmed;
   } else if (down && !s_bootLong && now - s_bootDown > 3000) {
     s_bootLong = true;
-    if (current() != Scr::Settings && (current() == Scr::Home || ops(current()).backAllowed)) go(Scr::Settings);
+    if (current() != Scr::Settings && (current() == Scr::Home || ops(current()).backAllowed) &&
+        (current() != Scr::Update || upd::ticket.cancel(upd::ticket.latest()))) go(Scr::Settings);
   } else if (!down && s_bootDown) {
     if (!s_bootLong && !s_bootWoke) {
       if (s_overlay) closeOverlay(nullptr);
@@ -276,7 +278,7 @@ void leaveCancel() {
 }
 
 void back() {
-  if (s_depth <= 1) return;
+  if (s_depth <= 1 || (current() == Scr::Update && !upd::ticket.cancel(upd::ticket.latest()))) return;
   leaveCancel();
   const Scr prev = s_stack[s_depth - 2];
   load(prev);

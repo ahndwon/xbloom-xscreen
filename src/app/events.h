@@ -33,6 +33,7 @@ enum class NetCmdType : uint8_t {
   Logout, ForgetWifi, ForgetAll, WebSetup, WebSetupOff,
   WifiScan,  // on-device network picker; arg "1" = ignore the 15 s cache
   OtaOpen, OtaClose, OtaNewCode,  // XS-10 wireless update window (net/ota.h)
+  UpdateCheck, UpdateConfirm,     // user-triggered GitHub update, arg is the UI ticket
   OtaAnnounce,                    // after a confirmed OTA boot: advertise the new build briefly
 };
 struct NetCmd {
@@ -112,6 +113,10 @@ struct NetSnapshot {
   uint16_t otaLeftS;
   char otaCode[10];  // "ABCD-EFGH"
   char otaMsg[48];
+  uint32_t updateTicket, updateSize;
+  uint8_t updateState, updatePct;
+  bool updateUnordered;
+  char updateTag[32], updateMsg[64];
   uint16_t recipeCount;
   uint32_t storeVersion;
 };

@@ -12,7 +12,7 @@ namespace ui {
 
 enum class Scr : uint8_t { Boot, Setup, Keyboard, Home, Recipes, Detail, Approve, Brew, Done, Status, Settings, Categories,
                            Replace,  // Replace (XS-6): confirm replacing the armed, unstarted recipe
-                           Ota };    // Ota (XS-10): the wireless update window
+                           Ota, Update };
 
 struct State {
   MachineSnapshot m;

@@ -26,6 +26,7 @@
 #include "net/recipe_store.h"
 #include "ui/i18n.h"
 #include "ui/ui.h"
+#include "app/update_ticket.h"
 
 // ---------------------------------------------------------------- shims
 static uint32_t s_ms = 0;
@@ -111,7 +112,8 @@ size_t txLog(TxLogEntry*, size_t) { return 0; }
 size_t rxLog(RxLogEntry*, size_t) { return 0; }
 }  // namespace machine
 
-bool postNet(NetCmdType, const char*) { return true; }
+static std::vector<std::pair<NetCmdType, std::string>> g_net;
+bool postNet(NetCmdType type, const char* arg) { g_net.emplace_back(type, arg ? arg : ""); return true; }
 static std::vector<MachineCmdType> g_mcmds;  // commands posted to the machine task (XS-11 checks)
 bool postMachine(MachineCmdType t, uint32_t, bool, uint32_t, bool, bool) {
   g_mcmds.push_back(t);
@@ -125,9 +127,12 @@ static std::vector<Scr> g_nav;  // go() calls (navigation requests), not builds
 static int g_backs = 0;
 void go(Scr s) { g_nav.push_back(s); }
 void replace(Scr s) { g_nav.push_back(s); }
-void back() { ++g_backs; }
-void home() { g_nav.push_back(Scr::Home); }
 static Scr g_cur = Scr::Home;
+void back() {
+  ++g_backs;
+  if (g_cur == Scr::Update) ops(g_cur).leave();
+}
+void home() { g_nav.push_back(Scr::Home); }
 Scr current() { return g_cur; }
 void toast(const char*) {}
 void overlay(const char*, const char*, bool) {}
@@ -197,7 +202,7 @@ static void tapAt(int x, int y) {
 }
 
 static const char* const kNames[] = {"boot", "setup", "keyboard", "home", "recipes", "detail", "approve",
-                                     "brew", "done", "status", "settings", "cats", "replace", "ota"};
+                                     "brew", "done", "status", "settings", "cats", "replace", "ota", "update"};
 constexpr int kScreens = int(sizeof kNames / sizeof kNames[0]);
 
 // As ui_task load(): a fresh screen, the screen's own build, then the shared chevron on top.
@@ -543,6 +548,63 @@ static void test_user_disconnect_screens() {
   g_lang = i18n::Lang::Ko;
 }
 
+static void test_release_update_settings_and_confirmation() {
+  ui::g.m = {};
+  ui::g.n = {};
+  ui::g.n.haveWifiCreds = true;
+  for (auto lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    const bool ko = lang == i18n::Lang::Ko;
+    g_lang = lang;
+    g_net.clear();
+    ui::g_nav.clear();
+    build(ui::Scr::Settings);
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, ko ? "업데이트 확인" : "Check for update"));
+    TEST_ASSERT_EQUAL(1, g_net.size());
+    TEST_ASSERT_EQUAL(int(NetCmdType::UpdateCheck), int(g_net.back().first));
+    TEST_ASSERT_EQUAL(int(ui::Scr::Update), int(ui::g_nav.back()));
+    const auto id = upd::ticket.latest();
+    TEST_ASSERT_EQUAL(id, std::strtoul(g_net.back().second.c_str(), nullptr, 10));
+    build(ui::Scr::Update);
+    TEST_ASSERT_TRUE(labelIs(ui::g_screen, ko ? "업데이트 확인 중" : "Checking for update"));
+    if (ko) dump("github_update_check");
+
+    const auto ready = [&] {
+      ui::g.n.updateTicket = upd::ticket.latest();
+      ui::g.n.updateState = uint8_t(upd::State::Ready);
+      ui::g.n.updateSize = 4555712;
+      ui::g.n.updateUnordered = true;
+      std::strcpy(ui::g.n.updateTag, "v0.2.0");
+      ui::ops(ui::Scr::Update).update();
+    };
+    ready();
+    TEST_ASSERT_TRUE(labelIs(ui::g_screen, ko ? "새 버전이 있어요" : "Update available"));
+    TEST_ASSERT_TRUE(labelIs(ui::g_screen, ko ? "현재 dev → 새 v0.2.0" : "Current dev → New v0.2.0"));
+    TEST_ASSERT_TRUE(labelIs(ui::g_screen, ko ? "4449 KiB · 비교할 수 없는 빌드" : "4449 KiB · Unversioned build"));
+    if (ko) dump("github_update_confirm");
+    const int backs = ui::g_backs;
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, ko ? "취소" : "Cancel"));
+    TEST_ASSERT_EQUAL(backs + 1, ui::g_backs);
+    TEST_ASSERT_FALSE(upd::ticket.pending(id));
+    TEST_ASSERT_EQUAL(1, g_net.size());
+
+    build(ui::Scr::Settings);
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, ko ? "업데이트 확인" : "Check for update"));
+    build(ui::Scr::Update);
+    ready();
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, ko ? "업데이트" : "Update"));
+    TEST_ASSERT_EQUAL(3, g_net.size());
+    TEST_ASSERT_EQUAL(int(NetCmdType::UpdateConfirm), int(g_net.back().first));
+    TEST_ASSERT_EQUAL(upd::ticket.latest(), std::strtoul(g_net.back().second.c_str(), nullptr, 10));
+    ui::g.n.updateState = uint8_t(upd::State::Failed);
+    std::strcpy(ui::g.n.updateMsg, "Update checksum mismatch");
+    ui::ops(ui::Scr::Update).update();
+    TEST_ASSERT_TRUE(labelIs(ui::g_screen, ko ? "파일 검증에 실패했어요" : "Update checksum mismatch"));
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, ko ? "다시 시도" : "Try again"));
+    TEST_ASSERT_EQUAL(int(NetCmdType::UpdateCheck), int(g_net.back().first));
+    ui::ops(ui::Scr::Update).leave();
+  }
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -567,5 +629,6 @@ int main(int, char**) {
   RUN_TEST(test_brew_rim_dump);
   RUN_TEST(test_back_cancels_armed_screens);
   RUN_TEST(test_user_disconnect_screens);
+  RUN_TEST(test_release_update_settings_and_confirmation);
   return UNITY_END();
 }

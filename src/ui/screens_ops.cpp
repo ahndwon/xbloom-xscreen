@@ -38,6 +38,9 @@ void replaceUpdate();
 void otaBuild(lv_obj_t*);
 void otaUpdate();
 void otaLeave();
+void updateBuild(lv_obj_t*);
+void updateRefresh();
+void updateLeave();
 
 const ScreenOps& ops(Scr s) {
   static const ScreenOps kOps[] = {
@@ -55,6 +58,7 @@ const ScreenOps& ops(Scr s) {
       /* Categories */ {categoriesBuild, categoriesUpdate, nullptr, nullptr, true},
       /* Replace  */ {replaceBuild, replaceUpdate, nullptr, nullptr, true},  // '<' / swipe right = cancel
       /* Ota      */ {otaBuild, otaUpdate, nullptr, otaLeave, true},  // leaving closes the window
+      /* Update   */ {updateBuild, updateRefresh, nullptr, updateLeave, true},
   };
   return kOps[int(s)];
 }

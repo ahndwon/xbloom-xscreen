@@ -31,14 +31,16 @@ The build sets `XB_FW_VERSION` from `XB_VERSION` (a release tag such as `v0.1.0`
 
 A stable `vX.Y.Z` tag triggers history and tree scans, native and tool tests, and a board build before the release can publish. Each [GitHub release](https://github.com/ahndwon/xbloom-xscreen/releases/latest) includes `firmware.bin`, `firmware.bin.sha256`, `manifest.json` and the identical `xbloom-xscreen-<version>-t_rgb_21.bin` app image.
 
-Verify the download with `sha256sum -c firmware.bin.sha256`. For an existing compatible installation, open Settings → Wireless Update → Open Update Window and follow the tool prompts.
+On a `t_rgb_21` board running firmware with GitHub self-update support, open **Settings → Wireless Update → Check for update** (**설정 → 무선 업데이트 → 업데이트 확인**), review the release and tap **Update**. The board downloads the app over HTTPS and verifies the size and SHA-256 before switching slots. See [GitHub release updates](docs/SELF_UPDATE.md).
+
+For a local upload, verify the downloaded image with `sha256sum -c firmware.bin.sha256`, open **Settings → Wireless Update → Open Update Window** and follow the tool prompts.
 
 ```sh
 python3 -m pip install zeroconf
 python3 tools/xb-ota-push.py firmware.bin
 ```
 
-Run from the same network using the one-time code shown on the display. Release discovery from the board is a [design proposal](docs/SELF_UPDATE.md). The public API endpoint is `https://api.github.com/repos/ahndwon/xbloom-xscreen/releases/latest`.
+Run from the same network using the one-time code shown on the display.
 
 ## Security and contributions
 

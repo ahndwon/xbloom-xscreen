@@ -12,6 +12,7 @@
 #include "../../src/app/settings.cpp"
 #include "../../src/net/cloud_client.cpp"
 #include "../../src/net/cloud_tls.cpp"
+#include "../../src/net/update_wifi.cpp"
 #include "../../src/net/recipe_store.cpp"
 #include "../../src/net/rsa.cpp"
 

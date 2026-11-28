@@ -1,3 +1,4 @@
+#include "update_ui.h"
 // Boot, Home, Machine status and Settings screens (PLAN.md §7).
 #include <Arduino.h>
 #include <stdio.h>
@@ -505,7 +506,21 @@ void onOriginal(lv_event_t* e) {
 void onWebSetup(lv_event_t* e) {
   postNet(intptr_t(lv_event_get_user_data(e)) == 1 ? NetCmdType::WebSetup : NetCmdType::WebSetupOff);
 }
+#if defined(XB_BOARD_TRGB21) && !defined(XB_TRGB_PANEL_REV2)
+void toUpdate(lv_event_t*) {
+  if (startUpdateCheck()) go(Scr::Update);
+}
+#endif
+
 void toOta(lv_event_t*) {
+  const auto update = upd::State(g.n.updateState);
+  if (update == upd::State::Checking || update == upd::State::Ready || update == upd::State::Downloading ||
+      update == upd::State::Verifying || update == upd::State::Done) {
+    if (upd::ticket.pending(g.n.updateTicket) || upd::ticket.committing()) {
+      toast("Wireless update open");
+      return;
+    }
+  }
   const otagate::Refuse why = otaGateNow();
   if (why != otagate::Refuse::None) {
     toast(otagate::text(why));
@@ -602,6 +617,9 @@ void rebuild() {
   segmented(onoff, 2, g.n.webSetup ? 1 : 0, onWebSetup);
   section("WIRELESS UPDATE");
   text("Update from the Mac over Wi-Fi (tools/xb-ota-push.py).", theme::dim());
+#if defined(XB_BOARD_TRGB21) && !defined(XB_TRGB_PANEL_REV2)
+  outlinePill(s_list, "Check for update", theme::dim(), 260, 64, toUpdate, nullptr);
+#endif
   outlinePill(s_list, "OPEN UPDATE WINDOW", theme::dim(), 260, 64, toOta, nullptr);
   section("MACHINE");
   if (g.m.userPaused) {

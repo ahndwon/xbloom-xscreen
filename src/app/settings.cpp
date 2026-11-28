@@ -78,6 +78,12 @@ void setRegion(const char* cc) {
   else if (s_p.isKey("region")) s_p.remove("region");
 }
 
+bool haveWifi() {
+  Lock l;
+  char ssid[33];
+  return getStr("wifi_ssid", ssid, sizeof ssid);
+}
+
 bool wifi(char* ssid, size_t ssidCap, char* pass, size_t passCap) {
   Lock l;
   const bool ok = getStr("wifi_ssid", ssid, ssidCap);

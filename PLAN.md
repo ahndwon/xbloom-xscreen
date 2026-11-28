@@ -1148,6 +1148,14 @@ device holds the link. Settings › MACHINE › DISCONNECT MACHINE (머신 연�
   system reconnect (`MachineCmdType::Connect`) never clears a user pause and never sets one: paused
   stays paused, unpaused reconnects as before.
 
+## 6c. Board-side GitHub release update (XS-13 phase 2)
+
+Settings › Wireless Update › Check for update checks GitHub on demand and asks for confirmation
+before installing on `t_rgb_21`. The Net task holds the update radio guard from the check through
+confirmation, streams to the inactive slot, then selects it only after validating the manifest
+size, SHA-256 and ESP image. The local upload, rollback and 20-second health check use their
+existing paths. See [deployment and trust details](docs/SELF_UPDATE.md).
+
 ## 7. UI (LVGL 8.3, 466×466 round)
 
 Visual system: see **Design references** above (tokens, fonts, icons, geometry). Summary of the rules every

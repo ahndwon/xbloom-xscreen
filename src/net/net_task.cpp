@@ -18,6 +18,7 @@
 #include "ota.h"
 #include "portal.h"
 #include "recipe_store.h"
+#include "self_update.h"
 #include "wifi_mgr.h"
 #include "wifi_scan.h"
 
@@ -377,6 +378,8 @@ const char* cmdName(NetCmdType t) {
     case NetCmdType::OtaOpen: return "OtaOpen";
     case NetCmdType::OtaClose: return "OtaClose";
     case NetCmdType::OtaNewCode: return "OtaNewCode";
+    case NetCmdType::UpdateCheck: return "UpdateCheck";
+    case NetCmdType::UpdateConfirm: return "UpdateConfirm";
     case NetCmdType::OtaAnnounce: return "OtaAnnounce";
   }
   return "?";
@@ -400,9 +403,7 @@ void stopPortal(const char* why) {
 void publish() {
   NetSnapshot s = {};
   s.wifi = s_wifi;
-  char ssid[33], pass[65];
-  s.haveWifiCreds = settings::wifi(ssid, sizeof ssid, pass, sizeof pass);
-  creds::zero(pass, sizeof pass);
+  s.haveWifiCreds = settings::haveWifi();
   s.loggedIn = s_session.valid();
   s.sessionSuspect = s_suspect;
   maskEmail(s_email, s.emailMasked, sizeof s.emailMasked);
@@ -416,6 +417,7 @@ void publish() {
   s.webSetup = portal::mode() == portal::Mode::StaWebSetup;
   strlcpy(s.webPin, portal::pin(), sizeof s.webPin);
   ota::fill(s);
+  upd::fill(s);
   s.recipeCount = uint16_t(store::count(settings::ui().showOriginal));
   s.storeVersion = store::version();
   xQueueOverwrite(g_q.netSnap, &s);
@@ -432,10 +434,16 @@ void task(void*) {
   }
   uint32_t lastPub = 0;
   for (;;) {
+    upd::loop();
     NetCmd c;
     if (xQueueReceive(g_q.netCmd, &c, pdMS_TO_TICKS(portal::mode() != portal::Mode::Off || ota::isOpen() ? 5 : 50)) == pdTRUE) {
       if (c.type != NetCmdType::WifiScan)
         Serial.printf("[net] cmd %s (uptime %lu s)\n", cmdName(c.type), (unsigned long)(millis() / 1000));
+      upd::loop();  // process cancellation before another queued radio operation
+      if (upd::open() && c.type != NetCmdType::UpdateConfirm && c.type != NetCmdType::UpdateCheck) {
+        postAppEvent(AppEvtType::Busy, 0, 0, "Wireless update open");
+        continue;
+      }
       // XS-10: while the update window is open nothing else uses the network
       if (ota::isOpen() && (c.type == NetCmdType::WifiConnect || c.type == NetCmdType::StartPortal ||
                             c.type == NetCmdType::Login || c.type == NetCmdType::SyncRecipes ||
@@ -528,11 +536,15 @@ void task(void*) {
           if (wasOpen) ota::open(publish, pump);
           break;
         }
+        case NetCmdType::UpdateCheck:
+          upd::check(strtoul(c.arg, nullptr, 10), publish);
+          break;
+        case NetCmdType::UpdateConfirm: upd::confirm(strtoul(c.arg, nullptr, 10)); break;
         case NetCmdType::OtaAnnounce: ota::announce(pump); break;
       }
     }
     portal::loop();
-    ota::loop();
+    if (!upd::open()) ota::loop();
     wscan::poll();
     if (portal::mode() == portal::Mode::SoftAp &&
         (portal::idleMs() > kPortalIdleMs || portal::ageMs() > kPortalMaxMs || (s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0))) {

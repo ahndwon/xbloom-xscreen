@@ -28,6 +28,7 @@ void setUi(const Ui& u);
 bool swipeSeen();
 void setSwipeSeen();
 
+bool haveWifi();
 bool wifi(char* ssid, size_t ssidCap, char* pass, size_t passCap);
 void setWifi(const char* ssid, const char* pass);
 void forgetWifi();

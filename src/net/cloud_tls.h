@@ -17,6 +17,10 @@ class CloudTls : public WiFiClient {
   CloudTls();
   ~CloudTls() override;
   xc::CloudErr open();
+  // The release updater supplies its own PEM roots and cancellation/deadline predicate.
+  xc::CloudErr openVerified(const char* host, const char* roots, bool (*stop)());
+  void limitExchange(uint32_t ms);
+  bool cleanEof() const { return cleanEof_; }
 
   // HTTPClient only calls these if the verified connection is gone: never reconnect unverified.
   int connect(IPAddress, uint16_t) override { return refuse(); }
@@ -38,6 +42,9 @@ class CloudTls : public WiFiClient {
   size_t bytesOut() const { return bytesOut_; }
 
  private:
+  xc::CloudErr openConnection();
+  bool cancelled() const;
+  static int verifyDates(void*, mbedtls_x509_crt*, int, uint32_t*);
   int refuse();
   bool prepareTrust();
   bool datesValid();
@@ -47,6 +54,10 @@ class CloudTls : public WiFiClient {
   bool waitForInput();
   bool withinIoDeadline() const;
 
+  const char* host_ = nullptr;
+  const char* roots_ = nullptr;
+  bool (*stopRequested_)() = nullptr;
+  mbedtls_x509_crt pemRoots_{};
   mbedtls_net_context net_{};
   mbedtls_ssl_context ssl_{};
   mbedtls_ssl_config config_{};
@@ -57,7 +68,8 @@ class CloudTls : public WiFiClient {
   bool handshakeDone_ = false;
   bool active_ = false;
   bool ended_ = false;
-  uint32_t ioStarted_ = 0;
+  bool cleanEof_ = false;
+  uint32_t ioStarted_ = 0, exchangeStart_ = 0, exchangeLimit_ = 0;
   uint8_t buffer_[1024];
   size_t pos_ = 0;
   size_t size_ = 0;

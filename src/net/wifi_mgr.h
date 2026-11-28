@@ -6,6 +6,8 @@ namespace wifi {
 
 void begin();
 bool staConnect(uint32_t timeoutMs, bool (*cancelled)() = nullptr);  // credentials from NVS
+bool phyReadyForUpdate();
+bool staConnectForUpdate(uint32_t timeoutMs, bool (*cancelled)());
 bool staUp();
 bool syncTime(uint32_t timeoutMs, bool (*cancelled)() = nullptr);    // SNTP with RTC fallback
 void restoreTimeFromRtc();

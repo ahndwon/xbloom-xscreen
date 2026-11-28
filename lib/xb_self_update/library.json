@@ -1,0 +1,5 @@
+{
+  "name": "xb_self_update",
+  "version": "1.0.0",
+  "dependencies": {"bblanchon/ArduinoJson": "7.2.1"}
+}
