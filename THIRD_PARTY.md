@@ -8,7 +8,7 @@ This is an engineering inventory, not legal advice.
 
 | Component | Version | Licence | How used | Text |
 |---|---|---|---|---|
-| xbloom-screen (`src/`, `lib/hal`, `lib/xbloom_proto`, `lib/xbloom_cloud`) | 0.1.0 | MIT | our code | `LICENSE` |
+| xbloom-xscreen (`src/`, `lib/hal`, `lib/xbloom_proto`, `lib/xbloom_cloud`) | repository | MIT | our code | `LICENSE` |
 | Arduino-ESP32 core (`framework-arduinoespressif32`) | 3.20014.231204 (2.0.14), ESP-IDF 4.4.6 | LGPL-2.1-or-later (core; per its `package.json`); IDF parts Apache-2.0 / BSD / MIT (mbedTLS Apache-2.0, lwIP BSD, FreeRTOS MIT) | framework, linked | upstream |
 | LVGL | 8.3.11 | MIT (`LICENCE.txt`) | registry | `docs/licenses/LVGL-MIT.txt` |
 | NimBLE-Arduino | 1.4.3 | Apache-2.0 (`LICENSE`; the package ships no NOTICE file) | registry | `docs/licenses/NimBLE-Arduino-Apache-2.0.txt` |
@@ -21,7 +21,7 @@ This is an engineering inventory, not legal advice.
 | Doto font subsets (20/32/72 px) | upstream via XBRW assets | SIL OFL 1.1 (© 2024 The Doto Project Authors) | converted with lv_font_conv 1.5.2, `src/ui/fonts/` | `docs/licenses/Doto-OFL.txt` |
 | Pretendard Korean subsets (SemiBold 20 px: all 11,172 syllables; Bold 28 px: KS X 1001 2,350) | github.com/orioncactus/pretendard release | SIL OFL 1.1 (© 2021 Kil Hyung-jin, Reserved Font Name Pretendard) | converted with lv_font_conv 1.5.2 (`tools/gen_fonts.sh`), glyph pixels written in decimal, `src/ui/fonts/xb_font_kr_*.c` | `src/ui/fonts/Pretendard-OFL.txt`, `docs/licenses/Pretendard-OFL.txt` |
 | Montserrat (LVGL built-in 14/20/28/48) | with LVGL | SIL OFL 1.1 (© 2011 The Montserrat Project Authors) | embedded | `docs/licenses/Montserrat-OFL.txt` |
-| Mozilla CA certificate store | 2026-11-05 | MPL-2.0 | `data/x509_crt_bundle.bin` | see `data/README.md` |
+| Mozilla CA certificate store | 2026-11-05 | MPL-2.0 | `data/x509_crt_bundle.b64` | see `data/README.md` |
 
 Not used / not shipped: xBloom logos, wordmarks, app icon, machine images or app screenshots; the
 XBRW++ name, icon and brand magenta; any XBRW `library/` code; the LilyGO examples' lvgl 8.3.5.

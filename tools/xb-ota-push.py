@@ -3,7 +3,7 @@
 
 Copy to the Mac as ~/.xb-tools/xb-ota-push.py and run it with the tools venv:
 
-    /Users/example/.xb-tools/venv/bin/pip install zeroconf        # once (esptool/pyserial already there)
+    ~/.xb-tools/venv/bin/pip install zeroconf        # once (esptool/pyserial already there)
     # on the device: Settings > WIRELESS UPDATE > OPEN UPDATE WINDOW, read the code on the screen
     XB_OTA_CODE=7KQ2-M9XZ ~/.xb-tools/venv/bin/python ~/.xb-tools/xb-ota-push.py firmware.bin
     ~/.xb-tools/venv/bin/python ~/.xb-tools/xb-ota-push.py --discover

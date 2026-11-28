@@ -70,7 +70,7 @@
 ## Fix log (claude-opus-5-5)
 
 Verification after the fixes: `pio run -e tdisplay_amoled_175` succeeds (1,605,417 B flash, 63,072 B static RAM);
-`PATH=/home/example/hostcc:$PATH pio test -e native` gives **118/118 passed** (102 before); `tools/check_forbidden_opcodes.py`
+`PATH=~/hostcc:$PATH pio test -e native` gives **118/118 passed** (102 before); `tools/check_forbidden_opcodes.py`
 passes. The on-device suites `test_embedded_wipe` / `test_embedded_creds` compile and link for the board but were not run
 (no hardware). Nothing contacted the network. No start/commit (8002), pause or resume path was added; the allowlist is
 unchanged except that staging rules gained a stricter `needKnown` condition.
@@ -107,7 +107,7 @@ unchanged except that staging rules gained a stricter `needKnown` condition.
 ## Fix log (codex gpt-6.2-sol)
 
 `pio run -e tdisplay_amoled_175` passed (1,584,829 B flash, 63,060 B static RAM).
-`PATH=/home/example/hostcc:$PATH pio test -e native` passed all **131 tests** using writable
+`PATH=~/hostcc:$PATH pio test -e native` passed all **131 tests** using writable
 PlatformIO and Zig caches under `/tmp`. The forbidden-opcode scanner passed. The opcode set
 and scanner are unchanged. No xBloom server was contacted, and no account or machine was used.
 

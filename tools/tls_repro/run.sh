@@ -12,7 +12,8 @@ if [ ! -f mb/libmb.a ]; then
 fi
 g++ -std=gnu++17 -O1 -I mb/include -I "$root/lib/xbloom_cloud/src" -I "$root/lib/xbloom_proto/src" -I "$root/.pio/libdeps/native/ArduinoJson/src" \
   "$here/repro.cpp" "$root/lib/xbloom_cloud/src/xc_ca_bundle.cpp" mb/libmb.a -o repro
-B="$root/data/x509_crt_bundle.bin"; C="$here/chain_client-api.xbloom.com.pem"; H=client-api.xbloom.com
+B="$w/x509_crt_bundle.bin"; C="$here/chain_client-api.xbloom.com.pem"; H=client-api.xbloom.com
+python3 -m base64 -d "$root/data/x509_crt_bundle.b64" > "$B"
 # Forged chain: copies of the real names, attacker keys.
 csplit -s -z -f real "$C" '/BEGIN CERTIFICATE/' '{*}'
 subj() { openssl x509 -in "$1" -noout -subject -nameopt RFC2253 | sed 's/^subject=//' | awk -F, '{for(i=NF;i>0;i--) printf "/%s",$i}'; }

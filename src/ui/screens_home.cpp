@@ -5,6 +5,7 @@
 
 #include "lvgl_port.h"
 #include "app/settings.h"
+#include "app/version.h"
 #include "board.h"
 #include "machine/machine_task.h"
 #include "net/recipe_store.h"
@@ -592,7 +593,7 @@ void rebuild() {
   if (g.n.webSetup) {
     // The PIN is not part of the URL: it is typed once on the page and exchanged for a session
     // bound to that phone; after that it is shown as used.
-    snprintf(v, sizeof v, "http://%s/  (or xbloom-screen.local)", g.n.staIp);
+    snprintf(v, sizeof v, "http://%s/  (or xbloom-xscreen.local)", g.n.staIp);
     text(v, theme::text());
     snprintf(v, sizeof v, "PIN %s", g.n.webPin[0] ? g.n.webPin : "used (one phone unlocked)");
     text(v, theme::text());
@@ -629,7 +630,7 @@ void rebuild() {
   section("DANGER");
   holdButton(s_list, "FORGET EVERYTHING", 3000, forgetAllFire, nullptr);
   section("ABOUT");
-  text("xbloom-screen " XB_VERSION, theme::text());
+  text("xbloom-xscreen " XB_FW_VERSION, theme::text());
   snprintf(v, sizeof v, "Touch controller: %s", hal::touchModelName());
   text(v, theme::dim());
   if (!hal::supportsBatteryDisconnect()) {

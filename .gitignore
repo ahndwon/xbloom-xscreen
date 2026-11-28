@@ -1,16 +1,54 @@
+# ---- build output
 .pio/
-.vscode/
+.pio-*
+build/
+*.elf
+*.map
+__pycache__/
+*.pyc
+# Generated firmware and build inputs
+*.bin
+# ---- logs, captures, serial dumps, screenshots (personal: Wi-Fi, IPs, account, MACs)
+*.log
+xb-run*
+xb-logs/
+xb-shots/
+*.btsnoop
+*.pcap
+*.pcapng
+screenshots/
+# ---- secrets: never committed
 include/secrets.h
 src/secrets.h
-*.log
+*.pem
+!tools/tls_repro/chain_*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+credentials*
+secrets*
+!include/secrets.example.h
+# ---- third-party reference checkouts (not needed for the build or the tests; see THIRD_PARTY.md)
 refs/
-# local automation artefacts
+# ---- editors, terminals, OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+nohup.out
+.terminal*
+terminal*.txt
+*.cast
+*.log.*
+/dist/
+# ---- local automation artefacts
 .code-*
 .design-*
 .plan-*
 .review-*
 .revise-*
-.pio-*
-__pycache__/
 .fix-*
 .codex-*

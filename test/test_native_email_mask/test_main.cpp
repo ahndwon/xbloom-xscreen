@@ -26,7 +26,7 @@ static void test_ascii() {
 }
 
 static void test_utf8_never_split() {
-  // 김철수@naver.com: two Hangul syllables (3 bytes each) kept whole
+  // 김철수@example.net: two Hangul syllables (3 bytes each) kept whole
   TEST_ASSERT_EQUAL_STRING("\xEA\xB9\x80\xEC\xB2\xA0***@example.net", m("\xEA\xB9\x80\xEC\xB2\xA0\xEC\x88\x98@example.net"));
   // tight buffer: cut on a character boundary, always NUL-terminated
   const char* r = m("abcdef@\xEB\x8F\x84\xEB\xA9\x94\xEC\x9D\xB8.kr", 14);

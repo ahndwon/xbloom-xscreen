@@ -10,6 +10,7 @@
 
 #include "app/events.h"
 #include "app/favorites.h"
+#include "app/version.h"
 #include "net/ota.h"
 #include "app/radio_arbiter.h"
 #include "app/settings.h"
@@ -78,7 +79,7 @@ static const char* resetReasonName(esp_reset_reason_t r) {
 
 void setup() {
   Serial.begin(115200);
-  Serial.printf("[boot] xbloom-screen %s, reset reason: %s (%d)\n", XB_VERSION, resetReasonName(esp_reset_reason()),
+  Serial.printf("[boot] xbloom-screen %s, reset reason: %s (%d)\n", XB_FW_VERSION, resetReasonName(esp_reset_reason()),
                 int(esp_reset_reason()));
   settings::begin();
   favs::begin();  // XS-8: NVS namespace "xbfav", nothing else

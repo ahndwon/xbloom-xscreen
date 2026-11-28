@@ -13,6 +13,7 @@
 #include "app/events.h"
 #include "app/ota_secret.h"
 #include "app/radio_arbiter.h"
+#include "app/version.h"
 #include "portal.h"
 #include "wifi_mgr.h"
 
@@ -230,7 +231,7 @@ void announce(bool (*pump)()) {
   elfShort(elf);
   MDNS.begin(kHost);
   MDNS.addService("xbloom", "tcp", kPort);
-  MDNS.addServiceTxt("xbloom", "tcp", "ver", XB_VERSION);
+  MDNS.addServiceTxt("xbloom", "tcp", "ver", XB_FW_VERSION);
   MDNS.addServiceTxt("xbloom", "tcp", "elf", (const char*)elf);
   s_announcing = true;
   s_announceUntil = millis() + kAnnounceMs;

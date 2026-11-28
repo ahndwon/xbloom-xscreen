@@ -1,5 +1,7 @@
 # data/
 
+The committed `x509_crt_bundle.b64` is the public Mozilla trust store in base64. PlatformIO decodes it before embedding.
+
 `x509_crt_bundle.bin` is the HTTPS trust store embedded by `board_build.embed_files`. Its prefix
 contains the subjects and public keys for Arduino-ESP32's bundle verifier. A date record for each
 entry follows the prefix in the same order. The TLS client checks the record for the entry that
