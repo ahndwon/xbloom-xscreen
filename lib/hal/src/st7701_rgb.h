@@ -9,6 +9,8 @@ class TrgbExpander;
 
 class St7701Rgb {
  public:
+  static bool vsyncAvailable();
+  static bool waitForVsync();
   bool begin(TrgbExpander& io, bool use28InchPanel);
   void setBrightness(uint8_t level);
   void sleep(bool on);

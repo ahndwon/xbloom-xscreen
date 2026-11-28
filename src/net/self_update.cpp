@@ -16,6 +16,8 @@
 #include "app/version.h"
 #include "cloud_tls.h"
 #include "ota.h"
+#include "ota_flash_pacing.h"
+#include "ota_flash_scope.h"
 #include "portal.h"
 #include "update_roots.h"
 #include "wifi_mgr.h"
@@ -245,6 +247,7 @@ const char* download(Response& response, View) {
   if (response.lengthSeen && response.length != s_manifest.size) return "Update size mismatch";
   Buffer bytes(static_cast<uint8_t*>(heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
   if (!bytes) return "Not enough memory for update";
+  [[maybe_unused]] otaflash::Scope flashPacing;
   Writer writer;
   Sha256 sha;
   unsigned logged = 0;
@@ -261,7 +264,15 @@ const char* download(Response& response, View) {
     vTaskDelay(1);
   };
   const auto claim = [] { return eligibility(true) == otagate::Refuse::None && !stopped() && ticket.claim(s_id); };
-  switch (install(s_manifest, bytes.get(), kChunk, response, writer, sha, stopped, progress, claim)) {
+#ifdef XB_BOARD_TRGB21
+  struct FirmwareReader {
+    Response& response;
+    int read(uint8_t* out, size_t count) { return otaflash::readBatch(response, out, count); }
+  } reader{response};
+#else
+  auto& reader = response;
+#endif
+  switch (install(s_manifest, bytes.get(), kChunk, reader, writer, sha, stopped, progress, claim)) {
     case Result::Ok: return nullptr;
     case Result::Size: return "Update size mismatch";
     case Result::Checksum: return "Update checksum mismatch";

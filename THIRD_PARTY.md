@@ -10,6 +10,7 @@ This is an engineering inventory, not legal advice.
 |---|---|---|---|---|
 | xbloom-xscreen (`src/`, `lib/hal`, `lib/xbloom_proto`, `lib/xbloom_cloud`) | repository | MIT | our code | `LICENSE` |
 | Arduino-ESP32 core (`framework-arduinoespressif32`) | 3.20014.231204 (2.0.14), ESP-IDF 4.4.6 | LGPL-2.1-or-later (core; per its `package.json`); IDF parts Apache-2.0 / BSD / MIT (mbedTLS Apache-2.0, lwIP BSD, FreeRTOS MIT) | framework, linked | upstream |
+| Espressif RGB LCD driver | ESP-IDF [v4.4.6](https://github.com/espressif/esp-idf/blob/v4.4.6/components/esp_lcd/src/esp_lcd_rgb_panel.c), FIFO-preserving VSYNC restart from [v5.1.6](https://github.com/espressif/esp-idf/blob/v5.1.6/components/esp_lcd/src/esp_lcd_panel_rgb.c) | Apache-2.0 (© Espressif Systems (Shanghai) CO LTD) | adapted in `lib/hal/src/esp_lcd_rgb_panel_xb.c`, T-RGB only | `docs/licenses/ESP-IDF-Apache-2.0.txt` |
 | LVGL | 8.3.11 | MIT (`LICENCE.txt`) | registry | `docs/licenses/LVGL-MIT.txt` |
 | NimBLE-Arduino | 1.4.3 | Apache-2.0 (`LICENSE`; the package ships no NOTICE file) | registry | `docs/licenses/NimBLE-Arduino-Apache-2.0.txt` |
 | ArduinoJson | 7.2.1 | MIT (`LICENSE.txt`) | registry | `docs/licenses/ArduinoJson-MIT.txt` |

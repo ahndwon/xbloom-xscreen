@@ -21,6 +21,14 @@ The Net task serializes the check and download with xBloom cloud work and refuse
 - Numeric major, minor and patch components and SemVer prereleases determine running-build ordering. An equal release shows **Up to date**, an older release shows **Already on a newer version**, and unrecognized builds show **Unversioned build** and require an explicit **Update** tap.
 - Requests follow up to four 301, 302, 307 or 308 redirects. Allowed targets use HTTPS and the repository's GitHub release URLs or the `objects.githubusercontent.com` and `release-assets.githubusercontent.com` CDNs. The GitHub alias can resolve to an explicit manifest URL. On the CDNs, root-relative, same-directory and query-relative locations are supported. Each hop logs the HTTP status. Redirects also log the destination hostname, status and Location length. Signed queries and full URLs stay out of the logs.
 
+## T-RGB scanout during OTA (XS-16)
+
+Flash erase and program operations can stall access to the ST7701 RGB framebuffer in PSRAM. When GDMA underruns, later lines can shift horizontally. T-RGB keeps LCD_CAM timing running at 10 MHz and uses an IRAM VSYNC handler to rearm the GDMA descriptor ring at each frame boundary, preserving the pixels already queued in the LCD FIFO.
+
+GitHub self-update and ArduinoOTA wait for a fresh VSYNC before each flash program of up to 1,024 bytes and before each SDK erase request. The GitHub reader batches short TLS reads in its existing 4 KiB buffer. A flash operation that outlasts vertical blank can still disturb the current frame. The next VSYNC rearms DMA again. The planned 16 KiB RGB bounce allocation remains unused because a PSRAM-fed refill ISR would lose access to its source during cache-off writes on the pinned Arduino SDK.
+
+On a physical T-RGB, run a complete GitHub release download and watch the update ring and text through the 0–100% interval. Confirm steady horizontal alignment, look for transient artifacts at erase boundaries, and record download time and the existing serial heap reports. Repeat with an ArduinoOTA upload to exercise its block erases.
+
 ## Host reproduction (2026-11-28)
 
 The d54c726 firmware used this request:

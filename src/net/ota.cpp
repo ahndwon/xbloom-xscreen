@@ -14,6 +14,7 @@
 #include "app/ota_secret.h"
 #include "app/radio_arbiter.h"
 #include "app/version.h"
+#include "ota_flash_scope.h"
 #include "portal.h"
 #include "wifi_mgr.h"
 
@@ -178,7 +179,10 @@ void loop() {
     }
     return;
   }
-  s_ota->handle();  // blocks for the whole upload once one is authenticated
+  {
+    [[maybe_unused]] otaflash::Scope flashPacing;
+    s_ota->handle();  // blocks for the whole upload once one is authenticated
+  }
   if (s_st == St::Done) {
     s_restart = true;
     s_restartAt = millis() + 1500;  // the screen shows "restarting" first

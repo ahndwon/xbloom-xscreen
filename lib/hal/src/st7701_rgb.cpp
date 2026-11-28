@@ -7,12 +7,14 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <driver/gpio.h>
-#include <esp_lcd_panel_rgb.h>
+#include <atomic>
 #include <esp_rom_sys.h>
+#include <esp_timer.h>
 #include <freertos/semphr.h>
 #include <hal/gpio_ll.h>
 #include <soc/gpio_struct.h>
 
+#include "esp_lcd_rgb_panel_xb.h"
 #include "st7701_init.h"
 #include "trgb_expander.h"
 
@@ -57,16 +59,29 @@ constexpr auto kTimings = panelTimings();
 static_assert(kTimings.pclk_hz > 0, "XB_RGB_PCLK_HZ must be positive");
 static_assert(XB_TRGB_INIT_I2C_HZ > 0, "XB_TRGB_INIT_I2C_HZ must be positive");
 
+DRAM_ATTR StaticSemaphore_t s_otaVsyncStorage;
+DRAM_ATTR SemaphoreHandle_t s_otaVsync;
+DRAM_ATTR std::atomic<uint32_t> s_vsyncUs{0};
+// Even the shortest configured back porch is over 1 ms at 10 MHz.
+constexpr uint32_t kVsyncStartBudgetUs = 500;
+std::atomic<bool> s_panelReady{false};
+
 #if XB_RGB_SYNC_LAST_FLUSH
 DRAM_ATTR StaticSemaphore_t s_frameSemaphoreStorage;
-SemaphoreHandle_t s_frameDone;
+DRAM_ATTR SemaphoreHandle_t s_frameDone;
+#endif
 
-bool IRAM_ATTR frameDone(esp_lcd_panel_handle_t, esp_lcd_rgb_panel_event_data_t*, void* context) {
+bool IRAM_ATTR frameDone(esp_lcd_panel_handle_t, esp_lcd_rgb_panel_event_data_t*, void*) {
   BaseType_t woke = pdFALSE;
-  xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(context), &woke);
+  s_vsyncUs.store(uint32_t(esp_timer_get_time()), std::memory_order_relaxed);
+  xSemaphoreGiveFromISR(s_otaVsync, &woke);
+#if XB_RGB_SYNC_LAST_FLUSH
+  xSemaphoreGiveFromISR(s_frameDone, &woke);
+#endif
   return woke == pdTRUE;
 }
 
+#if XB_RGB_SYNC_LAST_FLUSH
 constexpr uint32_t kClocksPerLine = kTimings.h_res + kTimings.hsync_pulse_width +
                                    kTimings.hsync_back_porch + kTimings.hsync_front_porch;
 constexpr uint32_t kLinesPerFrame = kTimings.v_res + kTimings.vsync_pulse_width +
@@ -114,6 +129,26 @@ bool initRegisters(TrgbExpander& io, bool use28InchPanel) {
 }
 }  // namespace
 
+bool St7701Rgb::vsyncAvailable() {
+  return s_panelReady.load(std::memory_order_acquire);
+}
+
+bool St7701Rgb::waitForVsync() {
+  xSemaphoreTake(s_otaVsync, 0);
+  const TickType_t started = xTaskGetTickCount();
+  constexpr TickType_t timeout = pdMS_TO_TICKS(1000);
+  TickType_t remaining = timeout;
+  do {
+    if (xSemaphoreTake(s_otaVsync, remaining) != pdTRUE) return false;
+    const uint32_t edge = s_vsyncUs.load(std::memory_order_relaxed);
+    if (uint32_t(esp_timer_get_time()) - edge <= kVsyncStartBudgetUs) return true;
+    // A late wakeup can miss vertical blank on the Net task's core.
+    const TickType_t elapsed = xTaskGetTickCount() - started;
+    if (elapsed >= timeout) return false;
+    remaining = timeout - elapsed;
+  } while (true);
+}
+
 bool St7701Rgb::begin(TrgbExpander& io, bool use28InchPanel) {
   if (panel_) return true;
   if (gpio_set_level(kBacklight, 0) != ESP_OK ||
@@ -136,17 +171,20 @@ bool St7701Rgb::begin(TrgbExpander& io, bool use28InchPanel) {
   config.pclk_gpio_num = XB_PIN_LCD_PCLK;
   config.psram_trans_align = 64;
   config.flags.fb_in_psram = true;
+  s_otaVsync = xSemaphoreCreateBinaryStatic(&s_otaVsyncStorage);
+  config.on_frame_trans_done = frameDone;
 #if XB_RGB_SYNC_LAST_FLUSH
   s_frameDone = xSemaphoreCreateBinaryStatic(&s_frameSemaphoreStorage);
   if (!s_frameDone) return false;
-  config.on_frame_trans_done = frameDone;
-  config.user_ctx = s_frameDone;
 #endif
 
-  esp_err_t err = esp_lcd_new_rgb_panel(&config, &panel_);
+  esp_err_t err = xb_lcd_new_rgb_panel(&config, &panel_);
   if (err == ESP_OK) {
     err = esp_lcd_panel_init(panel_);
-    if (err == ESP_OK) return true;
+    if (err == ESP_OK) {
+      s_panelReady.store(true, std::memory_order_release);
+      return true;
+    }
     esp_lcd_panel_del(panel_);
     panel_ = nullptr;
   }
