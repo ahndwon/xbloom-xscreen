@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""xb-ota-push - send a firmware.bin to xbloom-screen over Wi-Fi, no USB (XS-10).
+"""xb-ota-push - send a firmware.bin to xbloom-xscreen over Wi-Fi, no USB (XS-10).
 
 Copy to the Mac as ~/.xb-tools/xb-ota-push.py and run it with the tools venv:
 
@@ -88,11 +88,11 @@ def inspect_image(data: bytes) -> Image:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Send firmware.bin to xbloom-screen over Wi-Fi (no USB).")
+    p = argparse.ArgumentParser(description="Send firmware.bin to xbloom-xscreen over Wi-Fi (no USB).")
     p.add_argument("firmware", nargs="?", help="path to firmware.bin (.pio/build/t_rgb_21/firmware.bin)")
     p.add_argument("--host", help="IP or name (default: find xbloom-screen.local by mDNS)")
     p.add_argument("--code", help="the code on the device screen (prefer $XB_OTA_CODE or the prompt)")
-    p.add_argument("--discover", action="store_true", help="only list xbloom-screen devices on the LAN")
+    p.add_argument("--discover", action="store_true", help="only list xbloom-xscreen devices on the LAN")
     p.add_argument("--dry-run", action="store_true", help="check the image and find the device; send nothing")
     p.add_argument("--no-wait", action="store_true", help="do not wait for the new build to come back")
     p.add_argument("--timeout", type=float, default=10.0, help="discovery / reply timeout in seconds")
@@ -104,7 +104,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 # ----------------------------------------------------------------------------- network parts
 def discover(timeout: float, services=("_arduino._tcp.local.", "_xbloom._tcp.local.")) -> list[dict]:
-    """xbloom-screen devices via mDNS: {name, ip, port, txt, service}. Falls back to the OS resolver."""
+    """xbloom-xscreen devices via mDNS: {name, ip, port, txt, service}. Falls back to the OS resolver."""
     found: list[dict] = []
     try:
         from zeroconf import ServiceBrowser, Zeroconf  # pip install zeroconf
@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.discover:
         devs = discover(a.timeout)
         if not devs:
-            print("no xbloom-screen found (open Settings > WIRELESS UPDATE on the device; same Wi-Fi as this Mac)")
+            print("no xbloom-xscreen found (open Settings > WIRELESS UPDATE on the device; same Wi-Fi as this computer)")
             return 1
         for d in devs:
             print(f"{d['name']}  {d['ip']}:{d['port']}  {d['service']}  {d['txt']}")

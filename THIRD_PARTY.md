@@ -23,5 +23,7 @@ This is an engineering inventory, not legal advice.
 | Montserrat (LVGL built-in 14/20/28/48) | with LVGL | SIL OFL 1.1 (© 2011 The Montserrat Project Authors) | embedded | `docs/licenses/Montserrat-OFL.txt` |
 | Mozilla CA certificate store | 2026-11-05 | MPL-2.0 | `data/x509_crt_bundle.b64` | see `data/README.md` |
 
+The local reference checkouts under refs/ are excluded. The build and tests use committed sources and fixtures. The optional font and vector regeneration tools take upstream inputs.
+
 Not used / not shipped: xBloom logos, wordmarks, app icon, machine images or app screenshots; the
 XBRW++ name, icon and brand magenta; any XBRW `library/` code; the LilyGO examples' lvgl 8.3.5.

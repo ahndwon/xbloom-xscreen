@@ -85,3 +85,4 @@ jobs:
           name: ${{ env.PROJECT_NAME }}-t_rgb_21
           path: .pio/build/t_rgb_21/firmware.bin
           retention-days: 14
+          include-hidden-files: true

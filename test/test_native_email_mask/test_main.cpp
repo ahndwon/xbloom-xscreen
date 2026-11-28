@@ -17,7 +17,7 @@ static void test_ascii() {
   TEST_ASSERT_EQUAL_STRING("ab***@example.com", m("abcdef@example.com"));
   TEST_ASSERT_EQUAL_STRING("ab***@example.com", m("abc@example.com"));
   TEST_ASSERT_EQUAL_STRING("a***@example.com", m("ab@example.com"));
-  TEST_ASSERT_EQUAL_STRING("ab***@example.com", m("a@x.example"));
+  TEST_ASSERT_EQUAL_STRING("a***@x.example", m("a@x.example"));
   TEST_ASSERT_EQUAL_STRING("ab***@example.com", m("  abcdef@example.com \r\n"));
   TEST_ASSERT_EQUAL_STRING("***@x.example", m("@x.example"));
   TEST_ASSERT_EQUAL_STRING("us***", m("username"));
