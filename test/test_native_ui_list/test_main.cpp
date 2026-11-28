@@ -80,7 +80,8 @@ const char* display(const char* txt, const lv_font_t* font, char* buf, size_t ca
 }
 }  // namespace i18n
 
-bool postNet(NetCmdType, const char*) { return true; }
+static std::vector<NetCmdType> g_net;  // commands posted to the Net task
+bool postNet(NetCmdType t, const char*) { g_net.push_back(t); return true; }
 static int g_loads = 0, g_replaces = 0;  // LoadRecipe commands posted by the detail screen
 bool postMachine(MachineCmdType t, uint32_t, bool, uint32_t, bool, bool replace) {
   if (t == MachineCmdType::LoadRecipe) { ++g_loads; g_replaces += replace; }
@@ -96,6 +97,9 @@ void detailBuild(lv_obj_t*);
 void replaceBuild(lv_obj_t*);
 void replaceUpdate();
 void detailUpdate();
+void otaBuild(lv_obj_t*);
+void otaUpdate();
+void otaLeave();
 static std::vector<Scr> g_nav;
 static lv_obj_t* g_screen = nullptr;
 static void show(Scr s) {
@@ -104,6 +108,7 @@ static void show(Scr s) {
   else if (s == Scr::Categories) categoriesBuild(scr);
   else if (s == Scr::Detail) detailBuild(scr);
   else if (s == Scr::Replace) replaceBuild(scr);
+  else if (s == Scr::Ota) otaBuild(scr);
   attachBackChevron(scr, s);  // as ui_task load(): the shared '<' after the build
   lv_scr_load(scr);
   if (g_screen) lv_obj_del(g_screen);
@@ -123,7 +128,8 @@ void back() { ++g_backs; }
 const ScreenOps& ops(Scr s) {  // the screens built here; backAllowed as in screens_ops.cpp
   static const ScreenOps kBack = {nullptr, nullptr, nullptr, nullptr, true};
   static const ScreenOps kNoBack = {nullptr, nullptr, nullptr, nullptr, false};
-  return s == Scr::Recipes || s == Scr::Detail || s == Scr::Categories || s == Scr::Replace ? kBack : kNoBack;
+  return s == Scr::Recipes || s == Scr::Detail || s == Scr::Categories || s == Scr::Replace || s == Scr::Ota ? kBack
+                                                                                                             : kNoBack;
 }
 Scr current() { return g_nav.empty() ? Scr::Home : g_nav.back(); }
 void toast(const char*) {}
@@ -1295,6 +1301,105 @@ static void test_detail_favorite_toggle() {
   }
 }
 
+// ---------------------------------------------------------------- wireless update (XS-10)
+static lv_obj_t* findTagged(lv_obj_t* o, uintptr_t tag) {
+  if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(o)) == tag) return o;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (lv_obj_t* f = findTagged(lv_obj_get_child(o, i), tag)) return f;
+  return nullptr;
+}
+
+// The OTA screen: opening it asks the Net task to open the window (only when the gate allows),
+// it shows the code / host / countdown in the detail language inside the circle, follows the
+// upload, and leaving it closes the window (unless the update is done and restarting).
+static void test_ota_screen() {
+  for (i18n::Lang lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    const bool ko = lang == i18n::Lang::Ko;
+    g_lang = lang;
+    ui::g.m = MachineSnapshot();
+    ui::g.n = NetSnapshot();
+    ui::g.n.haveWifiCreds = true;
+    g_net.clear();
+    ui::go(ui::Scr::Ota);
+    TEST_ASSERT_EQUAL(1, int(g_net.size()));
+    TEST_ASSERT_EQUAL(int(NetCmdType::OtaOpen), int(g_net[0]));
+    ui::g.n.otaState = 2;  // Waiting
+    std::snprintf(ui::g.n.otaCode, sizeof ui::g.n.otaCode, "7KQ2-M9XZ");
+    std::snprintf(ui::g.n.staIp, sizeof ui::g.n.staIp, "192.0.2.42");
+    ui::g.n.otaLeftS = 581;
+    ui::otaUpdate();
+    lv_refr_now(nullptr);
+    lv_obj_t* code = findTagged(ui::g_screen, 0x07A1);
+    TEST_ASSERT_NOT_NULL(code);
+    TEST_ASSERT_EQUAL_STRING("7KQ2-M9XZ", lv_label_get_text(code));
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, "192.0.2.42"));
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, ko ? "9:41 \xED\x9B\x84 \xEB\x8B\xAB\xED\x9E\x98" : "CLOSES IN 9:41"));  // 후 닫힘
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, ko ? "\xEB\xAC\xB4\xEC\x84\xA0 \xEC\x97\x85\xEB\x8D\xB0\xEC\x9D\xB4\xED\x8A\xB8"
+                                                 : "WIRELESS UPDATE"));  // 무선 업데이트
+    checkView(ui::g_screen, 0, 479, ko ? "KO ota" : "EN ota");
+    dump(ko ? "ota_ko" : "ota_en");
+    // NEW CODE while waiting
+    std::vector<lv_obj_t*> btns;
+    collectByClass(ui::g_screen, &lv_btn_class, btns);
+    lv_obj_t* action = nullptr;
+    for (lv_obj_t* b : btns)
+      if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(b)) != 0xED6E) action = b;  // not the '<'
+    TEST_ASSERT_NOT_NULL(action);
+    lv_event_send(action, LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_EQUAL(int(NetCmdType::OtaNewCode), int(g_net.back()));
+    // receiving: the percentage, no action, the code still shown
+    ui::g.n.otaState = 3;
+    ui::g.n.otaPct = 42;
+    ui::otaUpdate();
+    lv_refr_now(nullptr);
+    TEST_ASSERT_TRUE(labelShows(ui::g_screen, "42%"));
+    TEST_ASSERT_TRUE(lv_obj_has_flag(action, LV_OBJ_FLAG_HIDDEN));
+    checkView(ui::g_screen, 0, 479, ko ? "KO ota receiving" : "EN ota receiving");
+    if (ko) dump("ota_receiving_ko");
+    // leaving closes the window ...
+    g_net.clear();
+    ui::otaLeave();
+    TEST_ASSERT_EQUAL(1, int(g_net.size()));
+    TEST_ASSERT_EQUAL(int(NetCmdType::OtaClose), int(g_net[0]));
+    // ... but not a finished update (it restarts into the new app)
+    ui::g.n.otaState = 4;
+    g_net.clear();
+    ui::otaLeave();
+    TEST_ASSERT_TRUE(g_net.empty());
+    // closed: the code is gone, OPEN AGAIN reopens
+    ui::g.n.otaState = 0;
+    std::snprintf(ui::g.n.otaMsg, sizeof ui::g.n.otaMsg, "Window closed (10 min)");
+    ui::otaUpdate();
+    TEST_ASSERT_EQUAL_STRING("----:----", lv_label_get_text(code));
+    TEST_ASSERT_FALSE(lv_obj_has_flag(action, LV_OBJ_FLAG_HIDDEN));
+    lv_event_send(action, LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_EQUAL(int(NetCmdType::OtaOpen), int(g_net.back()));
+  }
+}
+
+// The window never opens while brewing, while our recipe is being sent or sits armed, without
+// Wi-Fi, or while Wi-Fi / web setup is open.
+static void test_ota_gate_refuses() {
+  struct Case { const char* what; void (*set)(); } cases[] = {
+      {"brewing", [] { ui::g.m.brew.active = true; }},
+      {"paused", [] { ui::g.m.brew.paused = true; }},
+      {"sending", [] { ui::g.m.load = xb::LoadState::StageDose; }},
+      {"armed", [] { ui::g.m.load = xb::LoadState::Armed; }},
+      {"no wifi", [] { ui::g.n.haveWifiCreds = false; }},
+      {"web setup", [] { ui::g.n.webSetup = true; }},
+  };
+  for (auto& c : cases) {
+    ui::g.m = MachineSnapshot();
+    ui::g.n = NetSnapshot();
+    ui::g.n.haveWifiCreds = true;
+    c.set();
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(int(otagate::Refuse::None), int(ui::otaGateNow()), c.what);
+    g_net.clear();
+    ui::go(ui::Scr::Ota);
+    for (NetCmdType t : g_net) TEST_ASSERT_NOT_EQUAL_MESSAGE(int(NetCmdType::OtaOpen), int(t), c.what);
+  }
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -1317,5 +1422,7 @@ int main(int, char**) {
   RUN_TEST(test_detail_standby_and_busy_wording);
   RUN_TEST(test_favorites_tile_list_remove_and_empty);
   RUN_TEST(test_detail_favorite_toggle);
+  RUN_TEST(test_ota_screen);
+  RUN_TEST(test_ota_gate_refuses);
   return UNITY_END();
 }

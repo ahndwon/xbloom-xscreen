@@ -15,6 +15,7 @@
 #include "app/radio_arbiter.h"
 #include "app/settings.h"
 #include "cloud_client.h"
+#include "ota.h"
 #include "portal.h"
 #include "recipe_store.h"
 #include "wifi_mgr.h"
@@ -46,7 +47,7 @@ void setErr(xc::CloudErr e, const char* where, int http = 0, const char* info = 
   else snprintf(s_lastErrText, sizeof s_lastErrText, "%s: %s", where, xc::cloudErrText(e));
 }
 
-bool keepWifi() { return portal::mode() != portal::Mode::Off; }
+bool keepWifi() { return portal::mode() != portal::Mode::Off || ota::isOpen() || ota::announcing(); }
 void publish();
 
 // Wait callback for Wi-Fi connect / SNTP while the portal is up: keeps the web server and captive
@@ -373,6 +374,10 @@ const char* cmdName(NetCmdType t) {
     case NetCmdType::WebSetup: return "WebSetup";
     case NetCmdType::WebSetupOff: return "WebSetupOff";
     case NetCmdType::WifiScan: return "WifiScan";
+    case NetCmdType::OtaOpen: return "OtaOpen";
+    case NetCmdType::OtaClose: return "OtaClose";
+    case NetCmdType::OtaNewCode: return "OtaNewCode";
+    case NetCmdType::OtaAnnounce: return "OtaAnnounce";
   }
   return "?";
 }
@@ -410,6 +415,7 @@ void publish() {
   strlcpy(s.staIp, wifi::staIp(), sizeof s.staIp);
   s.webSetup = portal::mode() == portal::Mode::StaWebSetup;
   strlcpy(s.webPin, portal::pin(), sizeof s.webPin);
+  ota::fill(s);
   s.recipeCount = uint16_t(store::count(settings::ui().showOriginal));
   s.storeVersion = store::version();
   xQueueOverwrite(g_q.netSnap, &s);
@@ -427,9 +433,18 @@ void task(void*) {
   uint32_t lastPub = 0;
   for (;;) {
     NetCmd c;
-    if (xQueueReceive(g_q.netCmd, &c, pdMS_TO_TICKS(portal::mode() != portal::Mode::Off ? 5 : 50)) == pdTRUE) {
+    if (xQueueReceive(g_q.netCmd, &c, pdMS_TO_TICKS(portal::mode() != portal::Mode::Off || ota::isOpen() ? 5 : 50)) == pdTRUE) {
       if (c.type != NetCmdType::WifiScan)
         Serial.printf("[net] cmd %s (uptime %lu s)\n", cmdName(c.type), (unsigned long)(millis() / 1000));
+      // XS-10: while the update window is open nothing else uses the network
+      if (ota::isOpen() && (c.type == NetCmdType::WifiConnect || c.type == NetCmdType::StartPortal ||
+                            c.type == NetCmdType::Login || c.type == NetCmdType::SyncRecipes ||
+                            c.type == NetCmdType::ImportShare || c.type == NetCmdType::WebSetup ||
+                            c.type == NetCmdType::OtaAnnounce)) {
+        Serial.printf("[net] %s refused: wireless update window open\n", cmdName(c.type));
+        postAppEvent(AppEvtType::Busy, 0, 0, "Wireless update open");
+        continue;
+      }
       switch (c.type) {
         case NetCmdType::WifiConnect:
           s_wifi = WifiUi::Connecting;
@@ -498,9 +513,26 @@ void task(void*) {
           radio::setPortalUp(false);
           wifiDoneIfIdle();
           break;
+        case NetCmdType::OtaOpen:
+          ota::open(publish, pump);
+          if (ota::isOpen()) s_wifi = WifiUi::Up;
+          else wifiDoneIfIdle();
+          break;
+        case NetCmdType::OtaClose:
+          ota::close("closed on the device");
+          if (!keepWifi()) s_wifi = WifiUi::Off;
+          break;
+        case NetCmdType::OtaNewCode: {  // a new code; an open window reopens with it at once
+          const bool wasOpen = ota::isOpen();
+          ota::regenerate();
+          if (wasOpen) ota::open(publish, pump);
+          break;
+        }
+        case NetCmdType::OtaAnnounce: ota::announce(pump); break;
       }
     }
     portal::loop();
+    ota::loop();
     wscan::poll();
     if (portal::mode() == portal::Mode::SoftAp &&
         (portal::idleMs() > kPortalIdleMs || portal::ageMs() > kPortalMaxMs || (s_portalCloseAt && int32_t(millis() - s_portalCloseAt) >= 0))) {

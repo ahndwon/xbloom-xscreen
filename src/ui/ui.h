@@ -4,13 +4,15 @@
 #include <lvgl.h>
 
 #include "app/events.h"
+#include "app/ota_gate.h"
 #include "widgets.h"
 #include "xb_recipe.h"
 
 namespace ui {
 
 enum class Scr : uint8_t { Boot, Setup, Keyboard, Home, Recipes, Detail, Approve, Brew, Done, Status, Settings, Categories,
-                           Replace };  // Replace (XS-6): confirm replacing the armed, unstarted recipe
+                           Replace,  // Replace (XS-6): confirm replacing the armed, unstarted recipe
+                           Ota };    // Ota (XS-10): the wireless update window
 
 struct State {
   MachineSnapshot m;
@@ -47,6 +49,10 @@ void attachBackChevron(lv_obj_t* scr, Scr s);
 // recipe (MachineCmdType::LeaveCancel). Not from Replace: its 취소 declines the replace and keeps
 // the armed recipe.
 constexpr bool backCancelsArmed(Scr from) { return from == Scr::Approve || from == Scr::Detail; }
+
+// XS-10: whether the wireless update window may open now (from the snapshots; the Net task
+// re-checks the radio / portal when it opens).
+otagate::Refuse otaGateNow();
 
 void go(Scr s);          // push + build + load
 void replace(Scr s);     // replace the current screen (no history)

@@ -98,6 +98,7 @@ static int refreshes() {
 }
 
 namespace ui {
+otagate::Refuse otaGateNow() { return otagate::Refuse::None; }  // XS-10 (screens_ota.cpp, not built here)
 State g;
 void homeBuild(lv_obj_t*);
 void homeUpdate();

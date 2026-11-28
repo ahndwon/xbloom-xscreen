@@ -30,6 +30,8 @@ enum class NetCmdType : uint8_t {
   WifiConnect, StartPortal, StopPortal, Login, SyncRecipes, ImportShare,
   Logout, ForgetWifi, ForgetAll, WebSetup, WebSetupOff,
   WifiScan,  // on-device network picker; arg "1" = ignore the 15 s cache
+  OtaOpen, OtaClose, OtaNewCode,  // XS-10 wireless update window (net/ota.h)
+  OtaAnnounce,                    // after a confirmed OTA boot: advertise the new build briefly
 };
 struct NetCmd {
   NetCmdType type;
@@ -100,6 +102,12 @@ struct NetSnapshot {
   char staIp[16];
   bool webSetup;
   char webPin[7];
+  // XS-10 wireless update window (ota::St): code shown only while waiting / receiving
+  uint8_t otaState;
+  uint8_t otaPct;
+  uint16_t otaLeftS;
+  char otaCode[10];  // "ABCD-EFGH"
+  char otaMsg[48];
   uint16_t recipeCount;
   uint32_t storeVersion;
 };

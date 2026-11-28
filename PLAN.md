@@ -1050,6 +1050,31 @@ inventory, not legal advice; the LGPL/GPL reading should be confirmed before dis
 
 ---
 
+## 6a. Wireless update (XS-10)
+
+- **Partitions: unchanged.** `default_16MB.csv` (flashed `partitions.bin` = build output):
+  nvs 0x9000 (20 KB) · otadata 0xE000 (8 KB) · app0/ota_0 0x10000 (6400 KB) · app1/ota_1 0x650000
+  (6400 KB) · spiffs 0xC90000 (3456 KB) · coredump 0xFF0000 (64 KB), 16 MB flash. The app is ~4.55 MB
+  (69.5 % of a slot), so OTA alternates app0 / app1; NVS is never touched.
+- **Window, not a listener.** Settings › WIRELESS UPDATE › OPEN UPDATE WINDOW opens `Scr::Ota`; the
+  Net task (`src/net/ota.*`) joins the saved Wi-Fi and runs ArduinoOTA (espota, UDP 3232) +
+  mDNS `xbloom-screen.local` (`_arduino._tcp`) for 10 min, until the screen is left, after 5 wrong
+  codes, or after a successful upload. Refused (`app/ota_gate.h` in the UI, `radio::tryStartPortal`
+  in the Net task) while brewing / paused, while our SEND stages or sits armed, while the machine
+  holds the radio, without Wi-Fi, or with Wi-Fi / web setup open. While open, loads are refused and
+  the machine link is dropped (the web-setup radio rule); it reconnects when the window closes.
+- **Auth.** An 8-symbol code (32-symbol alphabet, 40 bits) from `esp_random`, stored in its own NVS
+  namespace `xbota` / key `code` (`app/ota_secret.*`), shown on the screen as `ABCD-EFGH`, NEW CODE
+  regenerates it. ArduinoOTA challenge-response over MD5(code): the code never crosses the air.
+- **Safety.** `Update` checks the MD5 and the image before switching the boot slot; a failed or cut
+  upload leaves the running app. The bootloader has rollback (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`);
+  `verifyRollbackLater()` keeps Arduino from confirming a fresh app at once — the UI task confirms
+  it after 20 s of running (`ota::markValidIfPending`), a crash before that boots the previous app.
+  The confirmed new build then advertises `_xbloom._tcp` (TXT `elf` = first 8 bytes of its ELF
+  SHA-256) for 90 s so `tools/xb-ota-push.py` can tell it came back.
+- **USB after OTA:** the device may be running app1. A USB flash must include `0xe000 boot_app0.bin`
+  (resets otadata to app0) with the app at 0x10000, or the older OTA app in app1 keeps booting.
+
 ## 7. UI (LVGL 8.3, 466×466 round)
 
 Visual system: see **Design references** above (tokens, fonts, icons, geometry). Summary of the rules every

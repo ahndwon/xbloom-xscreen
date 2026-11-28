@@ -499,6 +499,14 @@ void onOriginal(lv_event_t* e) {
 void onWebSetup(lv_event_t* e) {
   postNet(intptr_t(lv_event_get_user_data(e)) == 1 ? NetCmdType::WebSetup : NetCmdType::WebSetupOff);
 }
+void toOta(lv_event_t*) {
+  const otagate::Refuse why = otaGateNow();
+  if (why != otagate::Refuse::None) {
+    toast(otagate::text(why));
+    return;
+  }
+  go(Scr::Ota);
+}
 void relangAsync(void*) { relanguage(); }
 void onLang(lv_event_t* e) {
   const intptr_t i = intptr_t(lv_event_get_user_data(e));
@@ -580,6 +588,9 @@ void rebuild() {
   }
   static const char* const onoff[2] = {"OFF", "ON"};
   segmented(onoff, 2, g.n.webSetup ? 1 : 0, onWebSetup);
+  section("WIRELESS UPDATE");
+  text("Update from the Mac over Wi-Fi (tools/xb-ota-push.py).", theme::dim());
+  outlinePill(s_list, "OPEN UPDATE WINDOW", theme::dim(), 260, 64, toOta, nullptr);
   section("MACHINE");
   holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr);
   section("BRIGHTNESS");

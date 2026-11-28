@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app/favorites.h"
+#include "net/ota.h"
 #include "app/settings.h"
 #include "board.h"
 #include "lvgl_port.h"
@@ -220,6 +221,18 @@ void tick(lv_timer_t*) {
   }
   power(now);
   bootButton(now);
+  // XS-10: an app that has run this long without a crash is confirmed (no rollback); after an
+  // OTA boot, tell the user and let the Mac script see the new build come back.
+  static bool s_otaChecked = false;
+  if (!s_otaChecked && now >= ota::kHealthyMs) {
+    s_otaChecked = true;
+    const bool fromOta = ota::bootedFromOta();
+    ota::markValidIfPending();
+    if (fromOta) {
+      toast("Updated");
+      postNet(NetCmdType::OtaAnnounce);
+    }
+  }
 }
 
 void task(void*) {

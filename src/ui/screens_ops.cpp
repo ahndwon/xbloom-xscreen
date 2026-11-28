@@ -35,6 +35,9 @@ void keyboardLeave();
 void keyboardUpdate();
 void replaceBuild(lv_obj_t*);
 void replaceUpdate();
+void otaBuild(lv_obj_t*);
+void otaUpdate();
+void otaLeave();
 
 const ScreenOps& ops(Scr s) {
   static const ScreenOps kOps[] = {
@@ -51,6 +54,7 @@ const ScreenOps& ops(Scr s) {
       /* Settings */ {settingsBuild, settingsUpdate, settingsEvent, nullptr, true},
       /* Categories */ {categoriesBuild, categoriesUpdate, nullptr, nullptr, true},
       /* Replace  */ {replaceBuild, replaceUpdate, nullptr, nullptr, true},  // '<' / swipe right = cancel
+      /* Ota      */ {otaBuild, otaUpdate, nullptr, otaLeave, true},  // leaving closes the window
   };
   return kOps[int(s)];
 }

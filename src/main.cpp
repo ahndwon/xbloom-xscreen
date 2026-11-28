@@ -10,6 +10,7 @@
 
 #include "app/events.h"
 #include "app/favorites.h"
+#include "net/ota.h"
 #include "app/radio_arbiter.h"
 #include "app/settings.h"
 #include "board.h"
@@ -81,6 +82,8 @@ void setup() {
                 int(esp_reset_reason()));
   settings::begin();
   favs::begin();  // XS-8: NVS namespace "xbfav", nothing else
+  ota::begin();   // XS-10: NVS namespace "xbota" (the update code), nothing else
+  ota::logBootPartition();
 #ifdef XB_DEV_SEED
   {
     char ssid[33], pass[65];
