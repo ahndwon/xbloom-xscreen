@@ -93,6 +93,11 @@ void build(lv_obj_t* scr) {
     lv_obj_align(s_counts[i], LV_ALIGN_TOP_RIGHT, -kPadX, kPadY);
     lv_obj_t* name = fitLabel(b, ko ? kKo[i] : kEn[i], theme::dotoLabel(), theme::text(), nameW(i), 2, 2);
     lv_obj_align(name, LV_ALIGN_BOTTOM_LEFT, kPadX, -kPadY);
+    if (category(i) == kFavorites) {  // icon-led: the star reads as "favorites" before the name
+      lv_obj_t* star = dotIcon(b, Icon::Star, kStarPitch, theme::text());
+      lv_obj_set_user_data(star, reinterpret_cast<void*>(kStarTag));
+      lv_obj_align(star, LV_ALIGN_TOP_LEFT, kStarX, kStarY);
+    }
   }
   fill();
 }

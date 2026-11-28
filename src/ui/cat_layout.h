@@ -5,6 +5,7 @@
 // never overlap, the left column clears the shared back chevron's tap box (x 6..61, y 196..283),
 // and each name (<= 2 lines, words never split) + count fits its tile.
 #pragma once
+#include <stdint.h>
 
 namespace catlayout {
 constexpr int kRows = 6;         // tiles: xPod, Omni brewer, Tea, Other brewers, Favorites, All (child order)
@@ -17,6 +18,11 @@ constexpr int kCountW = 50;      // the count ("999") sits top-right
 constexpr int kMaxRadius = 220;  // farthest tile point from the centre (rim inner edge is 236)
 constexpr int kTotalH = 3 * kH + 2 * kGap;
 constexpr int kFavorites = 5;    // category id of the favorites tile (XS-8); not a cupType category
+// The favorites tile leads with a large dot star (the detail / list star at pitch 4: 36 px) at the
+// top-left, where the name column starts; the count stays top-right, the name bottom-left.
+constexpr int kStarPitch = 4, kStarSize = 9 * kStarPitch;
+constexpr int kStarX = kPadX, kStarY = kPadY;
+constexpr uintptr_t kStarTag = 0xFA72;  // lv_obj user_data of the tile's star (the native test finds it)
 // Tile i: centre offset from the screen centre, and width. Row-major: 0 1 / 2 3 / 4 5.
 constexpr int w(int) { return kW; }
 constexpr int x(int i) { return (i % 2 == 0 ? -1 : 1) * (kGap / 2 + kW / 2); }

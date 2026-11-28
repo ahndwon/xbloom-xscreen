@@ -21,6 +21,7 @@
 #include "lvgl_port.h"
 #include "net/recipe_store.h"
 #include "ui/ui.h"
+#include "ui/cat_layout.h"
 #include "../../src/ui/font_chain.h"
 
 // ---------------------------------------------------------------- shims
@@ -405,9 +406,45 @@ static void checkCategoryGrid(const char* what) {
     TEST_ASSERT_EQUAL_MESSAGE(lv_obj_get_style_border_width(first, 0), lv_obj_get_style_border_width(tile, 0), what);
     TEST_ASSERT_EQUAL_MESSAGE(lv_obj_get_style_radius(first, 0), lv_obj_get_style_radius(tile, 0), what);
     TEST_ASSERT_EQUAL_MESSAGE(lv_area_get_height(&t[0]), lv_area_get_height(&t[i]), what);
-    TEST_ASSERT_EQUAL_MESSAGE(2, int(lv_obj_get_child_cnt(tile)), what);  // count + name
+    TEST_ASSERT_EQUAL_MESSAGE(i == 4 ? 3 : 2, int(lv_obj_get_child_cnt(tile)), what);  // count + name (+ star)
   }
   TEST_ASSERT_TRUE_MESSAGE(t[0].y1 == t[1].y1 && t[2].y1 == t[3].y1 && t[0].x1 == t[2].x1 && t[1].x1 == t[3].x1, what);
+  // XS-8 follow-up: the favorites tile (4) leads with a large dot star; no other tile has one
+  lv_obj_invalidate(scr);
+  lv_refr_now(nullptr);  // fresh pixels in s_fb
+  for (int i = 0; i < 6; ++i) {
+    lv_obj_t* tile = lv_obj_get_child(scr, i);
+    lv_obj_t* star = nullptr;
+    for (uint32_t k = 0; k < lv_obj_get_child_cnt(tile); ++k)
+      if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(lv_obj_get_child(tile, k))) == catlayout::kStarTag)
+        star = lv_obj_get_child(tile, k);
+    TEST_ASSERT_EQUAL_MESSAGE(i == 4, star != nullptr, what);
+    if (!star) continue;
+    lv_area_t sa;
+    lv_obj_get_coords(star, &sa);
+    TEST_ASSERT_TRUE_MESSAGE(lv_area_get_width(&sa) >= 36 && lv_area_get_height(&sa) >= 36, what);  // prominent
+    // inside the rounded tile (the star's lit dots never reach a corner arc) and off both labels
+    const int r = catlayout::kRadius;
+    int lit = 0;
+    for (int y = sa.y1; y <= sa.y2; ++y)
+      for (int x = sa.x1; x <= sa.x2; ++x) {
+        const uint16_t c = s_fb[y * 480 + x];
+        if (((c >> 11) & 31) < 24) continue;  // a bright (text-white) dot
+        ++lit;
+        const int cx = x < t[i].x1 + r ? t[i].x1 + r : x > t[i].x2 - r ? t[i].x2 - r : x;
+        const int cy = y < t[i].y1 + r ? t[i].y1 + r : y > t[i].y2 - r ? t[i].y2 - r : y;
+        TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - cx, y - cy) <= r - 4, what);
+      }
+    TEST_ASSERT_TRUE_MESSAGE(lit > 150, what);  // visibly drawn, not an empty box
+    for (uint32_t k = 0; k < lv_obj_get_child_cnt(tile); ++k) {
+      lv_obj_t* l = lv_obj_get_child(tile, k);
+      if (l == star) continue;
+      lv_area_t la, x;
+      lv_obj_get_coords(l, &la);
+      la.x1 -= 4; la.y1 -= 4; la.x2 += 4; la.y2 += 4;  // a visible gap, not just no overlap
+      TEST_ASSERT_FALSE_MESSAGE(_lv_area_intersect(&x, &la, &sa), what);
+    }
+  }
   TEST_ASSERT_TRUE_MESSAGE(t[4].y1 == t[5].y1 && t[4].x1 == t[0].x1 && t[5].x2 == t[1].x2 && t[4].y1 > t[2].y2, what);
   checkView(scr, 0, 479, what);
 }
