@@ -116,7 +116,7 @@ lv_obj_t* outlinePill(lv_obj_t* p, const char* txt, lv_color_t c, int w, int h, 
   lv_obj_t* b = pillBase(p, w, h, cb, ud);
   lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_color(b, c, 0);
-  lv_obj_set_style_border_width(b, 2, 0);
+  lv_obj_set_style_border_width(b, theme::kOutlineWidth, 0);
   innerLabel(b, txt, c);
   return b;
 }
@@ -244,7 +244,9 @@ struct IconData {
   lv_color_t color;
 };
 
-// 9 rows x 9 columns, bit 8 = leftmost.
+constexpr int iconCells(Icon ic) { return ic == Icon::Settings ? 15 : 9; }
+
+// Square bitmaps, with the leftmost cell in the highest used bit.
 const uint16_t* bitmap(Icon ic) {
   static const uint16_t bloom[9] = {0x028, 0x044, 0x092, 0x139, 0x07C, 0x139, 0x092, 0x044, 0x028};
   static const uint16_t machine[9] = {0x1FF, 0x101, 0x17D, 0x145, 0x17D, 0x101, 0x111, 0x101, 0x1FF};
@@ -254,7 +256,11 @@ const uint16_t* bitmap(Icon ic) {
   static const uint16_t back[9] = {0x010, 0x020, 0x040, 0x080, 0x1FF, 0x080, 0x040, 0x020, 0x010};
   static const uint16_t closeI[9] = {0x101, 0x082, 0x044, 0x028, 0x010, 0x028, 0x044, 0x082, 0x101};
   static const uint16_t refresh[9] = {0x07A, 0x086, 0x10E, 0x100, 0x100, 0x101, 0x082, 0x082, 0x07C};
-  static const uint16_t settings[9] = {0x038, 0x092, 0x06C, 0x145, 0x1C7, 0x145, 0x06C, 0x092, 0x038};
+  // 15x15 cog (XS-19, variant B): eight teeth (3x3 orthogonal, L-shaped diagonal) on a solid
+  // two-cell ring around a 5x5 hollow centre. Drawn as full square cells so it reads as one shape.
+  static const uint16_t settings[iconCells(Icon::Settings)] = {
+      0x01C0, 0x01C0, 0x19CC, 0x1FFC, 0x0FF8, 0x0E38, 0x7C1F, 0x7C1F,
+      0x7C1F, 0x0E38, 0x0FF8, 0x1FFC, 0x19CC, 0x01C0, 0x01C0};
   static const uint16_t check[9] = {0x000, 0x001, 0x002, 0x004, 0x108, 0x090, 0x060, 0x000, 0x000};
   static const uint16_t error[9] = {0x038, 0x038, 0x038, 0x038, 0x010, 0x010, 0x000, 0x038, 0x038};
   static const uint16_t status[9] = {0x038, 0x038, 0x000, 0x070, 0x030, 0x030, 0x030, 0x030, 0x078};
@@ -303,12 +309,14 @@ void iconDraw(lv_event_t* e) {
   lv_draw_rect_dsc_t r;
   lv_draw_rect_dsc_init(&r);
   r.bg_color = d->color;
-  r.radius = LV_RADIUS_CIRCLE;
+  const bool cog = d->icon == Icon::Settings;
+  r.radius = cog ? 0 : LV_RADIUS_CIRCLE;
   const uint16_t* bm = bitmap(d->icon);
-  const int dot = d->pitch * 3 / 4 < 2 ? 2 : d->pitch * 3 / 4;
-  for (int y = 0; y < 9; ++y)
-    for (int x = 0; x < 9; ++x)
-      if (bm[y] & (0x100 >> x)) {
+  const int cells = iconCells(d->icon);
+  const int dot = cog ? d->pitch : LV_MAX(2, d->pitch * 3 / 4);
+  for (int y = 0; y < cells; ++y)
+    for (int x = 0; x < cells; ++x)
+      if (bm[y] & (1U << (cells - 1 - x))) {
         lv_area_t c = {lv_coord_t(a.x1 + x * d->pitch), lv_coord_t(a.y1 + y * d->pitch),
                        lv_coord_t(a.x1 + x * d->pitch + dot - 1), lv_coord_t(a.y1 + y * d->pitch + dot - 1)};
         lv_draw_rect(ctx, &r, &c);
@@ -319,7 +327,8 @@ void freeUserData(lv_event_t* e) { lv_mem_free(lv_event_get_user_data(e)); }
 }  // namespace
 
 lv_obj_t* dotIcon(lv_obj_t* p, Icon ic, int pitch, lv_color_t c) {
-  lv_obj_t* o = box(p, pitch * 9, pitch * 9);
+  const int size = pitch * iconCells(ic);
+  lv_obj_t* o = box(p, size, size);
   auto* d = static_cast<IconData*>(lv_mem_alloc(sizeof(IconData)));
   d->icon = ic;
   d->pitch = pitch;
@@ -335,6 +344,10 @@ void dotIconSet(lv_obj_t* o, Icon ic, lv_color_t c) {
   auto* d = static_cast<IconData*>(lv_obj_get_event_user_data(o, iconDraw));
   if (!d) return;
   if (d->icon == ic && d->color.full == c.full) return;
+  if (iconCells(d->icon) != iconCells(ic)) {
+    const int size = d->pitch * iconCells(ic);
+    lv_obj_set_size(o, size, size);
+  }
   d->icon = ic;
   d->color = c;
   lv_obj_invalidate(o);
@@ -707,7 +720,7 @@ lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire,
   lv_obj_set_size(b, 220, 72);
   lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_border_color(b, color, 0);
-  lv_obj_set_style_border_width(b, 2, 0);
+  lv_obj_set_style_border_width(b, theme::kOutlineWidth, 0);
   lv_obj_set_style_clip_corner(b, true, 0);
   // No PRESS_LOCK: LVGL then re-targets the pointer and sends PRESS_LOST when it leaves.
   lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_PRESS_LOCK);

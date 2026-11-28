@@ -366,6 +366,7 @@ void build(lv_obj_t* scr) {
   setBgColor(s_ta, theme::raised());
   setTextColor(s_ta, theme::text());
   lv_obj_set_style_text_font(s_ta, theme::sans20(), 0);
+  lv_obj_set_style_border_width(s_ta, theme::kOutlineWidth, 0);
   lv_obj_set_style_border_color(s_ta, theme::control(), 0);
   lv_textarea_set_max_length(s_ta, 95);
   s_keys = lv_btnmatrix_create(scr);

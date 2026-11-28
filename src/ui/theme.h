@@ -18,11 +18,11 @@ inline lv_color_t surface() { return lv_color_hex(0x101010); }
 inline lv_color_t raised() { return lv_color_hex(0x161616); }
 inline lv_color_t line() { return lv_color_hex(0x262626); }
 inline lv_color_t control() { return lv_color_hex(0x2E2E2E); }
-// Calm monochrome surfaces: grey cards / pills on black with a subtle 1 px outline. The (soft,
+// Calm monochrome surfaces: grey cards / pills on black with a 2 px outline. The (soft,
 // desaturated) accent is only ever a thin outline or a small dot, never a fill.
 inline lv_color_t card() { return lv_color_hex(0x262626); }      // recipe card / category pill surface
 inline lv_color_t cardLit() { return lv_color_hex(0x303030); }   // the centred card
-inline lv_color_t cardEdge() { return lv_color_hex(0x3C3C3C); }  // 1 px outline
+inline lv_color_t cardEdge() { return lv_color_hex(0x3C3C3C); }
 inline lv_color_t accentSoft() { return lv_color_hex(0xA9BCCB); }  // muted steel blue-grey
 inline lv_color_t text() { return lv_color_hex(0xFFFFFF); }
 inline lv_color_t dim() { return lv_color_hex(0xA3A3A3); }
@@ -58,6 +58,11 @@ constexpr int kRimOuter = kCenter;
 constexpr int kRimWidth = 4;  // thin edge arcs, rounded ends
 constexpr int kDotRingRadius = kCenter - scale(14);
 constexpr int kMinTouch = 64;
+// XS-19: the one stroke width for every outline pill / outline button / card (dividers stay 1 px).
+// Integer width on integer object coords; LVGL's AA radius masks then keep the rounded stroke
+// solid (worst point ~85 % of the stroke colour at 1:1, where 1 px fell to ~22 %, which read as
+// gaps on this low-PPI panel). Checked by test_native_back_chevron outline coverage.
+constexpr int kOutlineWidth = 2;
 
 // Motion
 constexpr uint32_t kFeedbackMs = 120;

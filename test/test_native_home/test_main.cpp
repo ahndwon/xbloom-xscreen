@@ -384,6 +384,45 @@ static void test_low_water_indicator() {
   g_lang = i18n::Lang::Ko;
 }
 
+// XS-19 settings cog: 15x15 cells at a 2 px pitch (30 px, centred in the 64 px button), drawn as
+// full square cells. Sampled at 1:1 on concentric circles: a hollow centre, a solid ring and eight
+// separate teeth.
+static void test_settings_cog_shape() {
+  freshHome();
+  lv_obj_t* button = nullptr;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
+    lv_obj_t* o = lv_obj_get_child(ui::g_screen, i);
+    if (lv_obj_check_type(o, &lv_btn_class) && lv_obj_get_width(o) == theme::kMinTouch) button = o;
+  }
+  TEST_ASSERT_NOT_NULL(button);
+  TEST_ASSERT_EQUAL(1, int(lv_obj_get_child_cnt(button)));
+  lv_obj_t* icon = lv_obj_get_child(button, 0);
+  TEST_ASSERT_EQUAL(30, int(lv_obj_get_width(icon)));
+  TEST_ASSERT_EQUAL(30, int(lv_obj_get_height(icon)));
+  lv_obj_invalidate(lv_scr_act());
+  lv_refr_now(nullptr);
+  lv_area_t a, ba;
+  lv_obj_get_coords(icon, &a);
+  lv_obj_get_coords(button, &ba);
+  TEST_ASSERT_EQUAL(a.x1 - ba.x1, ba.x2 - a.x2);  // centred on whole pixels
+  TEST_ASSERT_EQUAL(a.y1 - ba.y1, ba.y2 - a.y2);
+  const uint16_t ink = theme::text().full;
+  auto onAt = [&](double r, int deg) {
+    const double t = deg * 3.14159265358979 / 180.0;
+    const int x = int(std::floor(a.x1 + 15 + r * std::cos(t))), y = int(std::floor(a.y1 + 15 + r * std::sin(t)));
+    return s_fb[y * 480 + x] == ink;
+  };
+  for (double r : {1.0, 3.0, 4.0})
+    for (int d = 0; d < 360; ++d) TEST_ASSERT_FALSE_MESSAGE(onAt(r, d), "cog centre is not hollow");
+  for (double r : {6.0, 7.5, 9.0})
+    for (int d = 0; d < 360; ++d) TEST_ASSERT_TRUE_MESSAGE(onAt(r, d), "cog ring is broken");
+  for (double r : {11.0, 12.0, 13.0}) {
+    int teeth = 0;
+    for (int d = 0; d < 360; ++d) teeth += onAt(r, d) && !onAt(r, (d + 359) % 360);
+    TEST_ASSERT_EQUAL_MESSAGE(8, teeth, "cog tooth count");
+  }
+}
+
 // A swipe that starts on the chevron: the gesture navigates, the release is not also a tap.
 static void test_drag_from_chevron_navigates_once() {
   freshHome();
@@ -496,6 +535,7 @@ int main(int, char**) {
   RUN_TEST(test_taps);
   RUN_TEST(test_bottom_buttons);
   RUN_TEST(test_low_water_indicator);
+  RUN_TEST(test_settings_cog_shape);
   RUN_TEST(test_drag_from_chevron_navigates_once);
   RUN_TEST(test_pull_down_from_top_refreshes);
   return UNITY_END();

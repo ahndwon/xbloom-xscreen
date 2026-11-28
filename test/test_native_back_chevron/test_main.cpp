@@ -5,6 +5,7 @@
 // pointing left; tap -> go(Categories) on Home, back() elsewhere. Boot / Brew: none.
 #include <unity.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -608,6 +609,99 @@ static void checkLastListRow(lv_obj_t* list, const char* context) {
   assertInsidePageDisk(row, context);
 }
 
+// XS-19: how solid a rounded outline is at 1:1. Walks the object's outer contour (straight edges
+// and the corner arcs, 0.25 px steps) and, at each point, takes the brighter of the two pixels at
+// 0.5 px and 1.5 px inward along the normal (the cells a 2 px stroke covers), as a fraction of the
+// way from the background (sampled just outside) to the stroke colour. Returns the minimum, i.e.
+// the deepest gap; uses the green channel (6 bits) of the RGB565 framebuffer.
+static double outlineCoverage(lv_obj_t* o) {
+  lv_obj_invalidate(lv_scr_act());
+  lv_refr_now(nullptr);
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  const double w = lv_area_get_width(&a), h = lv_area_get_height(&a);
+  const double r = std::min<double>(lv_obj_get_style_radius(o, LV_PART_MAIN), std::min(w, h) / 2);
+  auto green = [](int x, int y) { return double((s_fb[y * 480 + x] >> 5) & 63); };
+  const double bg = green(a.x1 - 3, (a.y1 + a.y2) / 2);
+  const double ink = double((lv_obj_get_style_border_color(o, LV_PART_MAIN).full >> 5) & 63);
+  double worst = 1.0;
+  auto probe = [&](double px, double py, double nx, double ny) {  // outer point, inward normal
+    double best = 0;
+    for (double d : {0.5, 1.5}) {
+      const int x = int(std::floor(px + nx * d)), y = int(std::floor(py + ny * d));
+      best = std::max(best, (green(x, y) - bg) / (ink - bg));
+    }
+    worst = std::min(worst, best);
+  };
+  const double x0 = a.x1, y0 = a.y1, x1 = a.x2 + 1.0, y1 = a.y2 + 1.0;  // pixel-edge rectangle
+  for (double t = x0 + r; t <= x1 - r; t += 0.25) probe(t, y0, 0, 1), probe(t, y1, 0, -1);
+  for (double t = y0 + r; t <= y1 - r; t += 0.25) probe(x0, t, 1, 0), probe(x1, t, -1, 0);
+  const double cx[] = {x0 + r, x1 - r, x1 - r, x0 + r}, cy[] = {y0 + r, y0 + r, y1 - r, y1 - r};
+  const double base[] = {180, 270, 0, 90};
+  for (int c = 0; c < 4; ++c)
+    for (double deg = 0; deg <= 90; deg += 0.25) {
+      const double t = (base[c] + deg) * 3.14159265358979 / 180.0, ux = std::cos(t), uy = std::sin(t);
+      probe(cx[c] + r * ux, cy[c] + r * uy, -ux, -uy);
+    }
+  return worst;
+}
+
+// XS-19: every outline pill / outline button uses the shared 2 px stroke (55802fa had thinned the
+// Settings rows to 1 px) and that stroke draws without gaps at 1:1, corners included.
+static void test_outline_strokes_are_two_px_and_solid() {
+  TEST_ASSERT_EQUAL(2, theme::kOutlineWidth);
+  ui::g.m = {};
+  ui::g.n = {};
+  build(ui::Scr::Home);
+  lv_obj_t* pill = ui::outlinePill(ui::g_screen, "", theme::muted(), 254, theme::kMinTouch, nullptr, nullptr);
+  lv_obj_align(pill, LV_ALIGN_CENTER, 0, 40);
+  lv_obj_t* hold = ui::holdButton(ui::g_screen, "", 1000, [](void*) {}, nullptr);
+  lv_obj_align(hold, LV_ALIGN_CENTER, 0, -60);
+  for (lv_obj_t* o : {pill, hold}) {
+    TEST_ASSERT_EQUAL(theme::kOutlineWidth, int(lv_obj_get_style_border_width(o, LV_PART_MAIN)));
+    char msg[64];
+    const double cov = outlineCoverage(o);
+    std::snprintf(msg, sizeof msg, "2 px outline coverage %.2f", cov);
+    TEST_ASSERT_TRUE_MESSAGE(cov >= 0.6, msg);
+  }
+  lv_obj_del(hold);
+  lv_obj_del(pill);
+  // Settings rows (55802fa forced these to 1 px), category tiles and recipe-list cards: every
+  // fully outlined rounded object is 2 px; the ones wholly on the panel are gap-free.
+  for (ui::Scr s : {ui::Scr::Settings, ui::Scr::Categories, ui::Scr::Recipes}) {
+    build(s);
+    std::vector<lv_obj_t*> outlined;
+    std::vector<lv_obj_t*> stack{ui::g_screen};
+    while (!stack.empty()) {
+      lv_obj_t* o = stack.back();
+      stack.pop_back();
+      for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i) stack.push_back(lv_obj_get_child(o, i));
+      if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || lv_obj_get_style_border_width(o, LV_PART_MAIN) == 0 ||
+          lv_obj_get_style_border_side(o, LV_PART_MAIN) != LV_BORDER_SIDE_FULL ||
+          lv_obj_get_style_radius(o, LV_PART_MAIN) == 0)
+        continue;
+      outlined.push_back(o);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(s == ui::Scr::Recipes || outlined.size() >= 5, kNames[int(s)]);
+    int probed = 0;
+    for (lv_obj_t* o : outlined) {
+      TEST_ASSERT_EQUAL_MESSAGE(2, int(lv_obj_get_style_border_width(o, LV_PART_MAIN)), kNames[int(s)]);
+      lv_area_t a;
+      lv_obj_get_coords(o, &a);
+      bool onPanel = a.x1 >= 4 && a.y1 >= 4 && a.x2 < 476 && a.y2 < 476;
+      for (int x : {int(a.x1), int(a.x2)})
+        for (int y : {int(a.y1), int(a.y2)}) onPanel = onPanel && std::hypot(x - 240.0, y - 240.0) <= 236.0;
+      if (!onPanel || lv_obj_get_style_border_opa(o, LV_PART_MAIN) < LV_OPA_COVER) continue;
+      char msg[64];
+      const double cov = outlineCoverage(o);
+      std::snprintf(msg, sizeof msg, "%s outline coverage %.2f", kNames[int(s)], cov);
+      TEST_ASSERT_TRUE_MESSAGE(cov >= 0.6, msg);
+      ++probed;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(s == ui::Scr::Recipes || probed >= 2, kNames[int(s)]);
+  }
+}
+
 static void test_settings_pages_navigation_and_render() {
   using ui::Scr;
   const struct {
@@ -638,7 +732,9 @@ static void test_settings_pages_navigation_and_render() {
       lv_obj_t* rowLabel = labelObj(ui::g_screen, title);
       TEST_ASSERT_NOT_NULL_MESSAGE(rowLabel, title);
       lv_area_t bounds;
-      lv_obj_get_coords(lv_obj_get_parent(rowLabel), &bounds);
+      auto* button = lv_obj_get_parent(rowLabel);
+      TEST_ASSERT_EQUAL_INT_MESSAGE(2, lv_obj_get_style_border_width(button, LV_PART_MAIN), title);
+      lv_obj_get_coords(button, &bounds);
       for (int x : {int(bounds.x1), int(bounds.x2)})
         for (int y : {int(bounds.y1), int(bounds.y2)})
           TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 234.0, title);
@@ -876,6 +972,7 @@ int main(int, char**) {
   RUN_TEST(test_brew_rim_dump);
   RUN_TEST(test_back_cancels_armed_screens);
   RUN_TEST(test_user_disconnect_screens);
+  RUN_TEST(test_outline_strokes_are_two_px_and_solid);
   RUN_TEST(test_settings_pages_navigation_and_render);
   RUN_TEST(test_machine_status_list_layout);
   RUN_TEST(test_settings_existing_controls);

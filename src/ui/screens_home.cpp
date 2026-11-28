@@ -162,7 +162,7 @@ void build(lv_obj_t* scr) {
   setBgColor(se, theme::raised());
   lv_obj_align(se, LV_ALIGN_CENTER, 0, 185);
   lv_obj_add_event_cb(se, toSettings, LV_EVENT_CLICKED, nullptr);
-  lv_obj_center(dotIcon(se, Icon::Settings, 4, theme::text()));
+  lv_obj_center(dotIcon(se, Icon::Settings, 2, theme::text()));
 }
 
 void update() {
@@ -422,7 +422,6 @@ lv_obj_t* action(const char* title, lv_event_cb_t cb, void* data = nullptr) {
   lv_obj_set_style_text_font(caption, theme::sans20(), 0);
   lv_obj_set_style_text_letter_space(caption, 0, 0);
   setText(caption, title);
-  lv_obj_set_style_border_width(button, 1, 0);
   lv_obj_set_style_border_color(button, theme::muted(), 0);
   return button;
 }

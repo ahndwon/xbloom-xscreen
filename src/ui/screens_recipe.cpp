@@ -41,7 +41,7 @@ size_t favoritesShown() {
 namespace cats {
 // A 3x2 grid of rounded tiles, FAVORITES and ALL in the last row (cat_layout.h, checked by
 // test_native_font_chain): count small and dim top-right, name bottom-left (two lines only when a
-// two-word name would not fit). Every tile the same quiet grey with a 1 px outline.
+// two-word name would not fit). Every tile the same quiet grey with a 2 px outline.
 // No title, no scrolling. The shared back chevron (attached later by load()) stays clear on the left.
 lv_obj_t* s_root;
 lv_obj_t* s_counts[catlayout::kRows];
@@ -84,7 +84,7 @@ void build(lv_obj_t* scr) {
     setBgColor(b, theme::card());
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(b, theme::cardLit(), LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_width(b, theme::kOutlineWidth, 0);
     lv_obj_set_style_border_color(b, theme::cardEdge(), 0);
     lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(b, pick, LV_EVENT_CLICKED, reinterpret_cast<void*>(intptr_t(category(i))));
@@ -191,7 +191,7 @@ void card(const xb::Recipe& r, bool favRow) {
   lv_obj_set_style_radius(c, 24, 0);
   setBgColor(c, bg);
   lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-  lv_obj_set_style_border_width(c, 1, 0);
+  lv_obj_set_style_border_width(c, theme::kOutlineWidth, 0);
   lv_obj_set_style_border_color(c, theme::cardEdge(), 0);
   lv_obj_set_style_pad_hor(c, kPadX, 0);
   lv_obj_set_style_pad_ver(c, kPadY, 0);
@@ -279,7 +279,6 @@ void onScroll(lv_event_t*) {
     lv_obj_set_width(ch, kCardW - kInset[level]);
     setBgColor(ch, level == 0 ? theme::cardLit() : lv_color_mix(theme::card(), theme::base(), kSurface[level]));
     lv_obj_set_style_text_opa(ch, kText[level], 0);
-    lv_obj_set_style_border_width(ch, level == 0 ? 2 : 1, 0);
     lv_obj_set_style_border_color(ch, level == 0 ? s_cardBg[cardIdx] : theme::cardEdge(), 0);
     lv_obj_set_style_border_opa(ch, level == 0 ? LV_OPA_COVER : kSurface[level], 0);
   }
