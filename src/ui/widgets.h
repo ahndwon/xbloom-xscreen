@@ -44,7 +44,7 @@ Figure figure(lv_obj_t* p, const char* lbl, const char* value, lv_color_t valueC
 
 enum class Icon : uint8_t {
   Bloom, Machine, Wifi, User, Battery, Back, Close, Refresh, Settings, Check, Error, Status, Brew, Keyboard,
-  PourCenter, PourRing, PourSpiral, Agitate, Star, StarOutline,
+  PourCenter, PourRing, PourSpiral, Agitate, Star, StarOutline, Water,
 };
 lv_obj_t* dotIcon(lv_obj_t* p, Icon ic, int pitch, lv_color_t c);
 void dotIconSet(lv_obj_t* o, Icon ic, lv_color_t c);

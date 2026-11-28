@@ -153,6 +153,7 @@ class MachineFsm {
            int32_t(now - lastRxAt_) <= int32_t(maxSilenceMs);  // a frame stamped after `now` is fresh
   }
   uint8_t state() const { return state_; }
+  bool waterLowReported() const { return waterLowReported_; }
   const MachineInfo& info() const { return info_; }
   bool infoFresh(uint32_t now) const { return infoAt_ != 0 && info_.valid && now - infoAt_ <= t_.infoStaleMs; }
   Mode modeEvent() const { return modeEvt_; }
@@ -234,6 +235,7 @@ class MachineFsm {
   uint8_t transientActive_ = 0;
   uint8_t state_ = 0;
   uint32_t stateAt_ = 0;
+  bool waterLowReported_ = false;  // tank warning from info / 40522 on this link
   MachineInfo info_;
   uint32_t infoAt_ = 0;
   Mode modeEvt_ = Mode::Unknown;

@@ -315,7 +315,7 @@ static void test_every_screen() {
     std::vector<lv_obj_t*> tagged;
     findTagged(ui::g_screen, tagged);
     {
-      std::string n = std::string(kNames[i]) + "_ko";
+      std::string n = std::string(kNames[i]) + (s == ui::Scr::Home ? "_initial_ko" : "_ko");
       dump(n.c_str());  // every screen as built (with its chevron, if any)
     }
     std::snprintf(msg, sizeof msg, "%s: %d chevrons", kNames[i], int(tagged.size()));
@@ -649,6 +649,19 @@ static void test_settings_pages_navigation_and_render() {
       build(page.screen);
       auto* list = checkListPageLayout(title);
       dump((std::string(page.file) + suffix).c_str());
+      if (page.screen == Scr::SettingsMachine) {
+        auto* info = labelObj(ui::g_screen, ko ? "정보" : "Machine info");
+        TEST_ASSERT_NOT_NULL(info);
+        lv_obj_get_coords(lv_obj_get_parent(info), &bounds);
+        const auto commands = g_mcmds.size();
+        tapAt(240, (bounds.y1 + bounds.y2) / 2);
+        TEST_ASSERT_EQUAL(int(Scr::Status), int(ui::g_nav.back()));
+        build(Scr::Status);
+        TEST_ASSERT_NOT_NULL(labelObj(ui::g_screen, ko ? "머신 상태" : "MACHINE STATUS"));
+        TEST_ASSERT_EQUAL(commands, g_mcmds.size());
+        build(page.screen);
+        list = checkListPageLayout(title);
+      }
       int backs = ui::g_backs;
       tapAt(16, 240);
       TEST_ASSERT_EQUAL(backs + 1, ui::g_backs);

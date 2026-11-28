@@ -75,6 +75,7 @@ struct MachineSnapshot {
   xb::BrewView brew;
   xb::MachineInfo info;
   bool infoFresh;
+  bool waterLowReported;  // tank flag or warning on the current connection
   uint32_t loadedRecipeId;
   xb::TerminalResult terminal;   // latest outcome; the UI navigates on terminal.seq changes
   uint32_t rxOverflow, rxBad, txRejected, txSent;

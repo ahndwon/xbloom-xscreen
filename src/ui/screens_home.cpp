@@ -44,6 +44,8 @@ void bootStep(int step, const char* lbl) {
 namespace homes {
 lv_obj_t *s_ring, *s_icon, *s_word, *s_sub, *s_wifi, *s_user, *s_batt, *s_banner, *s_bannerLbl;
 
+lv_obj_t* s_lowWater;
+
 void toRecipes(lv_event_t*) { go(Scr::Categories); }
 
 // ---- pull-down refresh (XS-5): a downward swipe that STARTS in the top band reconnects the
@@ -72,19 +74,15 @@ void startRefresh() {
   if (s_spin) setHidden(s_spin, false);
 }
 
-// Swipe left = recipes (the page to the right), swipe right = machine status (no chevron for it:
-// the bottom "i" button is its tap target), swipe down from the top band = refresh. Home has
-// backAllowed = false (screens_ops.cpp), so ui_task's right-swipe-back never takes this gesture.
+// Swipe left opens Recipes. A downward swipe from the top band refreshes the link.
 void swipe(lv_event_t*) {
   const lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_get_act());
   const bool fromTop = s_pressY >= 0 && s_pressY < kPullBandPx && millis() - s_pressAt <= kPullPressMaxMs;
   s_pressY = -1;  // one press arms at most one gesture
   if (d == LV_DIR_LEFT) go(Scr::Categories);
-  else if (d == LV_DIR_RIGHT) go(Scr::Status);
   else if (d == LV_DIR_BOTTOM && fromTop) startRefresh();
 }
 
-void toStatus(lv_event_t*) { go(Scr::Status); }
 void toSettings(lv_event_t*) { go(Scr::Settings); }
 void reconnect(lv_event_t*) {  // long-press: a user reconnect (also ends an XS-11 pause)
   postMachine(MachineCmdType::UserReconnect);
@@ -106,6 +104,18 @@ void build(lv_obj_t* scr) {
   s_wifi = dotIcon(top, Icon::Wifi, 4, theme::muted());
   s_user = dotIcon(top, Icon::User, 4, theme::muted());
   s_batt = dotIcon(top, Icon::Battery, 4, theme::muted());
+  s_lowWater = box(scr, LV_SIZE_CONTENT, 28);
+  lv_obj_align(s_lowWater, LV_ALIGN_TOP_MID, 0, 22);
+  lv_obj_clear_flag(s_lowWater, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_flex_flow(s_lowWater, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(s_lowWater, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(s_lowWater, 6, 0);
+  dotIcon(s_lowWater, Icon::Water, 3, theme::warn());
+  auto* waterLabel = micro(s_lowWater, "LOW WATER", theme::warn());
+  const auto waterMetrics = cardTextMetrics(theme::dotoLabel());
+  lv_obj_set_style_pad_top(waterLabel, waterMetrics.padTop, 0);
+  lv_obj_set_style_pad_bottom(waterLabel, waterMetrics.padBottom, 0);
+  setHidden(s_lowWater, true);
   // centre: link glyph, state word, model/mode
   lv_obj_t* centre = box(scr, theme::scale(300), 200);
   lv_obj_align(centre, LV_ALIGN_CENTER, 0, -35);
@@ -142,27 +152,27 @@ void build(lv_obj_t* scr) {
   }, LV_EVENT_DELETE, nullptr);
   s_pressY = -1;
   setHidden(s_banner, true);
-  // bottom chord: RECIPES (primary) + status + settings
-  // RECIPES sits above the two round buttons with a clear gap (no overlap on the round panel).
+  // Centre both controls on the panel's vertical axis.
   lv_obj_t* p = pill(scr, "RECIPES", theme::text(), theme::onAccent(), 220, 64, toRecipes, nullptr);
   lv_obj_align(p, LV_ALIGN_CENTER, 0, 110);
-  lv_obj_t* st = lv_btn_create(scr);
-  lv_obj_set_size(st, theme::kMinTouch, theme::kMinTouch);
-  lv_obj_set_style_radius(st, LV_RADIUS_CIRCLE, 0);
-  setBgColor(st, theme::raised());
-  lv_obj_align(st, LV_ALIGN_CENTER, -40, 190);
-  lv_obj_add_event_cb(st, toStatus, LV_EVENT_CLICKED, nullptr);
-  lv_obj_center(dotIcon(st, Icon::Status, 4, theme::text()));
   lv_obj_t* se = lv_btn_create(scr);
   lv_obj_set_size(se, theme::kMinTouch, theme::kMinTouch);
   lv_obj_set_style_radius(se, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_shadow_width(se, 0, 0);
   setBgColor(se, theme::raised());
-  lv_obj_align(se, LV_ALIGN_CENTER, 40, 190);
+  lv_obj_align(se, LV_ALIGN_CENTER, 0, 185);
   lv_obj_add_event_cb(se, toSettings, LV_EVENT_CLICKED, nullptr);
   lv_obj_center(dotIcon(se, Icon::Settings, 4, theme::text()));
 }
 
 void update() {
+  const bool lowWaterState = g.m.stateKnown && g.m.state == xb::ST_NO_WATER;
+  const bool lowWater = lowWaterState || g.m.waterLowReported;
+  if (lv_obj_has_flag(s_lowWater, LV_OBJ_FLAG_HIDDEN) == lowWater) {
+    setHidden(s_lowWater, !lowWater);
+    // Leave room for the warning when a pull-down refresh is in progress.
+    lv_obj_align(s_spin, LV_ALIGN_TOP_MID, lowWater ? 92 : 0, 20);
+  }
   if (s_spin && !lv_obj_has_flag(s_spin, LV_OBJ_FLAG_HIDDEN)) {
     // visible until the machine task reports the refresh finished (or failed), never forever
     const uint32_t t = millis() - s_cueAt;
@@ -183,7 +193,7 @@ void update() {
   dotIconSet(s_icon, Icon::Machine, c);
   const bool active = g.m.brew.active || g.m.load != xb::LoadState::None;
   stateRingSet(s_ring, active ? theme::success() : (g.m.link == LinkUi::Ready ? theme::line() : c));
-  setText(s_word, g.m.stateKnown && g.m.state == xb::ST_NO_WATER ? "NO WATER" : stateWord());
+  setText(s_word, lowWaterState ? "NO WATER" : stateWord());
   char sub[64] = "";
   if (g.m.info.valid) {
     snprintf(sub, sizeof sub, "%s  %s", g.m.info.model[0] ? g.m.info.model : "Studio",
@@ -300,6 +310,10 @@ void fill() {
     row("INFO", g.m.infoFresh ? "fresh" : "older than 20 s", theme::dim());
   } else {
     row("INFO", "not read yet - tap REFRESH", theme::dim());
+  }
+  if (g.m.brew.cupValid) {
+    snprintf(v, sizeof v, "%.1f g", g.m.brew.cupG);
+    row("SCALE", v, theme::text());
   }
   if (g.m.lastFail != xb::LoadFail::None) row("LAST ERROR", xb::loadFailText(g.m.lastFail), theme::danger());
   snprintf(v, sizeof v, "frames %lu  overflow %lu  bad %lu", (unsigned long)g.m.rxFrames, (unsigned long)g.m.rxOverflow,
@@ -629,6 +643,7 @@ void openPage(lv_event_t* e) {
 }
 
 void machine() {
+  action("Machine info", openPage, reinterpret_cast<void*>(intptr_t(Scr::Status)));
   if (g.m.userPaused) {
     text("DISCONNECTED", theme::text());
     text("The xBloom app on your phone can connect now. A restart reconnects.", theme::dim());

@@ -74,6 +74,19 @@ static std::vector<uint8_t> infoBody(const char* mode8, size_t len = 59) {
   return b;
 }
 
+static void test_water_shortage_reports() {
+  const auto state = parseOne(rxFrame(EVT_STATE, {0x0C, 0, 0, 0}));
+  TEST_ASSERT_EQUAL(int(NKind::State), int(state.kind));
+  TEST_ASSERT_EQUAL_HEX8(ST_NO_WATER, state.u8);
+  TEST_ASSERT_EQUAL(int(StateClass::Fault), int(classifyState(state.u8)));
+  auto body = infoBody("91327856");
+  body[33] = 0;
+  TEST_ASSERT_EQUAL(int(NKind::Info), int(parseOne(rxFrame(EVT_INFO, body)).kind));
+  TEST_ASSERT_EQUAL(int(Tri::No), int(decodeInfo(body.data(), body.size()).waterOk));
+  body[33] = 1;
+  TEST_ASSERT_EQUAL(int(Tri::Yes), int(decodeInfo(body.data(), body.size()).waterOk));
+}
+
 static void test_info_easy_mode_and_masking() {
   auto body = infoBody("91327856");
   Notification n = parseOne(rxFrame(EVT_INFO, body));
@@ -145,6 +158,7 @@ int main() {
   RUN_TEST(test_weights_crc_recomputed);
   RUN_TEST(test_scale_sanity_filter);
   RUN_TEST(test_events_and_pour_index);
+  RUN_TEST(test_water_shortage_reports);
   RUN_TEST(test_info_easy_mode_and_masking);
   RUN_TEST(test_info_other_modes);
   RUN_TEST(test_binary_mode_event_separate_decoder);

@@ -1,9 +1,9 @@
 // Native home test: the real home screen (src/ui/screens_home.cpp) on a headless 480x480 LVGL
 // display with a scripted touch input, built like ui_task load() (build + attachBackChevron).
-// Swipe left -> Categories, swipe right -> Status; the shared left-edge '<' (centre ~16 px from
+// Swipe left opens Categories. The shared left-edge '<' (centre ~16 px from
 // the edge, y-centred, 56x88 tap box inside the r=240 panel) goes where the left swipe goes; no
-// right chevron or right tap target; a drag that starts on the chevron navigates once (the swipe),
-// not twice; a short tap on the home body does not navigate.
+// right chevron or right tap target. A left drag from the chevron navigates once. A short tap
+// on the Home body or a right swipe stays on Home.
 #include <unity.h>
 
 #include <cstdarg>
@@ -251,7 +251,7 @@ static void test_left_chevron_geometry() {
   // points left: the apex (middle point) lies left of both ends
   const lv_point_t* p = reinterpret_cast<lv_line_t*>(l)->point_array;
   TEST_ASSERT_TRUE(p[1].x < p[0].x && p[1].x < p[2].x);
-  // the tap area does not cover any other control (RECIPES, status, settings, centre)
+  // the tap area does not cover any other control (RECIPES, settings, centre)
   for (uint32_t i = 0; i < lv_obj_get_child_cnt(ui::g_screen); ++i) {
     lv_obj_t* o = lv_obj_get_child(ui::g_screen, i);
     if (o == b[0] || !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) continue;
@@ -275,7 +275,6 @@ static void test_left_chevron_geometry() {
   TEST_ASSERT_NULL(lv_anim_get(l, nullptr));
   TEST_ASSERT_FALSE(lv_obj_has_flag(b[0], LV_OBJ_FLAG_HIDDEN));
   TEST_ASSERT_EQUAL(LV_OPA_COVER, lv_obj_get_style_line_opa(l, LV_PART_MAIN));
-  dump("home_ko");
 }
 
 static void test_swipes_both_directions() {
@@ -284,9 +283,9 @@ static void test_swipes_both_directions() {
   TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
   TEST_ASSERT_EQUAL(2, int(navCount()));
   freshHome();
-  drag(100, 380, 240);  // left -> right: still Status, just without a chevron
-  TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
-  TEST_ASSERT_EQUAL(2, int(navCount()));
+  drag(100, 380, 240);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Home), int(ui::current()));
+  TEST_ASSERT_EQUAL(1, int(navCount()));
   TEST_ASSERT_EQUAL(0, s_seenWrites);  // home does not touch the swipe_seen NVS flag
 }
 
@@ -322,14 +321,77 @@ static void test_taps() {
   TEST_ASSERT_EQUAL(1, int(navCount()));
 }
 
+static void test_bottom_buttons() {
+  freshHome();
+  tapAt(200, 430);  // former info button
+  TEST_ASSERT_EQUAL(int(ui::Scr::Home), int(ui::current()));
+  tapAt(280, 430);  // former Settings position
+  TEST_ASSERT_EQUAL(int(ui::Scr::Home), int(ui::current()));
+  tapAt(240, 425);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Settings), int(ui::current()));
+  freshHome();
+  tapAt(240, 350);
+  TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
+}
+
+static lv_obj_t* findLabel(lv_obj_t* o, const char* text) {
+  if (lv_obj_check_type(o, &lv_label_class) && std::strcmp(lv_label_get_text(o), text) == 0) return o;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (auto* found = findLabel(lv_obj_get_child(o, i), text)) return found;
+  return nullptr;
+}
+
+static void test_low_water_indicator() {
+  g_cmds.clear();
+  for (auto lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    g_lang = lang;
+    const bool ko = lang == i18n::Lang::Ko;
+    ui::g.m = {};
+    ui::g.m.link = LinkUi::Ready;
+    ui::g.m.info.valid = true;
+    ui::g.m.info.mode = xb::Mode::Easy;
+    ui::g.n.wifi = WifiUi::Up;
+    ui::g.n.loggedIn = true;
+    freshHome();
+    auto* warning = findLabel(ui::g_screen, ko ? "물부족" : "LOW WATER");
+    TEST_ASSERT_NOT_NULL(warning);
+    auto* badge = lv_obj_get_parent(warning);
+    TEST_ASSERT_TRUE(lv_obj_has_flag(badge, LV_OBJ_FLAG_HIDDEN));
+    for (uint8_t idle : {uint8_t(0x41), uint8_t(0x01)}) {
+      ui::g.m.state = 0x0C;
+      ui::homeUpdate();
+      TEST_ASSERT_TRUE(lv_obj_has_flag(badge, LV_OBJ_FLAG_HIDDEN));  // unknown state
+      ui::g.m.stateKnown = true;
+      ui::homeUpdate();
+      TEST_ASSERT_FALSE(lv_obj_has_flag(badge, LV_OBJ_FLAG_HIDDEN));
+      dump(ko ? "home_low_water_ko" : "home_low_water_en");
+      ui::g.m.state = idle;
+      ui::homeUpdate();
+      TEST_ASSERT_TRUE(lv_obj_has_flag(badge, LV_OBJ_FLAG_HIDDEN));
+      dump(ko ? "home_ko" : "home_en");
+      ui::g.m.stateKnown = false;
+    }
+    ui::g.m.waterLowReported = true;
+    ui::homeUpdate();
+    TEST_ASSERT_FALSE(lv_obj_has_flag(badge, LV_OBJ_FLAG_HIDDEN));
+    ui::g.m.waterLowReported = false;
+    ui::homeUpdate();
+    TEST_ASSERT_TRUE(lv_obj_has_flag(badge, LV_OBJ_FLAG_HIDDEN));
+  }
+  TEST_ASSERT_TRUE(g_cmds.empty());
+  ui::g.m = {};
+  ui::g.n = {};
+  g_lang = i18n::Lang::Ko;
+}
+
 // A swipe that starts on the chevron: the gesture navigates, the release is not also a tap.
 static void test_drag_from_chevron_navigates_once() {
   freshHome();
   lv_area_t la;
   lv_obj_get_coords(lv_obj_get_child(edgeButtons()[0], 0), &la);
   drag((la.x1 + la.x2) / 2, 400, (la.y1 + la.y2) / 2);  // starts on the chevron, swipes right
-  TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
-  TEST_ASSERT_EQUAL(2, int(navCount()));  // Home, Status - no extra Categories from a tap
+  TEST_ASSERT_EQUAL(int(ui::Scr::Home), int(ui::current()));
+  TEST_ASSERT_EQUAL(1, int(navCount()));  // no Categories from releasing the chevron
   freshHome();
   drag(la.x2 + 34, 0, (la.y1 + la.y2) / 2);  // starts on the tap area, swipes left (> the 50 px gesture limit)
   TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
@@ -402,12 +464,12 @@ static void test_pull_down_from_top_refreshes() {
   // an up swipe from the top band does nothing either
   dragV(240, 60, 20);
   TEST_ASSERT_EQUAL(0, refreshes());
-  // left / right swipes and the chevron still navigate (and never refresh)
+  // Horizontal swipes never refresh.
   drag(380, 100, 240);
   TEST_ASSERT_EQUAL(int(ui::Scr::Categories), int(ui::current()));
   freshHome();
   drag(100, 380, 240);
-  TEST_ASSERT_EQUAL(int(ui::Scr::Status), int(ui::current()));
+  TEST_ASSERT_EQUAL(int(ui::Scr::Home), int(ui::current()));
   TEST_ASSERT_EQUAL(0, refreshes());
 }
 
@@ -432,6 +494,8 @@ int main(int, char**) {
   RUN_TEST(test_left_chevron_geometry);
   RUN_TEST(test_swipes_both_directions);
   RUN_TEST(test_taps);
+  RUN_TEST(test_bottom_buttons);
+  RUN_TEST(test_low_water_indicator);
   RUN_TEST(test_drag_from_chevron_navigates_once);
   RUN_TEST(test_pull_down_from_top_refreshes);
   return UNITY_END();

@@ -44,6 +44,31 @@ static void test_session_start_idle() {
   TEST_ASSERT_TRUE(h.fsm.canLoad());
 }
 
+static void test_passive_water_low_report_and_clear() {
+  Harness h;
+  h.connectIdle();
+  h.info(false);
+  TEST_ASSERT_TRUE(h.fsm.waterLowReported());
+  h.info(true);
+  TEST_ASSERT_FALSE(h.fsm.waterLowReported());
+
+  h.feed(rxFrame(EVT_WATER_LOW, {0, 0, 0, 0}));
+  TEST_ASSERT_TRUE(h.fsm.waterLowReported());
+  h.info(true);
+  TEST_ASSERT_FALSE(h.fsm.waterLowReported());
+  for (uint8_t idle : {ST_IDLE_EASY, ST_IDLE_PRO}) {
+    h.state(ST_NO_WATER);
+    h.feed(rxFrame(EVT_WATER_LOW, {0, 0, 0, 0}));
+    TEST_ASSERT_TRUE(h.fsm.waterLowReported());
+    h.state(idle);
+    TEST_ASSERT_FALSE(h.fsm.waterLowReported());
+  }
+  h.info(false);
+  h.fsm.onLinkDown(h.now);
+  TEST_ASSERT_FALSE(h.fsm.waterLowReported());
+  assertCodes(h, kSession);
+}
+
 static void test_session_start_non_idle_sends_nothing_more() {
   Harness h;
   h.fsm.onLinkUp(247, h.now);
@@ -846,6 +871,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_tea_load_uploads_and_writes_nothing_more);
   RUN_TEST(test_session_start_idle);
+  RUN_TEST(test_passive_water_low_report_and_clear);
   RUN_TEST(test_session_start_non_idle_sends_nothing_more);
   RUN_TEST(test_session_start_no_state_never_sends_home);
   RUN_TEST(test_session_info_answer_stops_retries);

@@ -2,6 +2,12 @@
 
 Unofficial firmware for a round LilyGO ESP32-S3 display paired with an xBloom Studio. It shows recipes, machine status and brew progress. Sending a recipe arms the machine. Start brewing using the physical control on the Studio.
 
+## Home
+
+Open **Settings → Machine → Machine info** (**설정 → 머신 → 정보**) for machine status. Swipe left on Home to open Recipes. A right swipe stays on Home.
+
+Home shows **LOW WATER** (**물부족**) from the machine’s `0x0C` state, its `40522` low-water notification, or the tank level in byte 33 of its machine-info report. The indicator uses incoming reports only. A transition out of the fault or back to idle clears the previous warning, and a new machine-info report can clear the tank flag. [HomoLand telemetry](https://github.com/HomoLand/xbloom-studio-brew/blob/f5cfeb9c12c955575eb6e84ab071490c79c5d97a/packages/core/xbloom_ble/telemetry.py), [XBRW protocol](https://github.com/hessius/XBRW/blob/35197514eadf70a71a32beec2f4e116c1e6844e2/library/machine/protocol.ts).
+
 ## Hardware
 
 | LilyGO board | PlatformIO environment |

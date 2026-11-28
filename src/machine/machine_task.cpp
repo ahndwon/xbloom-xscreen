@@ -762,6 +762,7 @@ void task(void*) {
       s.brew = bv;
       s.info = fsm.info();
       s.infoFresh = fsm.infoFresh(now);
+      s.waterLowReported = fsm.waterLowReported();
       s.loadedRecipeId = s_loadedId;
       s.terminal = fsm.terminal();
       s.rxOverflow = fsm.rxOverflows();

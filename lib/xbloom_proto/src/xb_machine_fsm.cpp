@@ -124,6 +124,7 @@ void MachineFsm::onLinkUp(size_t mtu, uint32_t now, uint32_t gen) {
   mtu_ = mtu;
   gate_.setMtu(mtu);
   gate_.forgetState();
+  waterLowReported_ = false;
   stateKnown_ = false;
   link_ = mtu < kMinUsableMtu ? LinkState::Unsupported : LinkState::SessionStart;
   readyPushed_ = false;
@@ -154,6 +155,7 @@ void MachineFsm::onLinkUp(size_t mtu, uint32_t now, uint32_t gen) {
 void MachineFsm::onLinkDown(uint32_t now) {
   (void)now;
   link_ = LinkState::Down;
+  waterLowReported_ = false;
   stateKnown_ = false;
   asleep_ = false;
   leavePending_ = false;  // a reconnect never cancels on its own
@@ -194,6 +196,7 @@ void MachineFsm::onBadFrame() {
 }
 
 void MachineFsm::onRxLoss() {
+  waterLowReported_ = false;
   stateKnown_ = false;  // a control frame may have been lost: state Unknown until re-read
   gate_.forgetState();
   tracker_.onGap();
@@ -254,6 +257,8 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
     case NKind::Info:
       if (load_ == LoadState::InfoWait && !afterStep(now)) break;
       info_ = decodeInfo(f.body, f.bodyLen);
+      if (info_.tapFeed || info_.waterOk != Tri::Unknown)
+        waterLowReported_ = info_.waterOk == Tri::No;
       infoAt_ = now ? now : 1;
       if (load_ == LoadState::InfoWait) infoSinceRequest_ = true;
       if (sess_ == Sess::Info) sessInfoSeen_ = true;
@@ -265,6 +270,9 @@ void MachineFsm::onFrame(const RxFrame& f, uint32_t now, uint32_t gen) {
       infoAt_ = now ? now : 1;
       if (load_ == LoadState::InfoWait) infoSinceRequest_ = true;
       push(FsmEvt::InfoUpdated);
+      break;
+    case NKind::WaterLow:
+      waterLowReported_ = true;
       break;
     case NKind::ModeEvent:
       modeEvt_ = decodeModeEvent(f.body, f.bodyLen);
@@ -302,6 +310,10 @@ void MachineFsm::onState(uint8_t s, uint32_t now) {
   const bool wasActive = stateKnown_ && stateIsActive(state_);
   const bool wasBrewActivity = stateKnown_ && isBrewActivity(state_);
   const bool changed = !stateKnown_ || s != state_;
+  // A state transition out of the fault or back to idle supersedes the old
+  // warning. Repeated copies of the same idle state leave a newer report alone.
+  if (stateKnown_ && changed && (state_ == ST_NO_WATER || isIdleState(s)))
+    waterLowReported_ = false;
   state_ = s;
   stateKnown_ = true;
   stateAt_ = now;
