@@ -6,7 +6,6 @@
 #include <mbedtls/sha256.h>
 
 #include <cstdlib>
-#include <ctime>
 #include <memory>
 #include <new>
 
@@ -20,7 +19,7 @@
 #include "portal.h"
 #include "update_roots.h"
 #include "wifi_mgr.h"
-#include "xb_update.h"
+#include "xb_http_body.h"
 
 namespace upd {
 namespace {
@@ -34,9 +33,6 @@ bool s_radio = false, s_unordered = false;
 uint8_t s_pct = 0;
 const char* s_msg = "";
 void (*s_publish)() = nullptr;
-Release s_release, s_cachedRelease;
-char s_etag[128] = "";
-uint64_t s_retryAt = 0;  // GitHub API limit, RAM only
 Manifest s_manifest;
 const esp_partition_t* s_slot = nullptr;
 
@@ -112,16 +108,6 @@ bool decimal(View text, uint32_t& out) {
   return true;
 }
 
-bool etagValue(View value) {
-  if (starts(value, "W/")) value.remove_prefix(2);
-  if (value.size() < 2 || value.front() != '"' || value.back() != '"') return false;
-  for (const char c : value.substr(1, value.size() - 2))
-    if (c <= ' ' || c >= 127 || c == '"') return false;
-  return true;
-}
-
-// GitHub sends identity bodies with Content-Length for these HTTP/1.0 requests. Bound
-// header bytes and time, decline other framings, and consume exactly one response per TLS session.
 class Response {
  public:
   const char* get(const Url& url, char (&location)[kMaxUrl + 1]) {
@@ -130,17 +116,12 @@ class Response {
     if (err != xc::CloudErr::None)
       return err == xc::CloudErr::Tls ? "Secure connection failed" : "Update network error";
     logHeap("TLS connected");
-    const bool api = url.host == kApiHost;
-    const char* accept = api ? "application/vnd.github+json" : "*/*";
     char headers[192];
     snprintf(headers, sizeof headers,
-             " HTTP/1.0\r\nHost: %s\r\nUser-Agent: xbloom-xscreen/" XB_FW_VERSION
-             "\r\nAccept: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n", host_, accept);
+             " HTTP/1.1\r\nHost: %s\r\nUser-Agent: xbloom-xscreen/" XB_FW_VERSION
+             "\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", host_);
     tls_.limitExchange(kStepMs);
     if (!send("GET ") || !send(url.target) || !send(headers)) return "Update network error";
-    if (api && s_etag[0] && (!send("If-None-Match: ") || !send(s_etag) || !send("\r\n")))
-      return "Update network error";
-    if (!send("\r\n")) return "Update network error";
     char line[kMaxUrl + 32];
     if (!readLine(line, sizeof line)) return "Update network error";
     const View status(line);
@@ -148,22 +129,13 @@ class Response {
         !digit(status[9]) || !digit(status[10]) || !digit(status[11]) ||
         (status.size() > 12 && status[12] != ' ')) return "Invalid release response";
     code = (status[9] - '0') * 100 + (status[10] - '0') * 10 + status[11] - '0';
-    bool lengthSeen = false;
-    uint32_t remaining = UINT32_MAX, reset = 0, retryAfter = 0;
+    if (code != 200 && !redirect()) return "GitHub HTTP error";
+    bool chunked = false;
     while (readLine(line, sizeof line)) {
       if (!line[0]) {
-        if (api) {
-          const auto now = uint64_t(time(nullptr));  // validated clock before any request
-          if (remaining == 0) s_retryAt = std::max(s_retryAt, uint64_t(reset));
-          if (retryAfter) s_retryAt = std::max(s_retryAt, now + retryAfter);
-          else if (code == 429 || (code == 403 && remaining == 0)) s_retryAt = std::max(s_retryAt, now + 60);
-          if (code == 304 && s_etag[0]) return nullptr;
-        }
-        if (code == 403 || code == 429) return "GitHub request limit or access denied";
-        if (code == 404) return "Release files unavailable";
         if (redirect()) return location[0] ? nullptr : "Invalid release redirect";
-        if (code != 200 || !lengthSeen) return "Invalid release response";
-        remaining_ = length;
+        if (chunked && lengthSeen) return "Invalid release response";
+        body_ = HttpBody(chunked ? Framing::Chunked : lengthSeen ? Framing::Length : Framing::Close, length);
         tls_.limitExchange(0);
         return nullptr;
       }
@@ -175,15 +147,12 @@ class Response {
       if (equalKey(key, "Location") && redirect()) {
         if (location[0] || !copy(value, location, sizeof location)) return "Invalid release redirect";
       }
-      if (api) {
-        if (equalKey(key, "ETag") && etagValue(value)) copy(value, etag, sizeof etag);
-        else if (equalKey(key, "X-RateLimit-Remaining")) decimal(value, remaining);
-        else if (equalKey(key, "X-RateLimit-Reset")) decimal(value, reset);
-        else if (equalKey(key, "Retry-After")) decimal(value, retryAfter);
-      }
       if (code != 200) continue;
-      if (equalKey(key, "Transfer-Encoding") ||
-          (equalKey(key, "Content-Encoding") && value != "identity")) return "Invalid release response";
+      if (equalKey(key, "Transfer-Encoding")) {
+        if (chunked || !equalKey(value, "chunked")) return "Invalid release response";
+        chunked = true;
+      }
+      if (equalKey(key, "Content-Encoding") && !equalKey(value, "identity")) return "Invalid release response";
       if (equalKey(key, "Content-Length")) {
         uint32_t bytes = 0;
         if (lengthSeen || !decimal(value, bytes)) return "Invalid release response";
@@ -195,16 +164,10 @@ class Response {
   }
 
   bool redirect() const { return code == 301 || code == 302 || code == 307 || code == 308; }
-  int read(uint8_t* out, size_t capacity) {
-    if (!remaining_) return tls_.available() ? tls_.read(out, capacity) : 0;
-    const int n = tls_.read(out, std::min(capacity, remaining_));
-    if (n <= 0) return tls_.cleanEof() ? 0 : -1;
-    remaining_ -= n;
-    return n;
-  }
+  int read(uint8_t* out, size_t capacity) { return body_.read(tls_, out, capacity); }
   size_t length = 0;
+  bool lengthSeen = false;
   int code = 0;
-  char etag[sizeof s_etag]{};
 
  private:
   bool send(View text) {
@@ -232,7 +195,8 @@ class Response {
 
   char host_[64]{};
   cloud::CloudTls tls_;
-  size_t headerBytes_ = 0, remaining_ = 0;
+  size_t headerBytes_ = 0;
+  HttpBody body_;
 };
 
 template<class Consume>
@@ -245,6 +209,7 @@ const char* get(const char* initial, Consume consume) {
   auto& locations = *new (memory.get()) Locations;
   if (!copy(initial, locations.url, sizeof locations.url)) return "Invalid release URL";
   Redirects redirects;
+  char tag[32]{};
   while (!stopped()) {
     Url target;
     if (!url(locations.url, target)) return "Invalid release URL";
@@ -256,46 +221,43 @@ const char* get(const char* initial, Consume consume) {
       if (response.code) Serial.printf("[upd] HTTP %d\n", response.code);
       return error;
     }
-    if (!response.redirect()) return consume(response);
-    if (target.host == kApiHost || !redirects.follow(locations.url, locations.location, locations.next))
+    if (!response.redirect()) return consume(response, tag);
+    if (!redirects.follow(locations.url, locations.location, locations.next))
       return "Invalid release redirect";
     Url next;
     if (!url(locations.next, next)) return "Invalid release redirect";
+    if (next.host == kReleaseHost) {
+      auto tail = next.target.substr(kReleasePath.size());
+      copy(take(tail, '/'), tag, sizeof tag);
+    }
     Serial.printf("[upd] redirect %.*s\n", int(next.host.size()), next.host.data());
     copy(locations.next, locations.url, sizeof locations.url);
   }
   return "Update network error";
 }
 
-template<class Parse>
-const char* readMetadata(Response& response, size_t bound, Parse parse) {
-  if (!response.length || response.length > bound) return "Invalid release metadata";
-  auto bytes = buffer(response.length + 1);
+const char* readManifest(Response& response, View redirectedTag) {
+  auto bytes = buffer(kManifestBytes + 1);
   if (!bytes) return "Not enough memory for update";
-  size_t got = 0;
-  while (got < response.length) {
-    const int n = response.read(bytes.get() + got, response.length - got);
-    if (n <= 0 || stopped()) return "Update network error";
-    got += n;
-    delay(1);
+  size_t got = response.length;
+  const auto body = response.lengthSeen && got > kManifestBytes ? BodyResult::Oversized
+                    : readBounded(response, bytes.get(), kManifestBytes, got);
+  if (body == BodyResult::Oversized) {
+    Serial.printf("[upd] manifest bytes%s%u cap=%u\n", response.lengthSeen ? "=" : ">=",
+                  unsigned(got), unsigned(kManifestBytes));
+    return "Manifest body too large";
   }
-  if (response.read(bytes.get() + got, 1) != 0) return "Invalid release metadata";
-  return parse(View(reinterpret_cast<const char*>(bytes.get()), got)) ? nullptr : "Invalid release metadata";
-}
-
-const char* latest() {
-  if (uint64_t(time(nullptr)) < s_retryAt) return "GitHub request limit or access denied";
-  return get(kLatest, [](Response& response) -> const char* {
-    if (response.code == 304) {
-      s_release = s_cachedRelease;
-      return nullptr;
-    }
-    const auto* error = readMetadata(response, kReleaseBytes, [](View json) { return parseRelease(json, s_release); });
-    if (error) return error;
-    strlcpy(s_etag, response.etag, sizeof s_etag);
-    s_cachedRelease = s_release;
-    return nullptr;
-  });
+  if (body == BodyResult::Truncated) {
+    Serial.printf("[upd] manifest received=%u\n", unsigned(got));
+    return "Release body truncated";
+  }
+  const char* missing = nullptr;
+  const char* error = parseManifest(View(reinterpret_cast<const char*>(bytes.get()), got),
+                                    s_slot->size, s_manifest, missing);
+  if (missing) Serial.printf("[upd] missing manifest field: %s\n", missing);
+  if (error) return error;
+  if (!redirectedTag.empty() && redirectedTag != s_manifest.tag) return "Invalid manifest version";
+  return nullptr;
 }
 
 class Writer {
@@ -341,9 +303,9 @@ class Sha256 {
   bool ready_;
 };
 
-const char* download(Response& response) {
+const char* download(Response& response, View) {
   Serial.printf("[upd] image bytes=%u expected=%lu\n", unsigned(response.length), static_cast<unsigned long>(s_manifest.size));
-  if (response.length != s_manifest.size) return "Update size mismatch";
+  if (response.lengthSeen && response.length != s_manifest.size) return "Update size mismatch";
   Buffer bytes(static_cast<uint8_t*>(heap_caps_malloc(kChunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
   if (!bytes) return "Not enough memory for update";
   Writer writer;
@@ -368,7 +330,7 @@ const char* download(Response& response) {
     case Result::Checksum: return "Update checksum mismatch";
     case Result::Flash: return "Could not install update";
     case Result::Cancelled: return "Update stopped";
-    case Result::Network: return "Update network error";
+    case Result::Network: return "Release body truncated";
   }
   return "Could not install update";
 }
@@ -383,7 +345,6 @@ void check(uint32_t id, void (*publish)()) {
   s_id = id;
   s_publish = publish;
   s_started = millis();
-  s_release = {};
   s_manifest = {};
   s_pct = 0;
   s_unordered = false;
@@ -408,19 +369,13 @@ void check(uint32_t id, void (*publish)()) {
   }
   if (!wifi::syncTime(kStepMs, stopped)) { fail("Secure connection failed"); return; }
 
-  const char* error = latest();
-  if (error) { fail(error); return; }
-  error = get(s_release.manifest, [](Response& response) {
-    return readMetadata(response, kManifestBytes,
-                        [](View json) { return parseManifest(json, s_release.tag, s_slot->size, s_manifest); });
-  });
-  if (error) { fail(error); return; }
+  if (const char* error = get(kLatest, readManifest)) { fail(error); return; }
   if (stopped()) { fail("Update stopped"); return; }
   Version runningVersion, releaseVersion;
-  semver(s_release.tag, releaseVersion);
+  semver(s_manifest.tag, releaseVersion);
   s_unordered = !orderedBuild(XB_FW_VERSION, runningVersion);
   const int order = s_unordered ? -1 : compare(runningVersion, releaseVersion);
-  Serial.printf("[upd] release %s running=%s bytes=%lu slot=%lu%s\n", s_release.tag, XB_FW_VERSION,
+  Serial.printf("[upd] release %s running=%s bytes=%lu slot=%lu%s\n", s_manifest.tag, XB_FW_VERSION,
                 static_cast<unsigned long>(s_manifest.size), static_cast<unsigned long>(s_slot->size),
                 s_unordered ? " unversioned build" : "");
   if (order >= 0) releaseRadio();
@@ -435,7 +390,9 @@ void confirm(uint32_t id) {
   }
   if (stopped()) { fail("Update stopped"); return; }
   stage(State::Downloading);
-  if (const char* error = get(s_release.firmware, download)) { fail(error); return; }
+  char firmware[128];
+  if (!firmwareUrl(s_manifest.tag, firmware)) { fail("Invalid manifest version"); return; }
+  if (const char* error = get(firmware, download)) { fail(error); return; }
   stage(State::Done);
   delay(1500);
   Serial.println("[upd] reboot");
@@ -455,7 +412,7 @@ void fill(NetSnapshot& snapshot) {
   snapshot.updateSize = s_manifest.size;
   snapshot.updatePct = s_pct;
   snapshot.updateUnordered = s_unordered;
-  strlcpy(snapshot.updateTag, s_release.tag, sizeof snapshot.updateTag);
+  strlcpy(snapshot.updateTag, s_manifest.tag, sizeof snapshot.updateTag);
   strlcpy(snapshot.updateMsg, s_msg, sizeof snapshot.updateMsg);
 }
 

@@ -16,29 +16,57 @@ The Net task serializes the check and download with xBloom cloud work and refuse
 
 ## Discovery and version ordering
 
-- The board makes an unauthenticated HTTPS GET to `https://api.github.com/repos/ahndwon/xbloom-xscreen/releases/latest` with `User-Agent: xbloom-xscreen/<version>` and `Accept: application/vnd.github+json`.
-- The public API budget is 60 unauthenticated requests per hour per source IP. An in-memory ETag permits conditional checks. The updater observes GitHub rate-limit reset and numeric retry headers and waits for another manual check.
-- The API body is limited to 24 KiB, JSON depth to 12, raw string lengths to 8 KiB and the asset list to 32 entries. The two required assets must be unique and match the exact repository, tag and filenames. The manifest is limited to 2 KiB and must declare the matching project, release tag and version, an ESP32-S3 `t_rgb_21` app-only firmware image, its byte count and a 64-hex SHA-256 digest. The accepted size is 256 bytes through the inactive slot's actual size.
-- Numeric major, minor and patch components and SemVer prereleases determine ordering. A leading `v` is optional for the running build. An equal release shows **Up to date**. An older release shows **Already on a newer version**. Development, dirty, Git-describe and unrecognized build strings show **Unversioned build** and require an explicit **Update** tap to replace.
-- Asset requests follow up to four 301, 302, 307 or 308 redirects. Allowed targets use HTTPS and the GitHub release path or the `objects.githubusercontent.com` and `release-assets.githubusercontent.com` CDNs. Root-relative, same-directory and query-relative locations are supported within that allowlist. Loops, URL credentials, alternate ports, dot-segment paths, fragments and unrelated hosts are refused. Logs show redirect hostnames only.
+- The board fetches [the latest manifest](https://github.com/ahndwon/xbloom-xscreen/releases/latest/download/manifest.json) over HTTPS. It checks the manifest's tag against the tagged URL when GitHub redirects through one, then builds an explicit tagged firmware URL so a new release cannot switch the image during confirmation. Release tags must be stable three-component versions prefixed with `v`.
+- The manifest is limited to 2 KiB and must declare the project, matching tag and version, an ESP32-S3 `t_rgb_21` app-only image, byte count and 64-hex SHA-256. Accepted sizes range from 256 bytes to the inactive slot's actual size.
+- Numeric major, minor and patch components and SemVer prereleases determine running-build ordering. An equal release shows **Up to date**, an older release shows **Already on a newer version**, and unrecognized builds show **Unversioned build** and require an explicit **Update** tap.
+- Requests follow up to four 301, 302, 307 or 308 redirects. Allowed targets use HTTPS and the repository's GitHub release URLs or the `objects.githubusercontent.com` and `release-assets.githubusercontent.com` CDNs. The GitHub alias can resolve to an explicit manifest URL. On the CDNs, root-relative, same-directory and query-relative locations are supported. Logs show redirect hostnames only.
+
+## Host reproduction (2026-11-28)
+
+The d54c726 firmware used this request:
+
+```sh
+curl --http1.0 -fsS -D api.headers -o api.json \
+  -A xbloom-xscreen/0.1.0 -H 'Accept: application/vnd.github+json' \
+  -H 'Accept-Encoding: identity' -H 'Connection: close' \
+  https://api.github.com/repos/ahndwon/xbloom-xscreen/releases/latest
+```
+
+HTTP/1.0 and HTTP/1.1 requests both came back with status 200, `Content-Length: 8734` and no transfer or content encoding. Both bodies passed d54c726's unmodified native `parseRelease`, as did the separately fetched v0.1.0 tag response. The v0.1.1 body is preserved in the test fixtures. Replaying the captured headers through the old `Response::get` with a fake TLS transport also passed.
+
+In d54c726, the consecutive lines `[upd] HTTP 200` and `[upd] Invalid release response` identify header rejection before any body read. A JSON parser or metadata limit failure would have logged `Invalid release metadata`. Replaying a 200 with chunked transfer encoding or without Content-Length produces the exact recorded error in the old reader. It also rejected malformed headers, duplicate or invalid lengths, and non-identity content encoding. The original on-device headers were unavailable, so the exact offending header could not be identified from the log or reproduced with the live response.
+
+```sh
+base=https://github.com/ahndwon/xbloom-xscreen/releases
+curl --http1.1 -fsSL -A xbloom-xscreen/0.1.1 -H 'Accept-Encoding: identity' \
+  "$base/latest/download/manifest.json" -o manifest.json
+tag=$(jq -r .tag manifest.json)
+printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' &&
+  curl --http1.1 -fsSL -A xbloom-xscreen/0.1.1 -H 'Accept-Encoding: identity' \
+    "$base/download/$tag/firmware.bin" -o firmware.bin &&
+  test "$(wc -c < firmware.bin)" -eq "$(jq -r .size manifest.json)" &&
+  printf '%s  firmware.bin\n' "$(jq -r .sha256 manifest.json)" | sha256sum -c -
+```
+
+The manifest returned 341 bytes after two 302s, through the v0.1.1 GitHub manifest URL and then `release-assets.githubusercontent.com`. The tagged image followed one 302 to the same CDN. The 4,594,448-byte image passed SHA-256 verification with `d7b13ea7406b97fc6aa9ecb9790f46c8d65414c2c64ce3b6f8848f72248ae524`.
 
 ## TLS trust and maintenance
 
 The release client uses the cloud client's nonblocking TLS transport with a separate, strict GitHub trust configuration in [update_roots.h](../src/net/update_roots.h). The clock comes from SNTP or the board RTC. The client verifies the hostname, signature chain and certificate dates, including the selected trust anchor. The SDK's built-in date checks are disabled, so the release client checks dates in its verification callback.
 
-Verified from the build host on 2026-11-28 with OpenSSL using only the embedded roots:
+Verified from the build host on 2026-11-28 with OpenSSL forced to TLS 1.2 using only the embedded roots:
 
 | Hostnames | Chain to the embedded trust anchor |
 | --- | --- |
-| `api.github.com`, `github.com` | Sectigo Public Server Authentication CA DV E36 → Sectigo Public Server Authentication Root E46 |
+| `github.com` | Sectigo Public Server Authentication CA DV E36 → Sectigo Public Server Authentication Root E46 |
 | `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | Let's Encrypt YR1 → ISRG Root YR (cross-signed) → ISRG Root X1 |
 
 For a CA rotation, identify the live issuer chains with SNI and obtain the replacement roots from the CA or the Mozilla trust store. Compare their SHA-256 fingerprints to the published CA fingerprints. Replace the PEMs in the header and verify each live hostname against just that root set:
 
 ```sh
 sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' src/net/update_roots.h > /tmp/xscreen-roots.pem
-for host in api.github.com github.com objects.githubusercontent.com release-assets.githubusercontent.com; do
-  openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" \
+for host in github.com objects.githubusercontent.com release-assets.githubusercontent.com; do
+  openssl s_client -tls1_2 -connect "$host:443" -servername "$host" -verify_hostname "$host" \
     -verify_return_error -no-CApath -no-CAstore -CAfile /tmp/xscreen-roots.pem </dev/null
 done
 ```
@@ -47,10 +75,10 @@ The checked roots were Mozilla's Sectigo Public Server Authentication Root E46, 
 
 ## Transfer, validation and recovery
 
-One TLS session is open at a time, including across redirects. The updater reads identity responses with a bounded header and explicit Content-Length. DNS and TCP connection each have a 5-second budget. Wi-Fi association, clock sync, the TLS handshake, HTTP headers and idle reads each have a 15-second budget. The complete check and install including confirmation must finish within 10 minutes. The UI reports progress without waiting for the Net task, and cancellation interrupts network waits and is checked again before boot selection.
+One TLS session is open at a time, including across redirects. The updater reads identity responses with a bounded header and Content-Length, chunked, or clean-close framing. DNS and TCP connection each have a 5-second budget. Wi-Fi association, clock sync, the TLS handshake, HTTP headers and idle reads each have a 15-second budget. The complete check and install including confirmation must finish within 10 minutes. The UI reports progress without waiting for the Net task, and cancellation interrupts network waits and is checked again before boot selection.
 
 The download uses a 4 KiB internal-memory buffer, sequential inactive-slot erases and incremental SHA-256. Metadata and redirect buffers prefer PSRAM. The boot partition is selected only after the byte count and digest match and the ESP image passes `esp_ota_end`. A cancelled or failed update leaves boot selection intact. The existing bootloader rollback and 20-second validation still apply. The device shows **Updated · restarting** before reboot.
 
-The `[upd]` log includes heap before and after TLS, redirect hostnames, release and slot sizes, progress at 10% intervals, the SHA-256 result and `[upd] reboot`. Measure the internal heap and largest free block on hardware while checking and downloading. The device also needs an on-board test of cable-free reboot, BLE reconnection after cancel, and rollback.
+The `[upd]` log includes heap before and after TLS, redirect hostnames, release and slot sizes, progress at 10% intervals, the SHA-256 result and `[upd] reboot`. Failures distinguish HTTP status, oversized or truncated bodies, invalid JSON, missing manifest fields, wrong board and invalid SHA-256. Serial includes the HTTP status, oversized byte count and cap, or the missing field name where applicable. Measure the internal heap and largest free block on hardware while checking and downloading. The device also needs an on-board test of cable-free reboot, BLE reconnection after cancel, and rollback.
 
 The SHA-256 digest protects the transfer against corruption. The manifest and firmware both come from the same GitHub release, so a publisher with release access can replace both. Signed manifests and signing key rotation are future work.

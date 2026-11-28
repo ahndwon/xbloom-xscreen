@@ -1,0 +1,13 @@
+{
+  "app_slot_bytes": 6553600,
+  "board": "t_rgb_21",
+  "chip": "esp32s3",
+  "elf_sha256_prefix": "c15f79ff506d3421",
+  "file": "firmware.bin",
+  "image_type": "app-only",
+  "name": "xbloom-xscreen",
+  "sha256": "d7b13ea7406b97fc6aa9ecb9790f46c8d65414c2c64ce3b6f8848f72248ae524",
+  "size": 4594448,
+  "tag": "v0.1.1",
+  "version": "0.1.1"
+}

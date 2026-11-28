@@ -154,6 +154,24 @@ static void test_sanitize_replaces_or_drops() {
   TEST_ASSERT_EQUAL_STRING("xy", out);
 }
 
+static void test_update_error_messages() {
+  const Pair messages[] = {
+      {"GitHub HTTP error", "GitHub 요청이 실패했어요"},
+      {"Manifest body too large", "업데이트 정보가 너무 커요"},
+      {"Release body truncated", "파일을 끝까지 받지 못했어요"},
+      {"Invalid manifest JSON", "업데이트 정보 형식이 잘못됐어요"},
+      {"Manifest field missing", "필수 업데이트 정보가 빠졌어요"},
+      {"Invalid manifest version", "버전 정보가 올바르지 않아요"},
+      {"Update board mismatch", "이 보드용 업데이트가 아니에요"},
+      {"Invalid manifest SHA-256", "SHA-256 정보가 올바르지 않아요"},
+      {"Update checksum mismatch", "파일 검증에 실패했어요"},
+  };
+  for (const auto& msg : messages) {
+    TEST_ASSERT_EQUAL_STRING(msg.en, translate(Lang::En, msg.en));
+    TEST_ASSERT_EQUAL_STRING(msg.ko, translate(Lang::Ko, msg.en));
+  }
+}
+
 static void test_translate() {
   TEST_ASSERT_EQUAL_STRING("\xEC\xA0\x84\xEC\x86\xA1", translate(Lang::Ko, "SEND"));  // 전송
   TEST_ASSERT_EQUAL_STRING("SEND", translate(Lang::En, "SEND"));
@@ -192,6 +210,7 @@ int main() {
   RUN_TEST(test_synced_names_are_drawable_at_20_and_28);
   RUN_TEST(test_sanitize_replaces_or_drops);
   RUN_TEST(test_translate);
+  RUN_TEST(test_update_error_messages);
   RUN_TEST(test_region_decision);
   return UNITY_END();
 }

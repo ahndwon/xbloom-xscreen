@@ -9,11 +9,11 @@
 namespace upd {
 
 using View = std::string_view;
-constexpr View kApiHost = "api.github.com";
 constexpr View kReleaseHost = "github.com";
 constexpr View kReleasePath = "/ahndwon/xbloom-xscreen/releases/download/";
-constexpr char kLatest[] = "https://api.github.com/repos/ahndwon/xbloom-xscreen/releases/latest";
-constexpr size_t kMaxUrl = 2048, kReleaseBytes = 24576, kManifestBytes = 2048;
+constexpr char kLatest[] = "https://github.com/ahndwon/xbloom-xscreen/releases/latest/download/manifest.json";
+constexpr View kLatestPath = View(kLatest).substr(View("https://").size() + kReleaseHost.size());
+constexpr size_t kMaxUrl = 2048, kManifestBytes = 2048;
 constexpr unsigned kMaxRedirects = 4;
 enum class Result : uint8_t { Ok, Network, Size, Checksum, Flash, Cancelled };
 
@@ -99,6 +99,11 @@ inline bool orderedBuild(View running, Version& version) {
          !std::all_of(suffix.begin() + git + 2, suffix.end(), [](char c) { return hex(c) >= 0; });
 }
 
+inline bool releaseTag(View tag) {
+  Version v;
+  return starts(tag, "v") && semver(tag, v) && v.pre.empty();
+}
+
 struct Url { View host, target; };
 
 inline bool url(View raw, Url& out) {
@@ -107,20 +112,19 @@ inline bool url(View raw, Url& out) {
   const auto slash = raw.find('/');
   if (slash == View::npos) return false;
   out = {raw.substr(0, slash), raw.substr(slash)};
-  if (out.host != kApiHost && out.host != kReleaseHost &&
+  if (out.host != kReleaseHost &&
       out.host != "objects.githubusercontent.com" && out.host != "release-assets.githubusercontent.com") return false;
   for (char c : out.target) if (c <= ' ' || c >= 127 || c == '\\' || c == '#') return false;
   const auto path = out.target.substr(0, out.target.find('?'));
   if (starts(path, "//") || path.find("/../") != View::npos || path.find("/./") != View::npos ||
       (path.size() >= 3 && path.substr(path.size() - 3) == "/..") ||
       (path.size() >= 2 && path.substr(path.size() - 2) == "/.")) return false;
-  if (out.host == kApiHost) return raw == View(kLatest).substr(8);
   if (out.host != kReleaseHost) return true;
+  if (out.target == kLatestPath) return true;
   if (path != out.target || !starts(path, kReleasePath)) return false;
   auto tagAndFile = path.substr(kReleasePath.size());
   auto tag = take(tagAndFile, '/');
-  Version version;
-  return starts(tag, "v") && semver(tag, version) && (tagAndFile == "manifest.json" || tagAndFile == "firmware.bin");
+  return releaseTag(tag) && (tagAndFile == "manifest.json" || tagAndFile == "firmware.bin");
 }
 
 inline bool copy(View src, char* dst, size_t capacity) {
@@ -149,8 +153,10 @@ class Redirects {
     memcpy(next + prefix, location.data(), location.size());
     next[prefix + location.size()] = 0;
     if (!url(next, to)) return false;
-    // Asset redirects can only keep their exact GitHub release URL or go to a CDN.
-    if (to.host == kApiHost || (to.host == kReleaseHost && to.target != from.target)) return false;
+    // The latest alias may resolve to a tagged manifest. Tagged downloads can only go to a CDN.
+    if (to.host == kReleaseHost &&
+        (from.host != kReleaseHost || from.target != kLatestPath || to.target == kLatestPath ||
+         to.target.substr(to.target.rfind('/') + 1) != "manifest.json")) return false;
     if (!count_) seen_[0] = hash(current);
     const auto h = hash(next);
     for (unsigned i = 0; i <= count_; ++i) if (seen_[i] == h) return false;
@@ -168,14 +174,19 @@ class Redirects {
   unsigned count_ = 0;
 };
 
-struct Release {
-  char tag[32]{};
-  char manifest[128]{};
-  char firmware[128]{};
-};
+inline bool firmwareUrl(View tag, char (&out)[128]) {
+  if (!releaseTag(tag)) return false;
+  constexpr View base = "https://github.com/ahndwon/xbloom-xscreen/releases/download/";
+  memcpy(out, base.data(), base.size());
+  memcpy(out + base.size(), tag.data(), tag.size());
+  strcpy(out + base.size() + tag.size(), "/firmware.bin");
+  return true;
+}
+
 struct Manifest {
   uint32_t size = 0;
   uint8_t sha[32]{};
+  char tag[32]{};
 };
 
 // ArduinoJson stops at the first complete object. Ensure the entire payload is strict JSON
@@ -270,57 +281,36 @@ inline View field(JsonVariantConst value) {
   return s.isNull() ? View{} : View(s.c_str(), s.size());
 }
 
-inline bool parseRelease(View input, Release& out) {
-  if (input.size() > kReleaseBytes || !JsonSyntax(input).object()) return false;
-  JsonDocument filter, doc;
-  filter["tag_name"] = true;
-  filter["assets"][0]["name"] = true;
-  filter["assets"][0]["browser_download_url"] = true;
-  if (filter.overflowed() || deserializeJson(doc, input.data(), input.size(), DeserializationOption::Filter(filter),
-                                             DeserializationOption::NestingLimit(12))) return false;
-  const auto tag = field(doc["tag_name"]);
-  Version version;
-  const auto assets = doc["assets"].as<JsonArrayConst>();
-  if (!starts(tag, "v") || !semver(tag, version) || assets.isNull() || assets.size() > 32) return false;
-  Release result;
-  if (!copy(tag, result.tag, sizeof result.tag)) return false;
-  for (auto asset : assets) {
-    const auto name = field(asset["name"]);
-    if (name != "manifest.json" && name != "firmware.bin") continue;
-    auto& target = name == "manifest.json" ? result.manifest : result.firmware;
-    const auto src = field(asset["browser_download_url"]);
-    Url parsed;
-    if (target[0] || !url(src, parsed) || parsed.host != kReleaseHost) return false;
-    auto tail = parsed.target.substr(kReleasePath.size());
-    if (take(tail, '/') != tag || tail != name || !copy(src, target, sizeof target)) return false;
-  }
-  if (!result.manifest[0] || !result.firmware[0]) return false;
-  out = result;
-  return true;
-}
-
-inline bool parseManifest(View input, View tag, uint32_t slot, Manifest& out) {
-  if (input.size() > kManifestBytes || !JsonSyntax(input).object()) return false;
+inline const char* parseManifest(View input, uint32_t slot, Manifest& out, const char*& missing) {
+  missing = nullptr;
+  if (input.size() > kManifestBytes || !JsonSyntax(input).object()) return "Invalid manifest JSON";
   JsonDocument doc;
-  if (deserializeJson(doc, input.data(), input.size(), DeserializationOption::NestingLimit(12))) return false;
-  Version release, image;
-  const auto version = field(doc["version"]);
-  if (!starts(tag, "v") || !semver(tag, release) || !semver(version, image) ||
-      (version != tag && version != tag.substr(1)) || field(doc["tag"]) != tag ||
-      field(doc["name"]) != "xbloom-xscreen" || field(doc["board"]) != "t_rgb_21" ||
-      field(doc["file"]) != "firmware.bin" || field(doc["image_type"]) != "app-only" ||
-      field(doc["chip"]) != "esp32s3" || !doc["size"].is<uint32_t>()) return false;
+  if (deserializeJson(doc, input.data(), input.size(), DeserializationOption::NestingLimit(12)))
+    return "Invalid manifest JSON";
+  for (const char* key : {"version", "tag", "name", "board", "file", "image_type", "chip", "size", "sha256"}) {
+    if (doc[key].isNull()) {
+      missing = key;
+      return "Manifest field missing";
+    }
+  }
+  const auto tag = field(doc["tag"]), version = field(doc["version"]);
+  if (!releaseTag(tag) || (version != tag && version != tag.substr(1))) return "Invalid manifest version";
+  if (field(doc["board"]) != "t_rgb_21" || field(doc["chip"]) != "esp32s3") return "Update board mismatch";
+  if (field(doc["name"]) != "xbloom-xscreen" || field(doc["file"]) != "firmware.bin" ||
+      field(doc["image_type"]) != "app-only") return "Invalid release metadata";
   Manifest result;
+  copy(tag, result.tag, sizeof result.tag);
   result.size = doc["size"].as<uint32_t>();
+  if (!doc["size"].is<uint32_t>() || result.size < 256 || result.size > slot) return "Update size mismatch";
   const auto sha = field(doc["sha256"]);
-  if (result.size < 256 || result.size > slot || sha.size() != 64) return false;
+  if (sha.size() != 64) return "Invalid manifest SHA-256";
   for (size_t i = 0; i < sizeof result.sha; ++i) {
     const int hi = hex(sha[2 * i]), lo = hex(sha[2 * i + 1]);
-    if (hi < 0 || lo < 0) return false;
+    if (hi < 0 || lo < 0) return "Invalid manifest SHA-256";
     result.sha[i] = uint8_t(hi * 16 + lo);
   }
   out = result;
-  return true;
+  return nullptr;
 }
 
 // Reader returns bytes, 0 at end of body, or a negative error. Writer owns cleanup after

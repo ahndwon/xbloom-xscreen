@@ -1,5 +1,7 @@
 #include <unity.h>
 
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -9,7 +11,7 @@
 #include "app/update_ticket.h"
 #include "esp_wifi.h"
 #include "net/wifi_mgr.h"
-#include "xb_update.h"
+#include "xb_http_body.h"
 
 using namespace upd;
 
@@ -39,33 +41,64 @@ static void test_semver() {
 }
 
 const std::string kReleaseBase = "https://github.com/ahndwon/xbloom-xscreen/releases/download/v0.2.0/";
-std::string releaseJson(std::string assets) {
-  return "{\"tag_name\":\"v0.2.0\",\"extra\":{\"ok\":[true,null,42.5e+2]},\"assets\":[" + assets + "]}";
-}
-std::string asset(std::string name, std::string url) {
-  return "{\"name\":\"" + name + "\",\"browser_download_url\":\"" + url + "\"}";
+static void test_real_manifest_and_firmware_url() {
+  std::ifstream fixture("test/test_native_self_update/fixtures/manifest-v0.1.1.json", std::ios::binary);
+  TEST_ASSERT_TRUE(fixture.good());
+  const std::string json((std::istreambuf_iterator<char>(fixture)), {});
+  Manifest m;
+  const char* missing;
+  TEST_ASSERT_NULL(parseManifest(json, 6553600, m, missing));
+  TEST_ASSERT_EQUAL_UINT32(4594448, m.size);
+  TEST_ASSERT_EQUAL_HEX8(0xd7, m.sha[0]);
+  TEST_ASSERT_EQUAL_HEX8(0x24, m.sha[31]);
+  char firmware[128];
+  TEST_ASSERT_TRUE(firmwareUrl(m.tag, firmware));
+  TEST_ASSERT_EQUAL_STRING("https://github.com/ahndwon/xbloom-xscreen/releases/download/v0.1.1/firmware.bin", firmware);
+  for (const auto* tag : {"0.1.1", "v0.1.1-rc.1", "v0.1.1/../x", "v0.1.1?x", "v0.1.1%0a", "v0.1.1\r\n", "v0.1.1#x"})
+    TEST_ASSERT_FALSE_MESSAGE(firmwareUrl(tag, firmware), tag);
 }
 
-static void test_release_assets() {
-  const auto manifest = asset("manifest.json", kReleaseBase + "manifest.json");
-  const auto firmware = asset("firmware.bin", kReleaseBase + "firmware.bin");
-  Release release;
-  TEST_ASSERT_TRUE(parseRelease(releaseJson(manifest + ',' + firmware + ',' + asset("notes.txt", "ignored")), release));
-  TEST_ASSERT_EQUAL_STRING("v0.2.0", release.tag);
-  TEST_ASSERT_EQUAL_STRING((kReleaseBase + "firmware.bin").c_str(), release.firmware);
-  TEST_ASSERT_EQUAL_STRING((kReleaseBase + "manifest.json").c_str(), release.manifest);
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(manifest), release));
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(firmware), release));
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(manifest + ',' + firmware + ',' + firmware), release));
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(manifest + ',' + asset("firmware.bin", kReleaseBase + "manifest.json")), release));
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(manifest + ',' + asset("firmware.bin", "https://example.org/firmware.bin")), release));
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(manifest + ',' + asset("firmware.bin", std::string(19000, 'a'))), release));
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(manifest + ',' + firmware) + "\n{}", release));
-  TEST_ASSERT_FALSE(parseRelease("{tag_name:'v0.2.0',\"assets\":[]}", release));
-  TEST_ASSERT_FALSE(parseRelease("{\"assets\":{}}", release));
-  std::string many = manifest + ',' + firmware;
-  for (int i = 0; i < 31; ++i) many += ',' + asset("notes.txt", "ignored");
-  TEST_ASSERT_FALSE(parseRelease(releaseJson(many), release));
+struct FragmentedBody {
+  View input;
+  HttpBody body;
+  bool clean = true;
+  bool cleanEof() const { return clean && input.empty(); }
+  int read() {
+    if (input.empty()) return -1;
+    const unsigned char ch = input.front();
+    input.remove_prefix(1);
+    return ch;
+  }
+  int read(uint8_t* out, size_t cap) {
+    const size_t n = std::min({cap, input.size(), size_t(2)});
+    if (n) memcpy(out, input.data(), n);
+    input.remove_prefix(n);
+    return n;
+  }
+  struct Reader {
+    FragmentedBody& stream;
+    int read(uint8_t* out, size_t cap) { return stream.body.read(stream, out, cap); }
+  };
+};
+
+static void test_fragmented_http_bodies() {
+  uint8_t buffer[6];
+  size_t got;
+  const auto expect = [&](FragmentedBody stream, BodyResult result, size_t count) {
+    FragmentedBody::Reader reader{stream};
+    TEST_ASSERT_EQUAL(int(result), int(readBounded(reader, buffer, 5, got)));
+    TEST_ASSERT_EQUAL(count, got);
+  };
+  expect({"2;ext=value\r\nhe\r\n3\r\nllo\r\n0\r\nX-Test: OK\r\n\r\n", HttpBody(Framing::Chunked)}, BodyResult::Complete, 5);
+  TEST_ASSERT_EQUAL_MEMORY("hello", buffer, 5);
+  expect({"hello", HttpBody(Framing::Length, 5)}, BodyResult::Complete, 5);
+  expect({"hello", HttpBody()}, BodyResult::Complete, 5);
+  expect({"hello", HttpBody(), false}, BodyResult::Truncated, 5);
+  expect({"hello", HttpBody(Framing::Length, 6)}, BodyResult::Truncated, 5);
+  expect({"5\r\nhello\r\n", HttpBody(Framing::Chunked)}, BodyResult::Truncated, 5);
+  expect({"5\r\nhello\r\n0\r\n", HttpBody(Framing::Chunked)}, BodyResult::Truncated, 5);
+  expect({"6\r\nhello!\r\n0\r\n\r\n", HttpBody(Framing::Chunked)}, BodyResult::Oversized, 6);
+  expect({"hello!", HttpBody(Framing::Length, 6)}, BodyResult::Oversized, 6);
 }
 
 std::string manifestJson(std::string size = "4096", std::string sha = std::string(64, 'a'),
@@ -77,7 +110,8 @@ std::string manifestJson(std::string size = "4096", std::string sha = std::strin
 
 static void test_manifest_contract() {
   Manifest m;
-  const auto parse = [&](const std::string& json) { return parseManifest(json, "v0.2.0", 6553600, m); };
+  const char* missingField;
+  const auto parse = [&](const std::string& json) { return !parseManifest(json, 6553600, m, missingField); };
   TEST_ASSERT_TRUE(parse(manifestJson()));
   TEST_ASSERT_EQUAL_UINT32(4096, m.size);
   for (unsigned b : m.sha) TEST_ASSERT_EQUAL_HEX8(0xaa, b);
@@ -91,25 +125,36 @@ static void test_manifest_contract() {
   TEST_ASSERT_FALSE(parse(manifestJson("4096", std::string(64, 'z'))));
   TEST_ASSERT_FALSE(parse(manifestJson("4096", std::string(64, 'a'), "other")));
   TEST_ASSERT_FALSE(parse(manifestJson("4096", std::string(64, 'a'), "t_rgb_21", "merged")));
-  TEST_ASSERT_FALSE(parseManifest(manifestJson(), "v0.3.0", 6553600, m));
+  auto wrongVersion = manifestJson();
+  wrongVersion.replace(wrongVersion.find("v0.2.0"), 6, "v0.3.0");
+  TEST_ASSERT_EQUAL_STRING("Invalid manifest version", parseManifest(wrongVersion, 6553600, m, missingField));
+  TEST_ASSERT_EQUAL_STRING("Invalid manifest JSON", parseManifest("{", 6553600, m, missingField));
+  TEST_ASSERT_EQUAL_STRING("Update board mismatch", parseManifest(manifestJson("4096", std::string(64, 'a'), "other"), 6553600, m, missingField));
+  TEST_ASSERT_EQUAL_STRING("Invalid manifest SHA-256", parseManifest(manifestJson("4096", "bad"), 6553600, m, missingField));
   TEST_ASSERT_FALSE(parse("{}"));
   TEST_ASSERT_FALSE(parse(manifestJson().substr(1)));
   TEST_ASSERT_FALSE(parse(manifestJson() + std::string(2048, ' ')));
   auto missing = manifestJson();
   missing.erase(missing.find(",\"chip\""));
-  TEST_ASSERT_FALSE(parse(missing + '}'));
+  TEST_ASSERT_EQUAL_STRING("Manifest field missing", parseManifest(missing + '}', 6553600, m, missingField));
+  TEST_ASSERT_EQUAL_STRING("chip", missingField);
 }
 
 static void test_redirects_relative_absolute_and_limit() {
   char next[kMaxUrl + 1];
-  Redirects redirects;
-  TEST_ASSERT_TRUE(redirects.follow(kReleaseBase + "manifest.json", "https://objects.githubusercontent.com/a/file?q=x", next));
-  TEST_ASSERT_TRUE(redirects.follow("https://objects.githubusercontent.com/a/file?q=x", "next?q=y", next));
-  TEST_ASSERT_EQUAL_STRING("https://objects.githubusercontent.com/a/next?q=y", next);
-  TEST_ASSERT_TRUE(redirects.follow("https://objects.githubusercontent.com/a/next?q=y", "/asset?id=x", next));
-  TEST_ASSERT_EQUAL_STRING("https://objects.githubusercontent.com/asset?id=x", next);
-  TEST_ASSERT_TRUE(redirects.follow("https://objects.githubusercontent.com/asset?id=x", "?id=y", next));
-  TEST_ASSERT_FALSE(redirects.follow("https://objects.githubusercontent.com/asset?id=y", "/one-too-many", next));
+  for (auto location : {"/ahndwon/xbloom-xscreen/releases/download/v0.2.0/manifest.json",
+                        "https://github.com/ahndwon/xbloom-xscreen/releases/download/v0.2.0/manifest.json"}) {
+    Redirects redirects;
+    const auto tagged = kReleaseBase + "manifest.json";
+    TEST_ASSERT_TRUE(redirects.follow(kLatest, location, next));
+    TEST_ASSERT_EQUAL_STRING(tagged.c_str(), next);
+    TEST_ASSERT_TRUE(redirects.follow(tagged, "https://release-assets.githubusercontent.com/a/file?q=x", next));
+    TEST_ASSERT_TRUE(redirects.follow("https://release-assets.githubusercontent.com/a/file?q=x", "next?q=y", next));
+    TEST_ASSERT_EQUAL_STRING("https://release-assets.githubusercontent.com/a/next?q=y", next);
+    TEST_ASSERT_TRUE(redirects.follow("https://release-assets.githubusercontent.com/a/next?q=y", "/asset?id=x", next));
+    TEST_ASSERT_EQUAL_STRING("https://release-assets.githubusercontent.com/asset?id=x", next);
+    TEST_ASSERT_FALSE(redirects.follow("https://release-assets.githubusercontent.com/asset?id=x", "?id=y", next));
+  }
 }
 
 static void test_redirects_rejects_bad_locations_and_loops() {
@@ -323,7 +368,8 @@ static void test_update_credentials_and_wifi_have_zero_nvs_writes() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_semver);
-  RUN_TEST(test_release_assets);
+  RUN_TEST(test_real_manifest_and_firmware_url);
+  RUN_TEST(test_fragmented_http_bodies);
   RUN_TEST(test_manifest_contract);
   RUN_TEST(test_redirects_relative_absolute_and_limit);
   RUN_TEST(test_redirects_rejects_bad_locations_and_loops);
