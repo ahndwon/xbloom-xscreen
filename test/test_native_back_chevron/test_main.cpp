@@ -564,6 +564,50 @@ static void swipeBack() {
   advance(300);
 }
 
+static void assertInsidePageDisk(const lv_area_t& bounds, const char* context) {
+  for (int x : {int(bounds.x1), int(bounds.x2)})
+    for (int y : {int(bounds.y1), int(bounds.y2)})
+      TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 236.0, context);
+}
+
+static lv_obj_t* checkListPageLayout(const char* titleText) {
+  lv_obj_t* title = labelObj(ui::g_screen, titleText);
+  TEST_ASSERT_NOT_NULL_MESSAGE(title, titleText);
+  TEST_ASSERT_EQUAL_PTR(ui::g_screen, lv_obj_get_parent(title));
+  lv_area_t a;
+  lv_obj_get_coords(title, &a);
+  TEST_ASSERT_INT_WITHIN(4, 37, a.y1);
+  assertInsidePageDisk(a, titleText);
+
+  lv_obj_t* list = lv_obj_get_child(ui::g_screen, 1);
+  TEST_ASSERT_NOT_NULL(list);
+  lv_area_t viewport;
+  lv_obj_get_coords(list, &viewport);
+  TEST_ASSERT_GREATER_THAN(a.y2, viewport.y1);
+  TEST_ASSERT_LESS_OR_EQUAL(76, viewport.y1);
+  TEST_ASSERT_GREATER_OR_EQUAL(404, lv_area_get_height(&viewport));
+  TEST_ASSERT_EQUAL(479, viewport.y2);
+  TEST_ASSERT_GREATER_THAN(ui::kBackChevronX + ui::kBackChevronW, viewport.x1);
+  TEST_ASSERT_LESS_THAN(240 + ui::kScrollArcR - ui::kScrollArcW, viewport.x2);
+  return list;
+}
+
+static void checkLastListRow(lv_obj_t* list, const char* context) {
+  const auto remaining = lv_obj_get_scroll_bottom(list);
+  if (remaining > 0) {
+    lv_obj_scroll_to_y(list, lv_obj_get_scroll_y(list) + remaining, LV_ANIM_OFF);
+    TEST_ASSERT_EQUAL(0, lv_obj_get_scroll_bottom(list));
+  }
+  lv_obj_t* last = lv_obj_get_child(list, -1);
+  TEST_ASSERT_NOT_NULL(last);
+  lv_area_t viewport, row;
+  lv_obj_get_coords(list, &viewport);
+  lv_obj_get_coords(last, &row);
+  TEST_ASSERT_GREATER_OR_EQUAL(viewport.y1, row.y1);
+  TEST_ASSERT_LESS_THAN(viewport.y2 - 60, row.y2);
+  assertInsidePageDisk(row, context);
+}
+
 static void test_settings_pages_navigation_and_render() {
   using ui::Scr;
   const struct {
@@ -586,7 +630,8 @@ static void test_settings_pages_navigation_and_render() {
     const bool ko = lang == i18n::Lang::Ko;
     const char* suffix = ko ? "_ko" : "_en";
     build(Scr::Settings);
-    TEST_ASSERT_TRUE(labelIs(ui::g_screen, ko ? "설정" : "SETTINGS"));
+    const char* settingsTitle = ko ? "설정" : "SETTINGS";
+    checkLastListRow(checkListPageLayout(settingsTitle), settingsTitle);
     dump((std::string("settings") + suffix).c_str());
     for (const auto& page : pages) {
       const char* title = ko ? page.ko : page.en;
@@ -602,16 +647,36 @@ static void test_settings_pages_navigation_and_render() {
       TEST_ASSERT_EQUAL(nav + 1, ui::g_nav.size());
       TEST_ASSERT_EQUAL(int(page.screen), int(ui::g_nav.back()));
       build(page.screen);
-      TEST_ASSERT_TRUE(labelIs(ui::g_screen, title));
+      auto* list = checkListPageLayout(title);
       dump((std::string(page.file) + suffix).c_str());
       int backs = ui::g_backs;
       tapAt(16, 240);
       TEST_ASSERT_EQUAL(backs + 1, ui::g_backs);
       swipeBack();
       TEST_ASSERT_EQUAL_MESSAGE(backs + 2, ui::g_backs, title);
+      if (page.screen == Scr::SettingsMore)
+        TEST_ASSERT_GREATER_THAN(0, lv_obj_get_scroll_bottom(list));
+      checkLastListRow(list, title);
+      if (ko && page.screen == Scr::SettingsMore) dump("settings_more_scrolled_ko");
       build(Scr::Settings);
     }
   }
+}
+
+static void test_machine_status_list_layout() {
+  ui::g.m = {};
+  ui::g.m.link = LinkUi::Ready;
+  ui::g.m.info.valid = true;
+  for (auto lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    g_lang = lang;
+    const char* title = i18n::tr("MACHINE STATUS");
+    build(ui::Scr::Status);
+    auto* list = checkListPageLayout(title);
+    TEST_ASSERT_GREATER_THAN(0, lv_obj_get_scroll_bottom(list));
+    checkLastListRow(list, title);
+  }
+  ui::g.m = {};
+  g_lang = i18n::Lang::Ko;
 }
 
 static void pressLabel(const char* label, unsigned duration) {
@@ -799,6 +864,7 @@ int main(int, char**) {
   RUN_TEST(test_back_cancels_armed_screens);
   RUN_TEST(test_user_disconnect_screens);
   RUN_TEST(test_settings_pages_navigation_and_render);
+  RUN_TEST(test_machine_status_list_layout);
   RUN_TEST(test_settings_existing_controls);
   RUN_TEST(test_release_update_settings_and_confirmation);
   return UNITY_END();

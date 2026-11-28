@@ -216,6 +216,35 @@ void update() {
 }
 }  // namespace homes
 
+namespace {
+void listPageTitle(lv_obj_t* scr, const char* text, lv_color_t color) {
+  auto* title = micro(scr, text, color);
+  const auto metrics = cardTextMetrics(theme::dotoLabel());
+  lv_obj_set_style_pad_top(title, metrics.padTop, 0);
+  lv_obj_set_style_pad_bottom(title, metrics.padBottom, 0);
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, theme::scale(36));
+}
+
+lv_obj_t* listPageBody(lv_obj_t* scr, int width, int gap, int topPad) {
+  constexpr int top = theme::scale(70);
+  auto* list = lv_obj_create(scr);
+  lv_obj_remove_style_all(list);
+  lv_obj_set_size(list, theme::scale(width), XB_LCD_H - top);
+  lv_obj_align(list, LV_ALIGN_TOP_MID, 0, top);
+  lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(list, theme::scale(gap), 0);
+  lv_obj_set_style_pad_top(list, theme::scale(topPad), 0);
+  // The bezel shapes the bottom. At the end of the scroll, even a 320 px row
+  // fits wholly inside the disk, clear of the rim.
+  lv_obj_set_style_pad_bottom(list, theme::scale(80), 0);
+  lv_obj_set_scroll_dir(list, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_clear_flag(list, LV_OBJ_FLAG_SCROLL_ELASTIC);
+  return list;
+}
+}  // namespace
+
 // ======================================================================== Status
 namespace status {
 lv_obj_t* s_list;
@@ -245,8 +274,6 @@ void refresh(lv_event_t*) {
 void fill() {
   lv_obj_clean(s_list);
   char v[96];
-  lv_obj_t* t = micro(s_list, "MACHINE STATUS", theme::text());
-  (void)t;
   snprintf(v, sizeof v, "%s  RSSI %d  MTU %u", g.m.link == LinkUi::Ready ? "Ready" : stateWord(), g.m.rssi, g.m.mtu);
   row("LINK", v, g.m.link == LinkUi::Ready ? theme::success() : theme::warn());
   if (g.m.machineName[0]) row("NAME", g.m.machineName, theme::text());
@@ -294,26 +321,21 @@ void fill() {
     snprintf(v, sizeof v, "0x%04X %s", rx[i].code, hex);
     row(i == 0 ? "FRAMES" : "", v, theme::dim());
   }
-  lv_obj_t* p = pill(s_list, "REFRESH", theme::text(), theme::onAccent(), 200, 64, refresh, nullptr);
-  (void)p;
+  pill(s_list, "REFRESH", theme::text(), theme::onAccent(), 200, 64, refresh, nullptr);
   lv_obj_t* cap = label(s_list, "reads machine info; the machine beeps", theme::sans20(), theme::dim());
-  (void)cap;
-  box(s_list, 10, 80);
+  lv_obj_set_width(cap, theme::scale(320));
+  lv_label_set_long_mode(cap, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(cap, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_update_layout(s_list);
   scrollArcRefresh(s_arc);
 }
 
 void build(lv_obj_t* scr) {
-  s_list = lv_obj_create(scr);
-  lv_obj_add_event_cb(s_list, [](lv_event_t*) { s_list = nullptr; }, LV_EVENT_DELETE, nullptr);
-  lv_obj_remove_style_all(s_list);
-  lv_obj_set_size(s_list, theme::scale(340), theme::scale(400));
-  lv_obj_center(s_list);
-  lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(s_list, 4, 0);
-  lv_obj_set_style_pad_top(s_list, 40, 0);
-  lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
+  listPageTitle(scr, "MACHINE STATUS", theme::text());
+  s_list = listPageBody(scr, 340, 4, 10);
+  lv_obj_add_event_cb(s_list, [](lv_event_t* e) {
+    if (s_list == lv_event_get_target(e)) s_list = nullptr;
+  }, LV_EVENT_DELETE, nullptr);
   s_arc = scrollArc(scr, s_list);
   fill();
   s_built = millis();
@@ -624,7 +646,7 @@ void network() {
   text(g.n.wifi == WifiUi::Up ? "connected" : g.n.haveWifiCreds ? "saved (off when idle)" : "not set up", theme::text());
   action("SET UP WITH PHONE", toSetup);
   action("USE KEYBOARD", toKeyboard);
-  if (g.n.haveWifiCreds) holdButton(s_list, "FORGET WI-FI", 1500, forgetWifiFire, nullptr);
+  if (g.n.haveWifiCreds) holdButton(s_list, "FORGET WI-FI", 1500, forgetWifiFire, nullptr, theme::dim());
   section("XBLOOM ACCOUNT");
   if (g.n.loggedIn) {
     text(g.n.emailMasked, theme::text());
@@ -638,7 +660,7 @@ void network() {
     }
     if (g.n.lastErrText[0]) text(g.n.lastErrText, theme::danger());
     action(g.n.syncing ? "SYNCING..." : "SYNC NOW", sync);
-    holdButton(s_list, "LOG OUT", 1500, logoutFire, nullptr);
+    holdButton(s_list, "LOG OUT", 1500, logoutFire, nullptr, theme::dim());
   } else {
     text("Not logged in. Built-in samples, share links and recipe JSON still work.", theme::dim());
   }
@@ -690,7 +712,7 @@ void more() {
   const settings::Ui u = settings::ui();
   char v[96];
   section("MACHINE");
-  auto* forget = holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr, theme::dangerFaint());
+  auto* forget = holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr, theme::dim());
   lv_obj_set_width(forget, theme::scale(244));
   section("ABOUT");
   snprintf(v, sizeof v, "Touch controller: %s", hal::touchModelName());
@@ -714,7 +736,7 @@ void more() {
   section("SHOW ORIGINAL-MODEL RECIPES (VIEW ONLY)");
   segmented(kOnOff, 2, u.showOriginal ? 1 : 0, onOriginal);
   section("DANGER");
-  holdButton(s_list, "FORGET EVERYTHING", 3000, forgetAllFire, nullptr, theme::dangerFaint());
+  holdButton(s_list, "FORGET EVERYTHING", 3000, forgetAllFire, nullptr, theme::dim());
 }
 
 void rebuild() {
@@ -746,27 +768,16 @@ void build(lv_obj_t* scr, Scr page) {
   s_page = page;
   for (const auto& entry : kPages) {
     if (entry.screen == page) {
-      auto* title = micro(scr, entry.title, theme::dim());
-      lv_obj_align(title, LV_ALIGN_TOP_MID, 0, theme::scale(69));
+      listPageTitle(scr, entry.title, theme::dim());
       break;
     }
   }
   const bool menu = page == Scr::Settings;
-  s_list = lv_obj_create(scr);
+  s_list = listPageBody(scr, 324, menu ? 10 : 12,
+                        menu ? 16 : page == Scr::SettingsMachine ? 32 : 10);
   lv_obj_add_event_cb(s_list, [](lv_event_t* e) {
     if (s_list == lv_event_get_target(e)) s_list = nullptr;
   }, LV_EVENT_DELETE, nullptr);
-  lv_obj_remove_style_all(s_list);
-  lv_obj_set_size(s_list, theme::scale(324), theme::scale(menu ? 290 : 280));
-  lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, theme::scale(menu ? 112 : 104));
-  lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-  lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(s_list, theme::scale(menu ? 10 : 12), 0);
-  lv_obj_set_style_pad_top(s_list, theme::scale(page == Scr::SettingsMachine ? 32 : 4), 0);
-  lv_obj_set_style_pad_bottom(s_list, theme::scale(8), 0);
-  lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
-  lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
-  lv_obj_clear_flag(s_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
   if (menu) lv_obj_clear_flag(s_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
   s_arc = menu ? nullptr : scrollArc(scr, s_list);
   rebuild();
