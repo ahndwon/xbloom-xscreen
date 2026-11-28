@@ -13,6 +13,7 @@
 #include "net/recipe_store.h"
 #include "xb_codes.h"
 #include "xb_linkwatch.h"
+#include "xb_userpause.h"
 #include "xb_machine_fsm.h"
 
 namespace machine {
@@ -247,7 +248,16 @@ void task(void*) {
   s_link.begin(g_q.bleRx);
 
   bool want = true;
+  static xb::UserPause pause;  // XS-11: RAM only - every boot starts unpaused
   uint32_t nextAttempt = 0, backoff = 2000, lastSnap = 0, seenOverflow = 0;
+  // XS-11: resume after a user pause - the normal scan / connect / backoff path, at once.
+  auto resumeLink = [&](const char* why) {
+    Serial.printf("[ble] user reconnect (%s): pause cleared, scanning\n", why);
+    want = true;
+    nextAttempt = millis();
+    backoff = 2000;
+    s_reconnecting = true;
+  };
   // Drop the link now and let the normal path reconnect at once (scan, connect, 8100, state).
   auto forceReconnect = [&](const char* why) {
     Serial.printf("[ble] reconnect start: %s - dropping the link\n", why);
@@ -355,24 +365,27 @@ void task(void*) {
         // then the attempt below reconnects with the usual backoff.
         fsm.onLinkDown(now);
         s_watch.reset();
-        Serial.printf("[ble] link down: machine state cleared, reconnecting (next attempt in %ld ms)\n",
-                      long(int32_t(nextAttempt - now) > 0 ? int32_t(nextAttempt - now) : 0));
+        if (pause.paused()) Serial.println("[ble] link down: machine state cleared, paused by the user - not reconnecting");
+        else
+          Serial.printf("[ble] link down: machine state cleared, reconnecting (next attempt in %ld ms)\n",
+                        long(int32_t(nextAttempt - now) > 0 ? int32_t(nextAttempt - now) : 0));
       }
       // No BLE scan/connect while the setup portal is up: the scan starves the SoftAP (coex) and
       // phones then report "not connected to the internet" for 192.168.4.1.
       const bool due = int32_t(now - nextAttempt) >= 0;
-      if (!(want && due && !radio::tlsActive() && !radio::portalUp())) {
+      if (!(pause.mayScan(want) && due && !radio::tlsActive() && !radio::portalUp())) {
         // Why no attempt right now (once per 5 s at most, and only when the reason changes or repeats).
         static uint32_t lastWhy = 0;
         if (now - lastWhy >= 5000) {
           lastWhy = now;
-          if (!want) Serial.println("[ble] idle: disconnected on request (Connect to resume)");
+          if (pause.paused()) Serial.println("[ble] paused by the user: no scan (Settings RECONNECT / Home pull-down to resume)");
+          else if (!want) Serial.println("[ble] idle: disconnected on request (Connect to resume)");
           else if (radio::portalUp()) Serial.println("[ble] waiting: setup portal is open");
           else if (radio::tlsActive()) Serial.println("[ble] waiting: cloud request in progress");
           else Serial.printf("[ble] waiting: retry in %lu ms (failures %d)\n", (unsigned long)(nextAttempt - now), failures);
         }
       }
-      if (want && due && !radio::tlsActive() && !radio::portalUp()) {
+      if (pause.mayScan(want) && due && !radio::tlsActive() && !radio::portalUp()) {
         s_linkUi = LinkUi::Scanning;
         char mac[24] = {0}, got[24] = {0};
         uint8_t type = 0, gotType = 0;
@@ -407,6 +420,8 @@ void task(void*) {
           ++failures;
           if (found && failures % 3 == 0) s_link.restartStack();  // never a silent reboot mid-brew
         }
+      } else if (pause.paused()) {
+        s_linkUi = LinkUi::Paused;
       } else if (!want) {
         s_linkUi = LinkUi::Off;
       }
@@ -431,8 +446,50 @@ void task(void*) {
     while (xQueueReceive(g_q.machineCmd, &c, 0) == pdTRUE) {
       now = millis();
       switch (c.type) {
-        case MachineCmdType::Connect: want = true; nextAttempt = now; backoff = 2000; break;
+        case MachineCmdType::Connect:  // system: portal / web setup / OTA window closed
+          if (pause.on(xb::UserPause::Cmd::SystemConnect) == xb::UserPause::Act::StayPaused) {
+            Serial.println("[ble] system reconnect ignored: paused by the user");
+            break;
+          }
+          want = true; nextAttempt = now; backoff = 2000;
+          break;
+        case MachineCmdType::UserDisconnect: {
+          const bool staging = fsm.loadState() != xb::LoadState::None && fsm.loadState() != xb::LoadState::Armed &&
+                               fsm.loadState() != xb::LoadState::Brewing;
+          switch (pause.on(xb::UserPause::Cmd::Disconnect, staging)) {
+            case xb::UserPause::Act::RefusedStaging:
+              Serial.println("[ble] user disconnect refused: a recipe is being sent");
+              postAppEvent(AppEvtType::Busy, 0, 0, "Wait for the send to finish");
+              break;
+            case xb::UserPause::Act::DropLink: {
+              Serial.println("[ble] user disconnect: link dropped, auto-reconnect paused");
+              const bool armed = fsm.loadState() == xb::LoadState::Armed ||
+                                 (fsm.stateKnown() && fsm.state() == xb::ST_ARMED && !fsm.tracker().view(now).active);
+              if (armed) Serial.println("[ble] user disconnect: armed recipe left on the machine, no cancel");
+              if (s_pending) {
+                s_pending = false;
+                Serial.println("[machine] pre-send: dropped (user disconnect) - nothing sent");
+              }
+              s_reconnecting = false;
+              s_refreshPending = false;
+              s_watch.reset();
+              s_link.disconnect();  // no frame of any kind first
+              s_linkUi = LinkUi::Paused;
+              break;
+            }
+            default: break;  // already paused
+          }
+          break;
+        }
+        case MachineCmdType::UserReconnect:
+          if (pause.on(xb::UserPause::Cmd::Reconnect) == xb::UserPause::Act::Resume) resumeLink("settings");
+          else { want = true; nextAttempt = now; backoff = 2000; }  // long-press: reconnect as before
+          break;
         case MachineCmdType::Refresh:
+          if (pause.on(xb::UserPause::Cmd::Refresh) == xb::UserPause::Act::Resume) {
+            resumeLink("pull-down");  // a pull while paused means "reconnect"
+            break;
+          }
           // Home pull-down. Doubles as the field check of the reconnect path: the log shows
           // "refresh (pull-down)", "reconnect start", "reconnect: link up", "refresh: done".
           if (fsm.loadState() != xb::LoadState::None || fsm.tracker().view(now).active) {
@@ -449,6 +506,7 @@ void task(void*) {
           break;
         case MachineCmdType::Disconnect: want = false; s_link.disconnect(); break;
         case MachineCmdType::Forget:
+          if (pause.on(xb::UserPause::Cmd::Forget) == xb::UserPause::Act::Resume) resumeLink("forget / re-pair");
           settings::forgetMachine();
           s_link.disconnect();
           want = true;
@@ -456,6 +514,10 @@ void task(void*) {
           break;
         case MachineCmdType::RefreshInfo: fsm.requestRefreshInfo(now); break;
         case MachineCmdType::LeaveCancel: {
+          if (pause.on(xb::UserPause::Cmd::LeaveCancel) == xb::UserPause::Act::Ignore) {
+            Serial.println("[machine] leave-cancel: paused by the user (no link) - nothing sent, no scan");
+            break;
+          }
           if (s_pending) {  // a SEND still held for the link / a woken machine: drop it
             s_pending = false;
             Serial.println("[machine] leave-cancel: held SEND dropped - nothing sent");
@@ -503,6 +565,13 @@ void task(void*) {
           break;
         case MachineCmdType::Cancel: fsm.requestCancel(now); break;  // user-initiated only
         case MachineCmdType::LoadRecipe: {
+          if (pause.on(c.replace ? xb::UserPause::Cmd::Replace : xb::UserPause::Cmd::Send) ==
+              xb::UserPause::Act::ReconnectFirst) {
+            Serial.printf("[machine] %s %u refused: disconnected by the user - reconnect first (nothing sent)\n",
+                          c.replace ? "replace" : "send", unsigned(c.recipeId));
+            postAppEvent(AppEvtType::Busy, 6, 0, "Reconnect first");
+            break;
+          }
           xb::Recipe r;
           if (!store::byId(c.recipeId, r)) {
             postAppEvent(AppEvtType::LoadFailed, uint8_t(xb::LoadFail::Unsendable));
@@ -680,10 +749,10 @@ void task(void*) {
       // XS-5: link down / session starting / a sleeping machine's stale state are recovered by the
       // SEND itself (pre-send connect / wake), so SEND stays available for them.
       // XS-7: also a Recoverable state (standby 0x0A, brew-done 0x24, undocumented ...)
-      const bool recoverable = want && !s_pending &&
+      const bool recoverable = pause.mayScan(want) && !s_pending &&
                                xb::sendRecoverable(why, fsm.stateKnown(), fsm.state(), fsm.asleep(),
                                                    fsm.tracker().view(now).active);
-      s.canLoad = (can || recoverable) && !s_pending && !radio::portalUp();
+      s.canLoad = (can || recoverable) && !s_pending && !radio::portalUp() && !pause.paused();
       s.loadBlock = uint8_t(s_pending ? xb::LoadFail::Busy : why);
       s.canCancel = fsm.canCancel();
       s.load = fsm.loadState();
@@ -707,8 +776,10 @@ void task(void*) {
       s.reconnecting = s_reconnecting || s_watch.stale();
       s.preparingSend = s_pending;
       s.rxAgeMs = fsm.lastRxAt() ? now - fsm.lastRxAt() : 0;
-      s.canOverride = fsm.canOverride() && !s_pending && !radio::portalUp();
+      s.canOverride = fsm.canOverride() && !s_pending && !radio::portalUp() && !pause.paused();
       s.overriding = fsm.overriding();
+      s.userPaused = pause.paused();
+      if (s.userPaused && !s_link.connected()) s.link = LinkUi::Paused;
       xQueueOverwrite(g_q.machineSnap, &s);
     }
     for (size_t i = 0; i < nev; ++i) {

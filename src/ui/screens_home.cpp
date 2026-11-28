@@ -84,8 +84,8 @@ void swipe(lv_event_t*) {
 
 void toStatus(lv_event_t*) { go(Scr::Status); }
 void toSettings(lv_event_t*) { go(Scr::Settings); }
-void reconnect(lv_event_t*) {
-  postMachine(MachineCmdType::Connect);
+void reconnect(lv_event_t*) {  // long-press: a user reconnect (also ends an XS-11 pause)
+  postMachine(MachineCmdType::UserReconnect);
   toast("Reconnecting...");
 }
 void banner(lv_event_t*) {
@@ -174,7 +174,8 @@ void update() {
     case LinkUi::NotFound: c = theme::dangerFaint(); break;
     case LinkUi::Unsupported:
     case LinkUi::NoStatus: c = theme::danger(); break;
-    case LinkUi::Off: c = theme::muted(); break;
+    case LinkUi::Off:
+    case LinkUi::Paused: c = theme::muted(); break;
     default: break;
   }
   dotIconSet(s_icon, Icon::Machine, c);
@@ -188,6 +189,8 @@ void update() {
   } else if (g.m.link == LinkUi::NotFound) {
     snprintf(sub, sizeof sub, "Close the xBloom app on your phone");
   }
+  // XS-11: paused by the user - the pull-down (and long-press) is the way back
+  if (g.m.userPaused) snprintf(sub, sizeof sub, "Pull down to reconnect");
   setText(s_sub, sub);
   dotIconSet(s_wifi, Icon::Wifi, g.n.wifi == WifiUi::Up || g.n.wifi == WifiUi::Portal ? theme::text()
                                  : g.n.haveWifiCreds ? theme::dim() : theme::muted());
@@ -335,7 +338,7 @@ lv_obj_t* s_arc;
 // Values the last rebuild rendered; a change (web setup on/off, PIN exchanged or expired, Wi-Fi,
 // account) rebuilds in place keeping the scroll position (review #23).
 struct Shown {
-  bool webSetup, loggedIn, syncing;
+  bool webSetup, loggedIn, syncing, userPaused;
   WifiUi wifi;
   char pin[7], ip[16];
 } s_shown;
@@ -343,12 +346,14 @@ void remember() {
   s_shown.webSetup = g.n.webSetup;
   s_shown.loggedIn = g.n.loggedIn;
   s_shown.syncing = g.n.syncing;
+  s_shown.userPaused = g.m.userPaused;
   s_shown.wifi = g.n.wifi;
   strlcpy(s_shown.pin, g.n.webPin, sizeof s_shown.pin);
   strlcpy(s_shown.ip, g.n.staIp, sizeof s_shown.ip);
 }
 bool changed() {
   return s_shown.webSetup != g.n.webSetup || s_shown.loggedIn != g.n.loggedIn || s_shown.syncing != g.n.syncing ||
+         s_shown.userPaused != g.m.userPaused ||
          s_shown.wifi != g.n.wifi || strcmp(s_shown.pin, g.n.webPin) || strcmp(s_shown.ip, g.n.staIp);
 }
 
@@ -529,6 +534,12 @@ void forgetWifiFire(void*) {
   postNet(NetCmdType::ForgetWifi);
   toast("Wi-Fi forgotten");
 }
+// XS-11: let the official phone app take the machine's single BLE link (RAM: a restart reconnects)
+void onMachineLink(lv_event_t* e) {
+  const bool reconnect = intptr_t(lv_event_get_user_data(e)) == 1;
+  postMachine(reconnect ? MachineCmdType::UserReconnect : MachineCmdType::UserDisconnect);
+  if (reconnect) toast("Reconnecting...");
+}
 void forgetMachineFire(void*) {
   postMachine(MachineCmdType::Forget);
   toast("Searching for a machine...");
@@ -592,6 +603,15 @@ void rebuild() {
   text("Update from the Mac over Wi-Fi (tools/xb-ota-push.py).", theme::dim());
   outlinePill(s_list, "OPEN UPDATE WINDOW", theme::dim(), 260, 64, toOta, nullptr);
   section("MACHINE");
+  if (g.m.userPaused) {
+    text("DISCONNECTED", theme::text());
+    text("The xBloom app on your phone can connect now. A restart reconnects.", theme::dim());
+    pill(s_list, "RECONNECT", theme::text(), theme::onAccent(), 260, 64, onMachineLink, reinterpret_cast<void*>(1));
+  } else {
+    text(g.m.link == LinkUi::Ready ? "connected" : stateWord(), theme::text());
+    text("Disconnect so the xBloom app on your phone can connect.", theme::dim());
+    outlinePill(s_list, "DISCONNECT MACHINE", theme::dim(), 260, 64, onMachineLink, nullptr);
+  }
   holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr);
   section("BRIGHTNESS");
   stepper(kStepBright);

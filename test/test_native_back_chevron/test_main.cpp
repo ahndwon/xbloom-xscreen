@@ -112,7 +112,11 @@ size_t rxLog(RxLogEntry*, size_t) { return 0; }
 }  // namespace machine
 
 bool postNet(NetCmdType, const char*) { return true; }
-bool postMachine(MachineCmdType, uint32_t, bool, uint32_t, bool, bool) { return true; }
+static std::vector<MachineCmdType> g_mcmds;  // commands posted to the machine task (XS-11 checks)
+bool postMachine(MachineCmdType t, uint32_t, bool, uint32_t, bool, bool) {
+  g_mcmds.push_back(t);
+  return true;
+}
 
 namespace ui {
 State g;
@@ -131,7 +135,7 @@ bool loadRecipe(uint32_t) { return true; }
 void fmtRatio(char* out, size_t n, uint32_t ml, uint8_t dose) { snprintf(out, n, "1:%u", dose ? unsigned(ml / dose) : 0u); }
 lv_color_t recipeAccent(const xb::Recipe&) { return theme::accentSoft(); }
 const char* cupName(uint8_t c) { return c == 1 ? "XPOD" : c == 2 ? "OMNI" : c == 3 ? "OTHER" : c == 4 ? "TEA" : "?"; }
-const char* stateWord() { return "READY"; }
+const char* stateWord() { return g.m.link == LinkUi::Paused ? "DISCONNECTED" : "READY"; }  // as ui_task.cpp
 void fmtTime(char* out, size_t n, uint32_t ms, bool valid) {
   if (!valid) snprintf(out, n, "\xE2\x80\x93:\xE2\x80\x93\xE2\x80\x93");
   else snprintf(out, n, "%lu:%02lu", (unsigned long)(ms / 60000), (unsigned long)(ms / 1000 % 60));
@@ -193,7 +197,7 @@ static void tapAt(int x, int y) {
 }
 
 static const char* const kNames[] = {"boot", "setup", "keyboard", "home", "recipes", "detail", "approve",
-                                     "brew", "done", "status", "settings", "cats", "replace"};
+                                     "brew", "done", "status", "settings", "cats", "replace", "ota"};
 constexpr int kScreens = int(sizeof kNames / sizeof kNames[0]);
 
 // As ui_task load(): a fresh screen, the screen's own build, then the shared chevron on top.
@@ -440,6 +444,105 @@ static void test_back_cancels_armed_screens() {
   TEST_ASSERT_FALSE(ui::backCancelsArmed(Scr::Home));
 }
 
+// ---------------------------------------------------------------- XS-11 user disconnect
+static lv_obj_t* labelObj(lv_obj_t* o, const char* t) {
+  if (lv_obj_check_type(o, &lv_label_class) && !std::strcmp(lv_label_get_text(o), t)) return o;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); ++i)
+    if (lv_obj_t* f = labelObj(lv_obj_get_child(o, i), t)) return f;
+  return nullptr;
+}
+static int countCmd(MachineCmdType t) {
+  int n = 0;
+  for (auto c : g_mcmds) n += c == t;
+  return n;
+}
+static void showInList(lv_obj_t* l) {  // scroll the Settings list so `l` sits mid-panel
+  lv_obj_t* p = lv_obj_get_parent(l);
+  while (p && !(lv_obj_get_scroll_dir(p) & LV_DIR_VER && lv_obj_has_flag(p, LV_OBJ_FLAG_SCROLLABLE))) p = lv_obj_get_parent(p);
+  if (!p) return;
+  lv_obj_update_layout(p);
+  lv_area_t a, pa;
+  lv_obj_get_coords(l, &a);
+  lv_obj_get_coords(p, &pa);
+  lv_obj_scroll_by(p, 0, (pa.y1 + pa.y2) / 2 - (a.y1 + a.y2) / 2 - 40, LV_ANIM_OFF);
+  lv_refr_now(nullptr);
+}
+
+// Settings MACHINE: DISCONNECT MACHINE while connected, DISCONNECTED + RECONNECT while paused; Home
+// and Status say DISCONNECTED (never a stale READY / RECONNECTING); Detail's primary pill becomes
+// RECONNECT and posts a reconnect, never a LoadRecipe.
+static void test_user_disconnect_screens() {
+  fixture();
+  for (i18n::Lang lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    const bool ko = lang == i18n::Lang::Ko;
+    g_lang = lang;
+    const char* sfx = ko ? "_ko" : "_en";
+    // connected
+    ui::g.m = MachineSnapshot();
+    ui::g.m.link = LinkUi::Ready;
+    ui::g.m.stateKnown = true;
+    ui::g.m.state = 0x01;
+    ui::g.m.canLoad = true;
+    g_mcmds.clear();
+    build(ui::Scr::Settings);
+    const char* disc = ko ? "\xEB\xA8\xB8\xEC\x8B\xA0 \xEC\x97\xB0\xEA\xB2\xB0 \xED\x95\xB4\xEC\xA0\x9C" : "DISCONNECT MACHINE";
+    lv_obj_t* dl = labelObj(ui::g_screen, disc);
+    TEST_ASSERT_NOT_NULL_MESSAGE(dl, "DISCONNECT MACHINE in Settings");
+    showInList(dl);
+    dump((std::string("settings_ble") + sfx).c_str());
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, disc));
+    TEST_ASSERT_EQUAL(1, countCmd(MachineCmdType::UserDisconnect));
+    // paused
+    ui::g.m = MachineSnapshot();
+    ui::g.m.link = LinkUi::Paused;
+    ui::g.m.userPaused = true;
+    build(ui::Scr::Settings);
+    const char* off = ko ? "\xEC\x97\xB0\xEA\xB2\xB0 \xED\x95\xB4\xEC\xA0\x9C\xEB\x90\xA8" : "DISCONNECTED";  // 연결 해제됨
+    const char* rec = ko ? "\xEB\x8B\xA4\xEC\x8B\x9C \xEC\x97\xB0\xEA\xB2\xB0" : "RECONNECT";              // 다시 연결
+    TEST_ASSERT_NOT_NULL(labelObj(ui::g_screen, off));
+    lv_obj_t* rl = labelObj(ui::g_screen, rec);
+    TEST_ASSERT_NOT_NULL_MESSAGE(rl, "RECONNECT in Settings");
+    TEST_ASSERT_NULL(labelObj(ui::g_screen, disc));
+    showInList(rl);
+    dump((std::string("settings_ble_off") + sfx).c_str());
+    g_mcmds.clear();
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, rec));
+    TEST_ASSERT_EQUAL(1, countCmd(MachineCmdType::UserReconnect));
+    // Home: the word and the way back; a long-press is a user reconnect
+    build(ui::Scr::Home);
+    ui::ops(ui::Scr::Home).update();
+    lv_refr_now(nullptr);
+    lv_obj_t* word = labelObj(ui::g_screen, off);
+    TEST_ASSERT_NOT_NULL_MESSAGE(word, "Home shows DISCONNECTED");
+    TEST_ASSERT_NOT_NULL(labelObj(ui::g_screen, ko ? "\xEC\x95\x84\xEB\x9E\x98\xEB\xA1\x9C \xEB\x8B\xB9\xEA\xB2\xA8 "
+                                                     "\xEB\x8B\xA4\xEC\x8B\x9C \xEC\x97\xB0\xEA\xB2\xB0"
+                                                   : "Pull down to reconnect"));  // 아래로 당겨 다시 연결
+    dump((std::string("home_ble_off") + sfx).c_str());
+    g_mcmds.clear();
+    lv_event_send(lv_obj_get_parent(word), LV_EVENT_LONG_PRESSED, nullptr);
+    TEST_ASSERT_EQUAL(1, countCmd(MachineCmdType::UserReconnect));
+    TEST_ASSERT_EQUAL(0, countCmd(MachineCmdType::Connect));  // never the system reconnect
+    // Status
+    build(ui::Scr::Status);
+    if (ko) dump("status_ble_off_ko");
+    // Detail: RECONNECT instead of SEND, "Reconnect first", no LoadRecipe from a tap
+    build(ui::Scr::Detail);
+    ui::ops(ui::Scr::Detail).update();
+    lv_refr_now(nullptr);
+    TEST_ASSERT_NOT_NULL_MESSAGE(labelObj(ui::g_screen, rec), "Detail pill reads RECONNECT");
+    TEST_ASSERT_NOT_NULL(labelObj(ui::g_screen, ko ? "\xEB\xA8\xBC\xEC\xA0\x80 \xEB\x8B\xA4\xEC\x8B\x9C "
+                                                     "\xEC\x97\xB0\xEA\xB2\xB0\xED\x95\xB4 \xEC\xA3\xBC\xEC\x84\xB8\xEC\x9A\x94"
+                                                   : "Reconnect first"));  // 먼저 다시 연결해 주세요
+    if (ko) dump("detail_ble_off_ko");
+    g_mcmds.clear();
+    TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, rec));
+    TEST_ASSERT_EQUAL(1, countCmd(MachineCmdType::UserReconnect));
+    TEST_ASSERT_EQUAL(0, countCmd(MachineCmdType::LoadRecipe));
+  }
+  ui::g.m = MachineSnapshot();
+  g_lang = i18n::Lang::Ko;
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -463,5 +566,6 @@ int main(int, char**) {
   RUN_TEST(test_chevron_clear_of_rim);
   RUN_TEST(test_brew_rim_dump);
   RUN_TEST(test_back_cancels_armed_screens);
+  RUN_TEST(test_user_disconnect_screens);
   return UNITY_END();
 }

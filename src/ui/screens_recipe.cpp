@@ -486,6 +486,11 @@ void doSend(bool replace = false) {
 }
 
 void send(lv_event_t* e) {
+  if (g.m.userPaused) {  // XS-11: the pill reads RECONNECT - resume the link, then SEND again
+    postMachine(MachineCmdType::UserReconnect);
+    toast("Reconnecting...");
+    return;
+  }
   if (!xb::recipeSendable(g.recipe)) return;
   s_pendingNoGrind = lv_event_get_user_data(e) != nullptr;
   if (g.m.canOverride) {  // armed with a recipe that has not started: its own confirm screen
@@ -800,6 +805,7 @@ void update() {
   // XS-6: armed (0x1F) with a recipe that has not started - this one may replace it
   const bool replace = ok && g.m.canOverride;
   if (!ok) why = xb::unsendableText(g.recipe.unsendable);
+  else if (g.m.userPaused) why = "Reconnect first";  // XS-11: never resumed behind the user's back
   else if (replace) why = nullptr;
   else if (g.m.load != xb::LoadState::None) why = "MACHINE BUSY";
   else if (!g.m.canLoad) {
@@ -825,8 +831,11 @@ void update() {
     snprintf(whyBuf, sizeof whyBuf, i18n::tr("MACHINE NOT IDLE (%s)"), i18n::tr(sn));  // the state name too
     why = whyBuf;
   }
-  setText(lv_obj_get_child(s_send, 0), replace ? "REPLACE" : s_sendText);
-  setPillEnabled(s_send, why == nullptr);
+  // XS-11: while the user's pause holds, the primary pill is RECONNECT (one tap resumes the link;
+  // the user then taps SEND again); NO GRIND waits
+  const bool paused = ok && g.m.userPaused;
+  setText(lv_obj_get_child(s_send, 0), paused ? "RECONNECT" : replace ? "REPLACE" : s_sendText);
+  setPillEnabled(s_send, why == nullptr || paused);
   if (s_noGrind) setPillEnabled(s_noGrind, why == nullptr);
   setText(s_reason, why ? why : "");
 }

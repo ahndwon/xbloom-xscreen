@@ -385,6 +385,7 @@ const char* stateWord() {
     case LinkUi::NotFound: return "NOT FOUND";
     case LinkUi::Unsupported: return "LINK TOO SMALL";
     case LinkUi::NoStatus: return "NO STATUS CHANNEL";
+    case LinkUi::Paused: return "DISCONNECTED";  // XS-11: never a stale IDLE / RECONNECTING
     case LinkUi::Ready: break;
   }
   if (g.m.reconnecting) return "RECONNECTING";  // stale link: never a cached IDLE

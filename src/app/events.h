@@ -14,8 +14,10 @@
 // Refresh: Home pull-down - drop the link if it is up and reconnect (scan, connect, 8100, state).
 // LeaveCancel (XS-6 follow-up 2): the user navigated back from detail / progress - cancel OUR
 // armed, unstarted recipe (or abort our load before it arms); never a running / paused brew.
+// Connect: a SYSTEM reconnect (setup portal / OTA window closed) - never clears a user pause.
+// UserDisconnect / UserReconnect (XS-11, xb_userpause.h): the user's pause for the phone app.
 enum class MachineCmdType : uint8_t { Connect, Disconnect, LoadRecipe, Cancel, RefreshInfo, Forget, Acknowledge, Refresh,
-                                      LeaveCancel };
+                                      LeaveCancel, UserDisconnect, UserReconnect };
 struct MachineCmd {
   MachineCmdType type;
   uint32_t recipeId;  // LoadRecipe
@@ -52,7 +54,8 @@ struct AppEvent {
   char text[64];
 };
 
-enum class LinkUi : uint8_t { Off, Scanning, Connecting, Ready, Unsupported, NotFound, NoStatus };
+enum class LinkUi : uint8_t { Off, Scanning, Connecting, Ready, Unsupported, NotFound, NoStatus,
+                              Paused };  // XS-11: disconnected by the user, no scan until Reconnect
 
 // Published by the Machine task at <= 10 Hz (xQueueOverwrite, length 1).
 struct MachineSnapshot {
@@ -84,6 +87,7 @@ struct MachineSnapshot {
   uint32_t rxAgeMs;               // since the latest frame on this link
   bool canOverride;               // XS-6: armed 0x1F, nothing started: SEND becomes REPLACE
   bool overriding;                // XS-6: cancelling the armed recipe before the new load
+  bool userPaused;                // XS-11: the user disconnected the machine (RAM, until Reconnect)
 };
 
 enum class WifiUi : uint8_t { Off, Connecting, Up, Failed, Portal };

@@ -306,7 +306,10 @@ void update() {
   // status line
   char st[64];
   lv_color_t sc = ac;
-  if (g.m.link != LinkUi::Ready) {
+  if (g.m.userPaused) {  // XS-11: the user let the phone app have the link
+    snprintf(st, sizeof st, "MACHINE CONTINUES \xC2\xB7 DISCONNECTED");
+    sc = theme::dim();
+  } else if (g.m.link != LinkUi::Ready) {
     snprintf(st, sizeof st, "MACHINE CONTINUES \xC2\xB7 RECONNECTING");
     sc = theme::warn();
   } else if (b.blocked == xb::Blocked::NoWater) {

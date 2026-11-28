@@ -1128,6 +1128,26 @@ inventory, not legal advice; the LGPL/GPL reading should be confirmed before dis
 - **USB after OTA:** the device may be running app1. A USB flash must include `0xe000 boot_app0.bin`
   (resets otadata to app0) with the app at 0x10000, or the older OTA app in app1 keeps booting.
 
+## 6b. Disconnect for the phone app (XS-11)
+
+The machine takes one BLE central at a time, so the official xBloom app cannot connect while this
+device holds the link. Settings › MACHINE › DISCONNECT MACHINE (머신 연결 해제) pauses us
+(`xb::UserPause`, `lib/xbloom_proto/src/xb_userpause.h`; applied in `src/machine/machine_task.cpp`):
+
+- **Pause:** the link is dropped and scanning / auto-reconnect stop (`LinkUi::Paused`; Home,
+  Status, Settings show DISCONNECTED / 연결 해제됨). Refused only while our own SEND is staging.
+- **Armed recipe:** just disconnected — no 40519 / 8022 / any frame; the recipe stays on the
+  machine for the phone or the machine's button.
+- **RAM only:** a restart / power cycle starts unpaused and reconnects as before. No NVS key.
+- **Resume (user only):** Settings RECONNECT (다시 연결), Detail's RECONNECT pill, the Home
+  pull-down (a pull while paused *is* the reconnect) and the Home long-press, FORGET / RE-PAIR.
+- **SEND / REPLACE while paused:** refused with "Reconnect first" (먼저 다시 연결해 주세요) — no
+  auto-reconnect, no XS-5/XS-7 pre-send recovery. Detail's primary pill reads RECONNECT; one tap
+  resumes the link, then the user taps SEND. Leave-cancel while paused: nothing sent, no scan.
+- **With the OTA window / Wi-Fi setup:** their temporary radio drop is separate. Their "closed"
+  system reconnect (`MachineCmdType::Connect`) never clears a user pause and never sets one: paused
+  stays paused, unpaused reconnects as before.
+
 ## 7. UI (LVGL 8.3, 466×466 round)
 
 Visual system: see **Design references** above (tokens, fonts, icons, geometry). Summary of the rules every
