@@ -10,6 +10,7 @@
 #include "../../src/app/actions.cpp"
 #include "../../src/app/credential_slot.cpp"
 #include "../../src/app/events.cpp"
+#include "../../src/app/favorites.cpp"
 #include "../../src/app/settings.cpp"
 #include "../../src/net/recipe_store.cpp"
 
@@ -31,6 +32,7 @@ static void seed() {
   f.print("{\"v\":1,\"member\":0,\"items\":[],\"complete\":true}");
   f.close();
   creds::put("a@b.invalid", "test-only-pw");
+  favs::set(448026, true);
 }
 
 static void test_logout() {
@@ -42,6 +44,7 @@ static void test_logout() {
   TEST_ASSERT_TRUE(settings::keyExists("wifi_ssid"));      // Wi-Fi survives logout
   TEST_ASSERT_FALSE(store::fileExists("recipes.json"));   // account cache deleted by production code
   TEST_ASSERT_TRUE(store::fileExists("local.json"));      // local recipes survive logout
+  TEST_ASSERT_TRUE(favs::has(448026));                    // favorites survive logout (hidden until synced)
 }
 
 static void test_forget_wifi() {
@@ -60,12 +63,14 @@ static void test_forget_everything() {
   TEST_ASSERT_FALSE(store::fileExists("recipes.json"));
   TEST_ASSERT_FALSE(store::fileExists("local.json"));
   TEST_ASSERT_TRUE(creds::empty());
+  TEST_ASSERT_EQUAL(0u, favs::count());
   TEST_ASSERT_EQUAL(0, store::count(true) - 3);  // only the built-in samples remain
 }
 
 void setup() {
   delay(2000);
   settings::begin("xbtest");
+  favs::begin("xbtestfav");
   LittleFS.begin(true);
   store::begin(777, "/xbtest");
   UNITY_BEGIN();

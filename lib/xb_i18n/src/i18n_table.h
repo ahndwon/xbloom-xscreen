@@ -180,6 +180,9 @@ inline constexpr Pair kKo[] = {
   {"PREVIOUS %u-%u", "이전 %u-%u"},
   {"No recipes yet", "레시피가 없습니다"},
   {"No recipes", "레시피 없음"},
+  {"STARRED", "즐겨찾기"},  // the favorites (XS-8): "FAVORITES" does not fit a category tile
+  {"No starred recipes yet", "즐겨찾기한 레시피가 없어요"},
+  {"Favorites full", "즐겨찾기가 가득 찼어요"},
   {"NEXT %u-%u OF %u", "다음 %u-%u / %u"},
   {"BREW WITHOUT", "없이 추출"},
   {"CANCEL", "취소"},

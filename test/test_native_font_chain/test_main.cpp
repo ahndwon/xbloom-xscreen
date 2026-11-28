@@ -133,7 +133,7 @@ static int linesOf(const char* t, int w) {  // lines LVGL wraps `t` into at widt
   return (sz.y + 0) / kDoto20.line_height;
 }
 
-// Category screen on the round panel: a 2x2 grid of rounded tiles + ALL as one wide tile below.
+// Category screen on the round panel: a 3x2 grid of equal rounded tiles (FAVORITES, ALL last).
 // Every tile's farthest point (rounded-rect math) within kMaxRadius (inside the flush rim), no
 // overlap, ALL spans exactly both columns, the left column / ALL clear of the back chevron's tap
 // box, and each name (<= 2 lines, no word split) and the count fit without touching each other.
@@ -152,7 +152,7 @@ static void test_category_layout_fits_round_screen() {
     TEST_ASSERT_TRUE_MESSAGE(far <= kMaxRadius, msg);
     TEST_ASSERT_TRUE_MESSAGE(far <= 236 - 8, msg);  // comfortably inside the flush rim's inner edge
     // clear of the back chevron's tap box (x 6..61, y 196..283) with a visible gap
-    const double cx1 = ui::kBackChevronX, cx2 = ui::kBackChevronX + ui::kBackChevronW;
+    const double cx2 = ui::kBackChevronX + ui::kBackChevronW;
     const double cy1 = 240 - ui::kBackChevronH / 2.0, cy2 = 240 + ui::kBackChevronH / 2.0;
     const bool apart = b[i].x1 >= cx2 + 12 || b[i].y2 <= cy1 || b[i].y1 >= cy2;
     std::snprintf(msg, sizeof msg, "tile %d x %.0f..%.0f meets the chevron box x ..%.0f", i, b[i].x1, b[i].x2, cx2);
@@ -165,15 +165,13 @@ static void test_category_layout_fits_round_screen() {
       std::snprintf(msg, sizeof msg, "tiles %d and %d closer than %d px", i, j, kGap);
       TEST_ASSERT_TRUE_MESSAGE(apart, msg);
     }
-  // 2x2 in the existing order, ALL last spanning both columns, the group centred
-  TEST_ASSERT_TRUE(y(0) == y(1) && y(2) == y(3) && y(0) < y(2) && y(2) < y(4));
-  TEST_ASSERT_TRUE(x(0) < 0 && x(1) > 0 && x(0) == x(2) && x(1) == x(3) && x(0) == -x(1));
-  TEST_ASSERT_EQUAL(0, x(4));
-  TEST_ASSERT_EQUAL(b[0].x1, b[4].x1);
-  TEST_ASSERT_EQUAL(b[1].x2, b[4].x2);
-  TEST_ASSERT_EQUAL(2 * kW + kGap, w(4));
+  // 3x2 in the existing order, FAVORITES | ALL as the last row, every tile the same size, centred
+  TEST_ASSERT_EQUAL(6, kRows);
+  TEST_ASSERT_TRUE(y(0) == y(1) && y(2) == y(3) && y(4) == y(5) && y(0) < y(2) && y(2) < y(4));
+  TEST_ASSERT_TRUE(x(0) < 0 && x(1) > 0 && x(0) == x(2) && x(1) == x(3) && x(0) == x(4) && x(1) == x(5) && x(0) == -x(1));
+  for (int i = 0; i < kRows; ++i) TEST_ASSERT_EQUAL(kW, w(i));
   TEST_ASSERT_EQUAL(y(4), -y(0));  // vertically centred
-  const int ids[kRows] = {1, 2, 3, 4, 0};
+  const int ids[kRows] = {1, 2, 3, 4, kFavorites, 0};
   for (int i = 0; i < kRows; ++i) TEST_ASSERT_EQUAL(ids[i], category(i));
   // labels: count top-right, name bottom-left; name <= 2 lines, no word split, clear of the count
   const lv_coord_t countW = lv_txt_get_width("999", 3, &kDoto20, 2, LV_TEXT_FLAG_NONE);

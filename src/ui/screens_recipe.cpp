@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app/favorites.h"
 #include "app/settings.h"
 #include "xb_codes.h"
 #include "net/recipe_store.h"
@@ -16,7 +17,7 @@ namespace ui {
 // ======================================================================== Recipe categories
 namespace cats {
 // Category of a recipe from its cupType (1 xPod, 2 xDripper/Omni, 3 other, 4 tea, 0 unknown).
-const char* const kNames[] = {"ALL RECIPES", "XPOD", "OMNI BREWER", "TEA", "OTHER BREWERS"};
+const char* const kNames[] = {"ALL RECIPES", "XPOD", "OMNI BREWER", "TEA", "OTHER BREWERS", "STARRED"};
 }  // namespace cats
 int recipeCategory(const xb::Recipe& r) {
   switch (r.cupType) {
@@ -26,16 +27,25 @@ int recipeCategory(const xb::Recipe& r) {
     default: return 4;  // 3 other, 0 unknown
   }
 }
-int g_recipeCat = 0;  // 0 = all; the list shows only this category
+int g_recipeCat = 0;  // 0 = all; the list shows only this category (catlayout::kFavorites: the favorites)
+
+// XS-8: favorites whose recipe is in the store, newest first (a favorite of a recipe that is not
+// synced / was removed is hidden here, and pruned after the next completed sync).
+size_t favoritesShown() {
+  size_t n = 0;
+  xb::Recipe r;
+  for (size_t i = 0; i < favs::count(); ++i) n += store::byId(favs::at(i), r);
+  return n;
+}
 
 namespace cats {
-// A 2x2 grid of rounded tiles + ALL as one wide tile below (cat_layout.h, checked by
+// A 3x2 grid of rounded tiles, FAVORITES and ALL in the last row (cat_layout.h, checked by
 // test_native_font_chain): count small and dim top-right, name bottom-left (two lines only when a
-// two-word name would not fit). Every tile the same quiet grey with a 1 px outline, ALL included.
+// two-word name would not fit). Every tile the same quiet grey with a 1 px outline.
 // No title, no scrolling. The shared back chevron (attached later by load()) stays clear on the left.
 lv_obj_t* s_root;
 lv_obj_t* s_counts[catlayout::kRows];
-uint32_t s_version = 0;
+uint32_t s_version = 0, s_favVersion = 0;
 
 void pick(lv_event_t* e) {
   g_recipeCat = int(intptr_t(lv_event_get_user_data(e)));
@@ -44,18 +54,20 @@ void pick(lv_event_t* e) {
 
 void fill() {
   const bool orig = settings::ui().showOriginal;
-  unsigned counts[5] = {0, 0, 0, 0, 0};
+  unsigned counts[6] = {0, 0, 0, 0, 0, 0};
   const size_t n = store::count(orig);
   xb::Recipe r;
   for (size_t i = 0; i < n; ++i)
     if (store::at(i, orig, r)) ++counts[recipeCategory(r)];
   counts[0] = unsigned(n);
+  counts[catlayout::kFavorites] = unsigned(favoritesShown());
   char m[8];
   for (int i = 0; i < catlayout::kRows; ++i) {
     snprintf(m, sizeof m, "%u", counts[catlayout::category(i)]);
     setText(s_counts[i], m);
   }
   s_version = store::version();
+  s_favVersion = favs::version();
 }
 
 void build(lv_obj_t* scr) {
@@ -63,7 +75,7 @@ void build(lv_obj_t* scr) {
   s_root = scr;
   lv_obj_add_event_cb(scr, [](lv_event_t*) { s_root = nullptr; }, LV_EVENT_DELETE, nullptr);
   const bool ko = i18n::lang() == i18n::Lang::Ko;
-  for (int i = 0; i < kRows; ++i) {  // screen children 0..4 in tile order
+  for (int i = 0; i < kRows; ++i) {  // screen children 0..5 in tile order
     lv_obj_t* b = lv_btn_create(scr);
     lv_obj_remove_style_all(b);
     lv_obj_set_size(b, w(i), kH);
@@ -85,7 +97,7 @@ void build(lv_obj_t* scr) {
   fill();
 }
 void update() {
-  if (s_root && store::version() != s_version) fill();
+  if (s_root && (store::version() != s_version || favs::version() != s_favVersion)) fill();
 }
 }  // namespace cats
 
@@ -114,8 +126,10 @@ uint32_t s_cardIds[kMaxCards];
 lv_color_t s_cardBg[kMaxCards];
 uint8_t s_cardLevel[kMaxCards];
 int s_cards = 0;
-uint32_t s_version = 0;
+uint32_t s_version = 0, s_favVersion = 0;
 bool s_syncShown = false;
+int s_focus = -1;  // card index to centre after a refill (the row that replaced a removed favorite)
+constexpr uintptr_t kUnfavTag = 0xFA70;  // the favorites list's remove (filled star) button
 
 void open(lv_event_t* e) {
   const uint32_t id = uint32_t(uintptr_t(lv_event_get_user_data(e)));
@@ -130,7 +144,37 @@ void sync(lv_event_t*) {
   }
 }
 
-void card(const xb::Recipe& r) {
+void fillAsync(void*);
+// XS-8: the filled star on a favorites row removes the favorite (never the recipe), no question
+// asked; the list refills (async: this button is deleted by the refill) and centres the row that
+// took its place.
+void unfavorite(lv_event_t* e) {
+  const uint32_t id = uint32_t(uintptr_t(lv_event_get_user_data(e)));
+  favs::set(id, false);
+  Serial.printf("[ui] favorite %u off (list)\n", unsigned(id));
+  for (int i = 0; i < s_cards; ++i)
+    if (s_cardIds[i] == id) s_focus = i;
+  lv_async_call(fillAsync, nullptr);
+}
+
+// The quiet star toggle shared by the favorites rows and the detail: a 40 px invisible round
+// button (faint highlight when pressed, 64 px touch target) around a 9x9 dot star.
+lv_obj_t* starButton(lv_obj_t* parent, bool on, lv_color_t c, lv_event_cb_t cb, void* ud) {
+  lv_obj_t* b = lv_btn_create(parent);
+  lv_obj_remove_style_all(b);
+  lv_obj_set_size(b, 40, 40);
+  lv_obj_set_ext_click_area(b, (theme::kMinTouch - 40) / 2);
+  lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(b, theme::raised(), LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+  lv_obj_center(dotIcon(b, on ? Icon::Star : Icon::StarOutline, 3, c));
+  return b;
+}
+
+void card(const xb::Recipe& r, bool favRow) {
   const bool ok = xb::recipeSendable(r);
   const lv_color_t ac = recipeAccent(r);
   (void)ac;
@@ -161,7 +205,16 @@ void card(const xb::Recipe& r) {
   lv_obj_clear_flag(top, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_flag(top, LV_OBJ_FLAG_EVENT_BUBBLE);
   const char* badge = !ok ? xb::unsendableText(r.unsendable) : r.needsBypassAck ? "BYPASS NOT SENT" : nullptr;
-  int badgeW = 0;
+  int badgeW = 0, starW = 0;
+  if (favRow) {  // the remove control: right end of the top row, drawn over the card's top pad
+    lv_obj_add_flag(top, LV_OBJ_FLAG_OVERFLOW_VISIBLE);  // the 40 px button and its touch area
+    lv_obj_t* sb = starButton(top, true, theme::dim(), unfavorite, reinterpret_cast<void*>(uintptr_t(r.id)));
+    lv_obj_set_user_data(sb, reinterpret_cast<void*>(kUnfavTag));
+    lv_obj_set_height(sb, rowH);  // never over the title; the touch area still reaches 64 px
+    lv_obj_set_ext_click_area(sb, (theme::kMinTouch - rowH) / 2);
+    lv_obj_align(sb, LV_ALIGN_RIGHT_MID, 8, 0);  // the star's dots end at the text edge
+    starW = 46;  // the star box + a little air before a badge
+  }
   if (badge) {
     lv_obj_t* b = chip(top, badge, ok ? theme::dim() : theme::warn());
     setBgColor(b, theme::control());
@@ -170,13 +223,13 @@ void card(const xb::Recipe& r) {
     lv_label_set_long_mode(bl, LV_LABEL_LONG_DOT);
     lv_obj_set_style_max_width(b, kTextW / 2, 0);
     lv_obj_set_style_max_width(bl, kTextW / 2 - 20, 0);
-    lv_obj_align(b, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_align(b, LV_ALIGN_RIGHT_MID, -starW, 0);
     lv_obj_update_layout(b);
     badgeW = lv_obj_get_width(b) + 8;
   }
   char tagTxt[32];
   snprintf(tagTxt, sizeof tagTxt, "%s \xC2\xB7 %u", i18n::tr(cupName(r.cupType)), unsigned(r.pourCount));
-  lv_obj_t* tag = fitLabel(top, tagTxt, small, theme::dim(), kTextW - badgeW, 1, 2);
+  lv_obj_t* tag = fitLabel(top, tagTxt, small, theme::dim(), kTextW - badgeW - starW, 1, 2);
   lv_obj_align(tag, LV_ALIGN_LEFT_MID, 0, 0);
   // row 2: the title, full text width, up to two lines
   lv_obj_t* name = fitLabel(c, r.name, theme::sans28(), ink, kTextW, 2, 0);
@@ -262,7 +315,8 @@ void fill() {
   s_cards = 0;
   const bool orig = settings::ui().showOriginal;
   const int cat = g_recipeCat;
-  const char* catName = cats::kNames[cat < 0 || cat > 4 ? 0 : cat];
+  const bool fav = cat == catlayout::kFavorites;  // XS-8: the favorites, newest first
+  const char* catName = cats::kNames[cat < 0 || cat > catlayout::kFavorites ? 0 : cat];
   fixed(box(s_cont, 10, 70));  // with the refresh button and header: the first card reaches the centre
   // low-emphasis refresh: a small icon-only round button above the header (sync when logged in,
   // setup otherwise); it scrolls with the list
@@ -280,8 +334,10 @@ void fill() {
   const size_t total = store::count(orig);
   xb::Recipe r;
   size_t n = 0;  // recipes in this category
-  for (size_t i = 0; i < total; ++i)
-    if (cat == 0 || (store::at(i, orig, r) && recipeCategory(r) == cat)) ++n;
+  if (fav) n = favoritesShown();
+  else
+    for (size_t i = 0; i < total; ++i)
+      if (cat == 0 || (store::at(i, orig, r) && recipeCategory(r) == cat)) ++n;
   const size_t pages = n ? (n + kMaxCards - 1) / kMaxCards : 1;
   if (s_page >= pages) s_page = pages - 1;
   const size_t first = s_page * kMaxCards;
@@ -291,11 +347,19 @@ void fill() {
     fixed(outlinePill(s_cont, m, theme::dim(), 240, theme::kMinTouch, pagePrev, nullptr));
   }
   size_t k = 0;
-  for (size_t i = 0; i < total && s_cards < kMaxCards; ++i) {
-    if (!store::at(i, orig, r)) continue;
-    if (cat != 0 && recipeCategory(r) != cat) continue;
-    if (k++ < first) continue;
-    card(r);
+  if (fav) {
+    for (size_t i = 0; i < favs::count() && s_cards < kMaxCards; ++i) {
+      if (!store::byId(favs::at(i), r)) continue;  // not in the store (yet): hidden
+      if (k++ < first) continue;
+      card(r, true);
+    }
+  } else {
+    for (size_t i = 0; i < total && s_cards < kMaxCards; ++i) {
+      if (!store::at(i, orig, r)) continue;
+      if (cat != 0 && recipeCategory(r) != cat) continue;
+      if (k++ < first) continue;
+      card(r, false);
+    }
   }
   char firstName[40] = "";
   if (s_cards) {
@@ -310,24 +374,33 @@ void fill() {
   }
   fixed(box(s_cont, 10, 170));  // lets the last card reach the centre
   s_version = store::version();
+  s_favVersion = favs::version();
   if (s_cards) {
     Serial.printf("[ui] list cat=%s items=%u shown=%d first=%s\n", catName, unsigned(n), s_cards, firstName);
   } else {
     // Centred on the screen (not in the scroll column), so an empty category is never blank.
     Serial.printf("[ui] list empty: cat=%s has 0 of %u recipes%s\n", catName, unsigned(total),
                   total ? "" : " (store empty - sync or log in)");
-    s_empty = label(lv_obj_get_parent(s_cont), "No recipes", theme::sans28(), theme::dim());
+    if (fav) {  // a calm line, two at most, centred
+      s_empty = fitLabel(lv_obj_get_parent(s_cont), i18n::tr("No starred recipes yet"), theme::sans28(), theme::dim(),
+                         300, 2, 0);
+      lv_obj_set_style_text_align(s_empty, LV_TEXT_ALIGN_CENTER, 0);
+    } else {
+      s_empty = label(lv_obj_get_parent(s_cont), "No recipes", theme::sans28(), theme::dim());
+    }
     lv_obj_center(s_empty);
   }
   lv_obj_update_layout(s_cont);
-  if (s_cards) {
+  if (s_cards) {  // the first card, or after a removal the row that took the removed one's place
+    const int want = s_focus < 0 ? 0 : s_focus < s_cards ? s_focus : s_cards - 1;
     const int cnt = lv_obj_get_child_cnt(s_cont);
-    for (int i = 0; i < cnt; ++i)
-      if (isCard(lv_obj_get_child(s_cont, i))) {
+    for (int i = 0, ci = 0; i < cnt; ++i)
+      if (isCard(lv_obj_get_child(s_cont, i)) && ci++ == want) {
         lv_obj_scroll_to_view(lv_obj_get_child(s_cont, i), LV_ANIM_OFF);
         break;
       }
   }
+  s_focus = -1;
   onScroll(nullptr);
   refreshLook();
 }
@@ -361,7 +434,8 @@ void build(lv_obj_t* scr) {
 
 void update() {
   if (!s_cont) return;
-  if (store::version() != s_version && !lv_obj_is_scrolling(s_cont)) fill();
+  const bool favChanged = g_recipeCat == catlayout::kFavorites && favs::version() != s_favVersion;
+  if ((store::version() != s_version || favChanged) && !lv_obj_is_scrolling(s_cont)) fill();
   else if (g.n.syncing != s_syncShown) refreshLook();
 }
 }  // namespace list
@@ -370,7 +444,21 @@ void update() {
 
 // ======================================================================== Recipe detail
 namespace detail {
-lv_obj_t *s_rim, *s_send, *s_noGrind, *s_reason, *s_col, *s_arc;
+lv_obj_t *s_rim, *s_send, *s_noGrind, *s_reason, *s_col, *s_arc, *s_star;
+constexpr uintptr_t kFavTag = 0xFA71;  // the detail's favorite toggle (the native test finds it)
+
+// XS-8: favorite on / off in place, no question asked: filled star = favorite, outline = not.
+void toggleFavorite(lv_event_t*) {
+  const bool was = favs::has(g.recipe.id);
+  const bool on = favs::toggle(g.recipe.id);
+  if (on == was) {  // adding to a full list (kMax): nothing changed
+    Serial.printf("[ui] favorite %u not added: %u favorites is the maximum\n", unsigned(g.recipe.id), unsigned(favs::kMax));
+    toast("Favorites full");
+    return;
+  }
+  dotIconSet(lv_obj_get_child(s_star, 0), on ? Icon::Star : Icon::StarOutline, on ? theme::text() : theme::dim());
+  Serial.printf("[ui] favorite %u %s (detail)\n", unsigned(g.recipe.id), on ? "on" : "off");
+}
 int s_highlight = -1;
 
 void drawRim() {
@@ -549,12 +637,32 @@ void build(lv_obj_t* scr) {
     return c;
   };
   lv_obj_t* head = stack(kTitleW);
+  // small muted cup tag above the title (still centred), the quiet favorite star just right of it
+  // (XS-8; centred alone when there is no tag): one row as tall as the tag, the star's 40 px
+  // button / 64 px touch area spills over it (the row and the head draw and hit-test past their
+  // boxes)
   const char* cup = cupName(r.cupType);
-  if (strcmp(cup, "?")) {  // small muted cup tag above the title
-    lv_obj_t* tag = fitLabel(head, i18n::tr(cup), theme::dotoLabel(), theme::muted(), 140, 1, 2);
-    lv_obj_set_style_text_align(tag, LV_TEXT_ALIGN_CENTER, 0);
-    gap(head, kGapSmall);
+  const bool hasTag = strcmp(cup, "?") != 0;
+  lv_obj_add_flag(head, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+  const CardText tm = cardTextMetrics(theme::dotoLabel());
+  lv_obj_t* tagRow = row(head, kTitleW, tm.padTop + tm.lineH + tm.padBottom);
+  lv_obj_add_flag(tagRow, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+  lv_obj_t* tag = nullptr;
+  if (hasTag) {
+    tag = fitLabel(tagRow, i18n::tr(cup), theme::dotoLabel(), theme::muted(), 140, 1, 2);
+    lv_obj_set_width(tag, LV_SIZE_CONTENT);
+    lv_obj_center(tag);
   }
+  const bool fav = favs::has(r.id);
+  s_star = list::starButton(tagRow, fav, fav ? theme::text() : theme::dim(), toggleFavorite, nullptr);
+  lv_obj_set_user_data(s_star, reinterpret_cast<void*>(kFavTag));
+  if (tag) {
+    lv_obj_update_layout(tagRow);
+    lv_obj_align_to(s_star, tag, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+  } else {
+    lv_obj_center(s_star);
+  }
+  gap(head, kGapSmall);
   // title: up to two centred lines, ellipsis after that
   lv_obj_t* name = fitLabel(head, r.name, theme::sans28(), theme::text(), kTitleW, 2, 0);
   lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);

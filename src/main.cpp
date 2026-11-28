@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 
 #include "app/events.h"
+#include "app/favorites.h"
 #include "app/radio_arbiter.h"
 #include "app/settings.h"
 #include "board.h"
@@ -79,6 +80,7 @@ void setup() {
   Serial.printf("[boot] xbloom-screen %s, reset reason: %s (%d)\n", XB_VERSION, resetReasonName(esp_reset_reason()),
                 int(esp_reset_reason()));
   settings::begin();
+  favs::begin();  // XS-8: NVS namespace "xbfav", nothing else
 #ifdef XB_DEV_SEED
   {
     char ssid[33], pass[65];

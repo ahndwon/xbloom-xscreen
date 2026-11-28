@@ -264,6 +264,9 @@ const uint16_t* bitmap(Icon ic) {
   static const uint16_t ring[9] = {0x07C, 0x082, 0x101, 0x101, 0x101, 0x101, 0x101, 0x082, 0x07C};
   static const uint16_t spiral[9] = {0x07C, 0x082, 0x101, 0x139, 0x145, 0x105, 0x119, 0x082, 0x07C};
   static const uint16_t agitate[9] = {0x000, 0x092, 0x124, 0x092, 0x049, 0x092, 0x124, 0x092, 0x000};
+  // XS-8 favorite: a filled star (favorited) and its outline (not)
+  static const uint16_t star[9] = {0x010, 0x038, 0x038, 0x1FF, 0x0FE, 0x07C, 0x0FE, 0x0EE, 0x0C6};
+  static const uint16_t starOutline[9] = {0x010, 0x028, 0x028, 0x1C7, 0x082, 0x044, 0x092, 0x0AA, 0x0C6};
   switch (ic) {
     case Icon::Bloom: return bloom;
     case Icon::Machine: return machine;
@@ -283,6 +286,8 @@ const uint16_t* bitmap(Icon ic) {
     case Icon::PourRing: return ring;
     case Icon::PourSpiral: return spiral;
     case Icon::Agitate: return agitate;
+    case Icon::Star: return star;
+    case Icon::StarOutline: return starOutline;
   }
   return bloom;
 }

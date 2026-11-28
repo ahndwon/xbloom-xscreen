@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app/favorites.h"
 #include "app/settings.h"
 #include "board.h"
 #include "lvgl_port.h"
@@ -155,6 +156,14 @@ void route(const AppEvent& e) {
     case AppEvtType::Toast: toast(e.text); break;
     case AppEvtType::SyncFailed: toast(e.text); break;
     case AppEvtType::SyncDone: {
+      // XS-8: a completed sync is the truth about which recipes exist: drop favorites whose recipe
+      // is gone (a logout / an unsynced store only hides them, see favoritesShown)
+      const size_t dropped = favs::prune([](uint32_t id) {
+        xb::Recipe r;
+        return store::byId(id, r);
+      });
+      if (dropped) Serial.printf("[ui] favorites: %u dropped after sync (recipe gone), %u kept\n", unsigned(dropped),
+                                 unsigned(favs::count()));
       char m[40];
       snprintf(m, sizeof m, i18n::tr("Synced %d recipes"), e.n);
       toast(m);

@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "Arduino.h"
+#include "Preferences.h"
+#include "app/favorites.h"
 #include "app/settings.h"
 #define XB_BOARD_TRGB21 1
 #include "ui/i18n.h"
@@ -180,6 +182,8 @@ static xb::Recipe recipe(uint32_t id, const char* name, uint8_t cup) {
 void setUp() {
   ui::g_nav.clear();
   g_log.clear();
+  fakeNvs().ns.clear();  // no favorites unless a test adds them (fake NVS namespace "uifav")
+  favs::begin("uifav");
 }
 void tearDown() {}
 
@@ -367,30 +371,30 @@ static void test_each_category_shows_cards_en() {
   checkCategory(1, 5, "Cold brew");         // omni brewer
   checkCategory(2, 2, "\xED\x98\xB8\xEC\xA7\x80\xEC\xB0\xA8");  // tea
   checkCategory(3, 1, "Light Roast");       // other brewers (cupType 0)
-  checkCategory(4, 8, "Cold brew");         // all
+  checkCategory(5, 8, "Cold brew");         // all
 }
 
 static void test_each_category_shows_cards_ko() {
   g_lang = i18n::Lang::Ko;
   fixture();
   checkCategory(1, 5, "Cold brew");
-  checkCategory(4, 8, "Cold brew");
+  checkCategory(5, 8, "Cold brew");
   checkCategory(0, 0, "");
 }
 
 static void checkView(lv_obj_t* root, int yTop, int yBottom, const char* what);
-// The built category grid: tiles are screen children 0..4 in layout order (2x2 + wide ALL), every
+// The built category grid: tiles are screen children 0..5 in layout order (3x2, FAVORITES | ALL last), every
 // label / tile inside the 220 px circle with no overlaps (checkView), same tile style for ALL,
 // each tile clear of the back chevron's tap box, and the chevron attached last.
 static void checkCategoryGrid(const char* what) {
   lv_obj_t* scr = ui::g_screen;
-  TEST_ASSERT_EQUAL_MESSAGE(6, int(lv_obj_get_child_cnt(scr)), what);  // 5 tiles + the chevron
-  lv_obj_t* chev = lv_obj_get_child(scr, 5);
+  TEST_ASSERT_EQUAL_MESSAGE(7, int(lv_obj_get_child_cnt(scr)), what);  // 6 tiles + the chevron
+  lv_obj_t* chev = lv_obj_get_child(scr, 6);
   TEST_ASSERT_EQUAL_MESSAGE(0xED6E, int(reinterpret_cast<uintptr_t>(lv_obj_get_user_data(chev))), what);
-  lv_area_t ca, t[5];
+  lv_area_t ca, t[6];
   lv_obj_get_coords(chev, &ca);
   lv_obj_t* first = lv_obj_get_child(scr, 0);
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < 6; ++i) {
     lv_obj_t* tile = lv_obj_get_child(scr, i);
     lv_obj_get_coords(tile, &t[i]);
     lv_area_t x;
@@ -404,7 +408,7 @@ static void checkCategoryGrid(const char* what) {
     TEST_ASSERT_EQUAL_MESSAGE(2, int(lv_obj_get_child_cnt(tile)), what);  // count + name
   }
   TEST_ASSERT_TRUE_MESSAGE(t[0].y1 == t[1].y1 && t[2].y1 == t[3].y1 && t[0].x1 == t[2].x1 && t[1].x1 == t[3].x1, what);
-  TEST_ASSERT_TRUE_MESSAGE(t[4].x1 == t[0].x1 && t[4].x2 == t[1].x2 && t[4].y1 > t[2].y2, what);  // ALL spans both
+  TEST_ASSERT_TRUE_MESSAGE(t[4].y1 == t[5].y1 && t[4].x1 == t[0].x1 && t[5].x2 == t[1].x2 && t[4].y1 > t[2].y2, what);
   checkView(scr, 0, 479, what);
 }
 
@@ -436,7 +440,7 @@ static void test_long_titles_are_not_truncated() {
     lv_obj_update_layout(cont);
     checkCardText(longCard);  // still clean at full width (centred level)
     dump(lang == i18n::Lang::Ko ? "list_ko" : "list_en");
-    pickRow(4);
+    pickRow(5);
     dump(lang == i18n::Lang::Ko ? "list_all_ko" : "list_all_en");
     ui::go(ui::Scr::Categories);
     lv_refr_now(nullptr);
@@ -718,6 +722,14 @@ static void test_detail_layout_for_every_synced_recipe() {
       std::vector<lv_obj_t*> heroLabels, heroBtns;
       collectByClass(hero, &lv_label_class, heroLabels);
       collectByClass(hero, &lv_btn_class, heroBtns);
+      lv_obj_t* star = nullptr;  // XS-8: the favorite toggle beside the cup tag, not an action
+      for (size_t i = 0; i < heroBtns.size(); ++i)
+        if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(heroBtns[i])) == 0xFA71) {
+          star = heroBtns[i];
+          heroBtns.erase(heroBtns.begin() + long(i));
+          break;
+        }
+      TEST_ASSERT_NOT_NULL_MESSAGE(star, what);
       lv_obj_t* title = nullptr;
       for (lv_obj_t* l : heroLabels)
         if (lv_obj_get_style_text_font(l, LV_PART_MAIN) == theme::sans28()) title = l;
@@ -731,6 +743,21 @@ static void test_detail_layout_for_every_synced_recipe() {
       lv_area_t ta;
       lv_obj_get_coords(title, &ta);
       blocks.push_back({"title", ta});
+      {  // the star: above the title, inside the circle clear of the rim, off every label
+        lv_area_t st;
+        lv_obj_get_coords(star, &st);
+        std::snprintf(msg, sizeof msg, "%s: star %d,%d..%d,%d vs title top %d", what, st.x1, st.y1, st.x2, st.y2, ta.y1);
+        TEST_ASSERT_TRUE_MESSAGE(st.y2 < ta.y1, msg);
+        for (int cx : {int(st.x1), int(st.x2)})
+          for (int cy : {int(st.y1), int(st.y2)})
+            TEST_ASSERT_TRUE_MESSAGE(std::hypot(cx - 240, cy - 240) <= 236 - 6, msg);
+        for (lv_obj_t* l : heroLabels) {
+          lv_area_t a, x;
+          lv_obj_get_coords(l, &a);
+          TEST_ASSERT_FALSE_MESSAGE(*lv_label_get_text(l) && _lv_area_intersect(&x, &a, &st), msg);
+        }
+        TEST_ASSERT_EQUAL_MESSAGE(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(star, LV_PART_MAIN), msg);  // no pill
+      }
       // the figures row: the hero descendant with three children that each show Doto 72 / 32 digits
       int figRows = 0;
       lv_obj_t* figs = nullptr;
@@ -1066,6 +1093,171 @@ static void test_detail_standby_and_busy_wording() {
   ui::g.m = MachineSnapshot{};
 }
 
+// ---------------------------------------------------------------- favorites (XS-8)
+static void pump() {
+  for (int i = 0; i < 5; ++i) {
+    s_ms += 20;
+    lv_tick_inc(20);
+    lv_timer_handler();
+  }
+  lv_refr_now(nullptr);
+}
+static std::vector<lv_obj_t*> favCards(lv_obj_t* cont, std::vector<lv_obj_t*>* stars) {
+  std::vector<lv_obj_t*> cards;
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(cont); ++i) {
+    lv_obj_t* c = lv_obj_get_child(cont, i);
+    if (!isCard(c)) continue;
+    cards.push_back(c);
+    std::vector<lv_obj_t*> btns;
+    collectByClass(c, &lv_btn_class, btns);
+    lv_obj_t* star = nullptr;
+    for (lv_obj_t* b : btns)
+      if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(b)) == 0xFA70) star = b;
+    TEST_ASSERT_NOT_NULL_MESSAGE(star, "remove star on a favorites row");
+    if (stars) stars->push_back(star);
+  }
+  return cards;
+}
+
+// The STARRED / 즐겨찾기 tile, the favorites list (brief info line, a quiet remove star per row,
+// newest first, missing recipes hidden), removal from the list, and the empty state.
+static void test_favorites_tile_list_remove_and_empty() {
+  for (i18n::Lang lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    const bool ko = lang == i18n::Lang::Ko;
+    g_lang = lang;
+    fixture();
+    fakeNvs().ns.clear();
+    favs::begin("uifav");
+    g_store[6].needsBypassAck = true;  // Hot Bloom: the badge and the star share the top row
+    favs::set(6, true);       // Colombia Potosi Tres Dragones (grinder: GRIND 62)
+    favs::set(424242, true);  // a recipe no longer / not yet in the store: hidden, not a row
+    favs::set(7, true);       // Hot Bloom (bypass badge) - newest first
+    ui::go(ui::Scr::Categories);
+    lv_refr_now(nullptr);
+    checkCategoryGrid(ko ? "KO categories (favorites)" : "EN categories (favorites)");
+    lv_obj_t* tile = lv_obj_get_child(ui::g_screen, 4);
+    TEST_ASSERT_TRUE(labelShows(tile, ko ? "\xEC\xA6\x90\xEA\xB2\xA8\xEC\xB0\xBE\xEA\xB8\xB0" : "STARRED"));  // 즐겨찾기
+    TEST_ASSERT_EQUAL_STRING("2", lv_label_get_text(lv_obj_get_child(tile, 0)));  // only the ones in the store
+    dump(ko ? "cats_ko" : "cats_en");
+    pickRow(4);
+    TEST_ASSERT_EQUAL(int(ui::Scr::Recipes), int(ui::current()));
+    lv_obj_t* cont = listContainer();
+    TEST_ASSERT_NOT_NULL(cont);
+    TEST_ASSERT_TRUE(labelShows(cont, ko ? "\xEC\xA6\x90\xEA\xB2\xA8\xEC\xB0\xBE\xEA\xB8\xB0" : "STARRED"));  // header
+    std::vector<lv_obj_t*> stars;
+    std::vector<lv_obj_t*> cards = favCards(cont, &stars);
+    TEST_ASSERT_EQUAL(2, int(cards.size()));
+    TEST_ASSERT_TRUE(labelShows(cards[0], "Hot Bloom"));
+    TEST_ASSERT_TRUE(labelShows(cards[1], "Colombia"));
+    // the brief info line under the name: dose / ratio / grind, like every list row
+    TEST_ASSERT_TRUE(labelShows(cards[1], "15G"));
+    TEST_ASSERT_TRUE(labelShows(cards[1], "1:13"));
+    TEST_ASSERT_TRUE(labelShows(cards[1], ko ? "\xEB\xB6\x84\xEC\x87\x84 62" : "GRIND 62"));  // 분쇄 62
+    for (size_t i = 0; i < cards.size(); ++i) {
+      checkCardText(cards[i]);
+      lv_area_t ca, st;  // the star: inside the card, off every label, no fill (not a pill)
+      lv_obj_get_coords(cards[i], &ca);
+      lv_obj_get_coords(stars[i], &st);
+      TEST_ASSERT_TRUE(st.x1 >= ca.x1 && st.x2 <= ca.x2 && st.y1 >= ca.y1 && st.y2 <= ca.y2);
+      std::vector<lv_obj_t*> labels;
+      collectLabels(cards[i], labels);
+      for (lv_obj_t* l : labels) {
+        lv_area_t a, x;
+        lv_obj_get_coords(l, &a);
+        char m[200];
+        std::snprintf(m, sizeof m, "star %d,%d..%d,%d meets \"%s\" %d,%d..%d,%d", st.x1, st.y1, st.x2, st.y2,
+                      lv_label_get_text(l), a.x1, a.y1, a.x2, a.y2);
+        TEST_ASSERT_FALSE_MESSAGE(_lv_area_intersect(&x, &a, &st), m);
+      }
+      TEST_ASSERT_EQUAL(LV_OPA_TRANSP, lv_obj_get_style_bg_opa(stars[i], LV_PART_MAIN));
+    }
+    lv_obj_scroll_to_view(cards[0], LV_ANIM_OFF);  // both rows visible around the centre
+    lv_obj_scroll_by(cont, 0, -70, LV_ANIM_OFF);
+    lv_refr_now(nullptr);
+    dump(ko ? "fav_list_ko" : "fav_list_en");
+    // remove the newest from the list: unfavorited, never deleted from the store
+    const size_t storeBefore = g_store.size();
+    const int navBefore = int(ui::g_nav.size());
+    lv_event_send(stars[0], LV_EVENT_CLICKED, nullptr);
+    pump();
+    TEST_ASSERT_FALSE(favs::has(7));
+    TEST_ASSERT_TRUE(favs::has(6));
+    TEST_ASSERT_EQUAL(storeBefore, g_store.size());
+    TEST_ASSERT_EQUAL(navBefore, int(ui::g_nav.size()));  // the tap did not open the recipe
+    cont = listContainer();
+    cards = favCards(cont, nullptr);
+    TEST_ASSERT_EQUAL(1, int(cards.size()));
+    TEST_ASSERT_TRUE(labelShows(cards[0], "Colombia"));
+    // ... and the last one: the calm empty line, nothing else
+    stars.clear();
+    favCards(cont, &stars);
+    lv_event_send(stars[0], LV_EVENT_CLICKED, nullptr);
+    pump();
+    TEST_ASSERT_EQUAL(0u, favs::count() - favs::has(424242));
+    cont = listContainer();
+    TEST_ASSERT_EQUAL(0, cont ? int(favCards(cont, nullptr).size()) : 0);
+    const char* empty = ko ? "\xEC\xA6\x90\xEA\xB2\xA8\xEC\xB0\xBE\xEA\xB8\xB0\xED\x95\x9C \xEB\xA0\x88\xEC\x8B\x9C\xED\x94\xBC\xEA\xB0\x80 "
+                             "\xEC\x97\x86\xEC\x96\xB4\xEC\x9A\x94"  // 즐겨찾기한 레시피가 없어요
+                           : "No starred recipes yet";
+    TEST_ASSERT_TRUE_MESSAGE(labelShows(ui::g_screen, empty), "empty favorites line");
+    checkView(ui::g_screen, 0, 479, "favorites empty");
+    dump(ko ? "fav_empty_ko" : "fav_empty_en");
+    TEST_ASSERT_EQUAL(storeBefore, g_store.size());
+    // persisted: a "reboot" still has only the hidden id
+    favs::begin("uifav");
+    TEST_ASSERT_TRUE(favs::has(424242));
+    TEST_ASSERT_FALSE(favs::has(6) || favs::has(7));
+  }
+}
+
+// The detail's star beside the cup tag: outline = not a favorite, filled = favorite, toggles in
+// place (no screen change, no machine command), persisted.
+static void test_detail_favorite_toggle() {
+  for (i18n::Lang lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    const bool ko = lang == i18n::Lang::Ko;
+    g_lang = lang;
+    fixture();
+    ui::g.m = MachineSnapshot();
+    ui::g.m.canLoad = true;
+    ui::g.recipe = g_store[5];  // Colombia Potosi Tres Dragones, grinder on: SEND + NO GRIND
+    ui::g.recipe.pourCount = 3;
+    ui::g.recipe.pours[0].ml = 40; ui::g.recipe.pours[1].ml = 60; ui::g.recipe.pours[2].ml = 80;
+    for (int i = 0; i < 3; ++i) { ui::g.recipe.pours[i].tempC = 92; ui::g.recipe.pours[i].flow10 = 35; }
+    ui::g.haveRecipe = true;
+    ui::go(ui::Scr::Detail);
+    ui::detailUpdate();
+    lv_refr_now(nullptr);
+    std::vector<lv_obj_t*> btns;
+    collectByClass(ui::g_screen, &lv_btn_class, btns);
+    lv_obj_t* star = nullptr;
+    for (lv_obj_t* b : btns)
+      if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(b)) == 0xFA71) star = b;
+    TEST_ASSERT_NOT_NULL(star);
+    TEST_ASSERT_FALSE(favs::has(6));
+    dump(ko ? "detail_fav_off_ko" : "detail_fav_off_en");
+    const int loads = g_loads, nav = int(ui::g_nav.size());
+    lv_event_send(star, LV_EVENT_CLICKED, nullptr);
+    lv_refr_now(nullptr);
+    TEST_ASSERT_TRUE(favs::has(6));
+    dump(ko ? "detail_fav_on_ko" : "detail_fav_on_en");
+    TEST_ASSERT_EQUAL(nav, int(ui::g_nav.size()));
+    TEST_ASSERT_EQUAL(loads, g_loads);
+    bool logged = false;
+    for (auto& l : g_log) logged = logged || l.find("[ui] favorite 6 on (detail)") != std::string::npos;
+    TEST_ASSERT_TRUE(logged);
+    favs::begin("uifav");  // persisted
+    TEST_ASSERT_TRUE(favs::has(6));
+    ui::go(ui::Scr::Detail);  // rebuilt: still filled; a second tap removes it
+    btns.clear();
+    collectByClass(ui::g_screen, &lv_btn_class, btns);
+    for (lv_obj_t* b : btns)
+      if (reinterpret_cast<uintptr_t>(lv_obj_get_user_data(b)) == 0xFA71) star = b;
+    lv_event_send(star, LV_EVENT_CLICKED, nullptr);
+    TEST_ASSERT_FALSE(favs::has(6));
+    TEST_ASSERT_EQUAL(loads, g_loads);
+  }
+}
+
 int main(int, char**) {
   lv_init();
   static lv_disp_draw_buf_t db;
@@ -1086,5 +1278,7 @@ int main(int, char**) {
   RUN_TEST(test_rim_flush_geometry);
   RUN_TEST(test_detail_replace);
   RUN_TEST(test_detail_standby_and_busy_wording);
+  RUN_TEST(test_favorites_tile_list_remove_and_empty);
+  RUN_TEST(test_detail_favorite_toggle);
   return UNITY_END();
 }
