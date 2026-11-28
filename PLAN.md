@@ -686,6 +686,59 @@ violate §0.
    (no account data needed). We diff it against `vectors.h`; any extra frame between `8001` and the
    user's Brew tap is the answer.
 
+#### 4.10.1 Follow-up (2026-11-28): the machine's OWN flow — still nothing implemented
+
+Clarified question: picking a recipe **on the machine** runs SCALE (weigh beans) → Next →
+grind / ratio → Start. After our SEND the machine sits at `0x1F` on the grind / start prompt.
+Wanted: our SEND lands on that SCALE screen, the user still presses Start on the machine.
+
+Re-checked with that framing — HomoLand xbloom-studio-brew @f5cfeb9 (APK 2.2.2 decode),
+matthewnitschke/xbloom-api-doc @82fe6d8 (new), XBRW @3519751, xbloom-ble @cfa29da:
+
+- **No select / show / preview / "stop at scale" command exists in the decoded app.** HomoLand's
+  full Studio outbound inventory (`references/apk-capability-matrix.md:96-129`) lists for coffee
+  only `8100 8022 8102 8104 8001/8004 8002 40518 40524 40519 8017 11510 11511`. NFC / xPod cards are
+  read on the phone and turned into a cloud recipe (`:84`) — there is no "card present" frame.
+- **No flags byte in the direct load.** `8102` = 3 × u32 (bypass ml, °C×10, dose) (api-doc
+  `doc/recipe-setup.md:102-116`), `8001/8004` = `01 | LEN | segments | grind | ratio`
+  (api-doc `doc/load-sequence.md:49-56`). The leading `01` is the generic type-1 marker
+  (api-doc `doc/load-sequence.md:92`). The only per-recipe "scale" bit anywhere is the **11510 slot
+  flags byte** (`0x10` = scale ON, XBRW `ble-protocol.md:650-655`, xbloom-ble `protocol.py:368-393`):
+  a property of stored A/B/C presets, which is consistent with the scale step being part of the
+  machine's own stored-recipe flow and absent from the BLE direct load. 11510 stays forbidden.
+- **`0x1E` is only documented after `8002`.** api-doc `doc/machine-states.md:57-58, 75` (commit →
+  `0x1E` with the ~99 s add-beans countdown), `doc/brew-control.md:115-118`; XBRW `Machine.ts:1619-1632`
+  handles an *uncommitted* `0x1E` defensively but no source shows one. The bean step of the app
+  path is the post-commit screen; `8002` auto-proceeds to grinding on V12.0D.500 (XBRW
+  `ble-protocol.md:330`). Forbidden.
+- **`8003 / 8500 / 8014` are the stand-alone FreeSolo scale** ("Navigate to scale screen
+  (HomeActivity.onClickOperator3)", XBRW `ble-protocol.md:106-108`; HomoLand matrix `:117`,
+  `client.py:1085-1110`: enter auto-zeros the load). No source sends them in sequence with a load,
+  or says what they do to an armed recipe. XBRW found `8019`, another FreeSolo command, "abandons
+  the recipe for a water pour" (`ble-protocol.md:1171`): sending `8003` into `0x1F` may likewise drop
+  the recipe. Not added.
+- **`8017` "exit recipe pre-start screen"** (HomoLand matrix `:108`, `protocol.py:716-718`) confirms
+  the armed recipe has its own pre-start screen; it leaves it, it does not move it to the scale step.
+- **One real difference, no proof it matters: `8104`.** We send `110 / 90` (upstream capture). The
+  decoded APK selects `80 / 40` for xPod and `90 / 40` for Omni / Other (HomoLand matrix `:164-168`;
+  api-doc `doc/recipe-setup.md:118-134` "weight bounds for cup detection"; XBRW C3 `:394-399`:
+  brAzzi64 also saw `200 / 80`). It is a cup-detection bound, not a documented "scale first" switch.
+
+**Decision unchanged:** no firmware change — there is no documented frame that lands a loaded
+recipe on the machine's scale screen without a start.
+
+**Supervised experiments, smallest first** (user at the machine, cup and beans ready to cancel):
+1. *Which recipes show SCALE on the machine?* Pick an Easy A/B/C preset and a PRO-mode recipe on
+   the machine; note which show SCALE first, and whether the official app shows a per-preset
+   "scale" switch. If only scale-ON presets show it, the step is the 11510 flag — not reachable
+   from a direct load.
+2. *Official app, one capture:* Android Developer options → "Enable Bluetooth HCI snoop log", send
+   one recipe from the app to the moment SCALE appears, stop, share the btsnoop file. Any frame
+   besides `8100 8022 8102 8104 8001/8004` before SCALE is the answer; `8002` there confirms §4.10.
+3. *Only if 2 shows no extra frame:* a bench build (never shipped) with `8104 = 90 / 40` for an Omni
+   recipe, SEND, observe the screen, cancel on the machine. Same allowlisted opcode, different
+   values; the user watches; nothing else changes.
+
 ---
 
 ## 5. Cloud API port (`lib/xbloom_cloud` pure mapping + `src/net/CloudClient` I/O)
@@ -1274,7 +1327,7 @@ M1 can run in parallel with M0; M5/M6 are independent of M2–M4 (shared only vi
 | R15 | Does the machine report state after `A4` alone, and is `8022` harmless on a running brew? Our session-start rule assumes yes / avoids the question | M2 observation; until then `8022` is never sent into a non-idle or unknown state |
 | R16 | LGPL core / licence inventory is an engineering reading | `THIRD_PARTY.md` from the link map; confirm before distribution beyond personal use |
 | R17 | Cancel wire form unresolved between refs | Outcome is taken only from observed state; both forms qualified in M3 |
-| R18 | The machine's scale step is skipped after our SEND (XS-9) | §4.10: our load frames equal the app's; the app's step follows its `8002` commit (forbidden). Only the supervised experiment in §4.10 can show otherwise; nothing sent until a source documents a non-start frame |
+| R18 | The machine's scale step is skipped after our SEND (XS-9) | §4.10 / §4.10.1: our load frames equal the app's; no source has a "select / stop at scale" frame; the scale bit exists only for 11510 presets and the bean step follows `8002` (both forbidden). Only the supervised experiments in §4.10.1 can show otherwise; nothing sent until a source documents a non-start frame |
 
 Open questions for the user (none block M0–M4):
 
