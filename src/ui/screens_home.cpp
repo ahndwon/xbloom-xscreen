@@ -337,10 +337,13 @@ void event(const AppEvent& e) {
 namespace setts {
 lv_obj_t* s_list;
 lv_obj_t* s_arc;
+Scr s_page;
+bool s_dirty;
 // Values the last rebuild rendered; a change (web setup on/off, PIN exchanged or expired, Wi-Fi,
 // account) rebuilds in place keeping the scroll position (review #23).
 struct Shown {
-  bool webSetup, loggedIn, syncing, userPaused;
+  bool webSetup, loggedIn, syncing, userPaused, haveWifi;
+  LinkUi link;
   WifiUi wifi;
   char pin[7], ip[16];
 } s_shown;
@@ -350,18 +353,23 @@ void remember() {
   s_shown.syncing = g.n.syncing;
   s_shown.userPaused = g.m.userPaused;
   s_shown.wifi = g.n.wifi;
+  s_shown.haveWifi = g.n.haveWifiCreds;
+  s_shown.link = g.m.link;
   strlcpy(s_shown.pin, g.n.webPin, sizeof s_shown.pin);
   strlcpy(s_shown.ip, g.n.staIp, sizeof s_shown.ip);
 }
 bool changed() {
-  return s_shown.webSetup != g.n.webSetup || s_shown.loggedIn != g.n.loggedIn || s_shown.syncing != g.n.syncing ||
-         s_shown.userPaused != g.m.userPaused ||
+  if (s_page == Scr::SettingsMachine) return s_shown.userPaused != g.m.userPaused || s_shown.link != g.m.link;
+  if (s_page != Scr::SettingsNetwork) return false;
+  return s_shown.haveWifi != g.n.haveWifiCreds || s_shown.webSetup != g.n.webSetup || s_shown.loggedIn != g.n.loggedIn || s_shown.syncing != g.n.syncing ||
          s_shown.wifi != g.n.wifi || strcmp(s_shown.pin, g.n.webPin) || strcmp(s_shown.ip, g.n.staIp);
 }
 
 void section(const char* t) {
+  if (lv_obj_get_child_cnt(s_list)) box(s_list, 1, theme::scale(20));
   lv_obj_t* l = micro(s_list, t, theme::dim());
-  lv_obj_set_style_pad_top(l, 16, 0);
+  lv_obj_set_width(l, theme::scale(300));
+  lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
 }
 lv_obj_t* text(const char* t, lv_color_t c) {
   lv_obj_t* l = label(s_list, t, theme::sans20(), c);
@@ -371,7 +379,19 @@ lv_obj_t* text(const char* t, lv_color_t c) {
   return l;
 }
 
-// Segmented pill ([XB-APP] white = selected).
+lv_obj_t* action(const char* title, lv_event_cb_t cb, void* data = nullptr) {
+  const int width = theme::scale(s_page == Scr::Settings ? 254 : 278);
+  auto* button = outlinePill(s_list, title, theme::dim(), width, theme::kMinTouch, cb, data);
+  auto* caption = lv_obj_get_child(button, 0);
+  lv_obj_set_style_text_font(caption, theme::sans20(), 0);
+  lv_obj_set_style_text_letter_space(caption, 0, 0);
+  setText(caption, title);
+  lv_obj_set_style_border_width(button, 1, 0);
+  lv_obj_set_style_border_color(button, theme::muted(), 0);
+  return button;
+}
+
+// Segmented control with a softly raised selected option.
 void segmented(const char* const* names, int n, int sel, lv_event_cb_t cb) {
   lv_obj_t* row = box(s_list, theme::scale(320), theme::kMinTouch);
   setBgColor(row, theme::raised());
@@ -380,13 +400,14 @@ void segmented(const char* const* names, int n, int sel, lv_event_cb_t cb) {
   lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   for (int i = 0; i < n; ++i) {
-    lv_obj_t* b = pill(row, names[i], i == sel ? theme::text() : theme::raised(), i == sel ? theme::onAccent() : theme::dim(),
+    lv_obj_t* b = pill(row, names[i], i == sel ? theme::control() : theme::raised(), i == sel ? theme::text() : theme::dim(),
                        theme::scale(300) / n, theme::kMinTouch, cb, reinterpret_cast<void*>(intptr_t(i)));
     (void)b;
   }
 }
 
 void rebuild();
+void rebuildKeepScroll();
 
 // Display steppers: [-] value [+] in one pill row (fits the round panel; no 5- or 6-way segmented
 // row). A tap updates the row in place (no rebuild under the finger), applies and persists it.
@@ -495,13 +516,13 @@ void onBattery(lv_event_t* e) {
   }
   u.noBattery = disconnected;
   settings::setUi(u);
-  rebuild();
+  rebuildKeepScroll();
 }
 void onOriginal(lv_event_t* e) {
   settings::Ui u = settings::ui();
   u.showOriginal = intptr_t(lv_event_get_user_data(e)) == 1;
   settings::setUi(u);
-  rebuild();
+  rebuildKeepScroll();
 }
 void onWebSetup(lv_event_t* e) {
   postNet(intptr_t(lv_event_get_user_data(e)) == 1 ? NetCmdType::WebSetup : NetCmdType::WebSetupOff);
@@ -528,13 +549,18 @@ void toOta(lv_event_t*) {
   }
   go(Scr::Ota);
 }
-void relangAsync(void*) { relanguage(); }
+void relangAsync(void*) {
+  if (current() != Scr::SettingsDisplay || !s_list) return;
+  const auto y = lv_obj_get_scroll_y(s_list);
+  relanguage();
+  lv_obj_scroll_to_y(s_list, y, LV_ANIM_OFF);
+}
 void onLang(lv_event_t* e) {
   const intptr_t i = intptr_t(lv_event_get_user_data(e));
   i18n::setPref(i == 1 ? i18n::Pref::En : i == 2 ? i18n::Pref::Ko : i18n::Pref::Auto);
   const bool changedLang = i18n::reevaluate("settings");
   if (changedLang) lv_async_call(relangAsync, nullptr);  // never delete the screen inside its own event
-  else lv_async_call([](void*) { if (s_list) rebuild(); }, nullptr);
+  else lv_async_call([](void*) { if (current() == Scr::SettingsDisplay && s_list) rebuildKeepScroll(); }, nullptr);
 }
 void toSetup(lv_event_t*) { go(Scr::Setup); }
 void toKeyboard(lv_event_t*) { go(Scr::Keyboard); }
@@ -565,28 +591,41 @@ void forgetAllFire(void*) {
   toast("Erasing...");
 }
 
-void rebuild() {
-  remember();
-  lv_obj_clean(s_list);
-  const settings::Ui u = settings::ui();
-  char v[96];
-  micro(s_list, "SETTINGS", theme::text());
-  section("LANGUAGE");
-  {
-    // Option labels are shown as-is in both languages (each in its own language).
-    static const char* const langs[3] = {"AUTO", "ENGLISH", "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4"};
-    segmented(langs, 3, int(i18n::pref()), onLang);
-    snprintf(v, sizeof v, i18n::tr("Auto (region): %s"),
-             i18n::lang() == i18n::Lang::Ko ? "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4" : "English");
-    if (i18n::pref() == i18n::Pref::Auto) text(v, theme::dim());
+struct Page {
+  Scr screen;
+  const char* title;
+};
+constexpr Page kPages[] = {
+    {Scr::Settings, "SETTINGS"}, {Scr::SettingsMachine, "MACHINE"},
+    {Scr::SettingsNetwork, "NETWORK & ACCOUNT"}, {Scr::SettingsDisplay, "DISPLAY"},
+    {Scr::SettingsUpdate, "UPDATES"}, {Scr::SettingsMore, "MORE"},
+};
+constexpr const char* kOnOff[] = {"OFF", "ON"};
+
+void openPage(lv_event_t* e) {
+  go(Scr(intptr_t(lv_event_get_user_data(e))));
+}
+
+void machine() {
+  if (g.m.userPaused) {
+    text("DISCONNECTED", theme::text());
+    text("The xBloom app on your phone can connect now. A restart reconnects.", theme::dim());
+    action("RECONNECT", onMachineLink, reinterpret_cast<void*>(1));
+  } else {
+    text(g.m.link == LinkUi::Ready ? "connected" : stateWord(), theme::text());
+    text("Disconnect so the xBloom app on your phone can connect.", theme::dim());
+    action("DISCONNECT MACHINE", onMachineLink);
   }
+}
+
+void network() {
+  char v[96];
   section("WI-FI");
-  snprintf(v, sizeof v, "%s", g.n.wifi == WifiUi::Up ? "connected" : g.n.haveWifiCreds ? "saved (off when idle)" : "not set up");
-  text(v, theme::text());
-  pill(s_list, "SET UP WITH PHONE", theme::text(), theme::onAccent(), 260, 64, toSetup, nullptr);
-  outlinePill(s_list, "USE KEYBOARD", theme::dim(), 260, 64, toKeyboard, nullptr);
+  text(g.n.wifi == WifiUi::Up ? "connected" : g.n.haveWifiCreds ? "saved (off when idle)" : "not set up", theme::text());
+  action("SET UP WITH PHONE", toSetup);
+  action("USE KEYBOARD", toKeyboard);
   if (g.n.haveWifiCreds) holdButton(s_list, "FORGET WI-FI", 1500, forgetWifiFire, nullptr);
-  section("ACCOUNT");
+  section("XBLOOM ACCOUNT");
   if (g.n.loggedIn) {
     text(g.n.emailMasked, theme::text());
     if (g.n.sessionSuspect) text("Session may have expired - log in again", theme::warn());
@@ -598,13 +637,14 @@ void rebuild() {
       text(v, theme::dim());
     }
     if (g.n.lastErrText[0]) text(g.n.lastErrText, theme::danger());
-    pill(s_list, g.n.syncing ? "SYNCING..." : "SYNC NOW", theme::text(), theme::onAccent(), 260, 64, sync, nullptr);
+    action(g.n.syncing ? "SYNCING..." : "SYNC NOW", sync);
     holdButton(s_list, "LOG OUT", 1500, logoutFire, nullptr);
   } else {
     text("Not logged in. Built-in samples, share links and recipe JSON still work.", theme::dim());
   }
   text("Unofficial API. Token stored on this device.", theme::dim());
-  section("WEB SETUP (SHARE LINKS, RECIPE JSON)");
+  section("WEB SETUP");
+  text("Share links and recipe JSON", theme::dim());
   if (g.n.webSetup) {
     // The PIN is not part of the URL: it is typed once on the page and exchanged for a session
     // bound to that phone; after that it is shown as used.
@@ -613,25 +653,11 @@ void rebuild() {
     snprintf(v, sizeof v, "PIN %s", g.n.webPin[0] ? g.n.webPin : "used (one phone unlocked)");
     text(v, theme::text());
   }
-  static const char* const onoff[2] = {"OFF", "ON"};
-  segmented(onoff, 2, g.n.webSetup ? 1 : 0, onWebSetup);
-  section("WIRELESS UPDATE");
-  text("Update from the Mac over Wi-Fi (tools/xb-ota-push.py).", theme::dim());
-#if defined(XB_BOARD_TRGB21) && !defined(XB_TRGB_PANEL_REV2)
-  outlinePill(s_list, "Check for update", theme::dim(), 260, 64, toUpdate, nullptr);
-#endif
-  outlinePill(s_list, "OPEN UPDATE WINDOW", theme::dim(), 260, 64, toOta, nullptr);
-  section("MACHINE");
-  if (g.m.userPaused) {
-    text("DISCONNECTED", theme::text());
-    text("The xBloom app on your phone can connect now. A restart reconnects.", theme::dim());
-    pill(s_list, "RECONNECT", theme::text(), theme::onAccent(), 260, 64, onMachineLink, reinterpret_cast<void*>(1));
-  } else {
-    text(g.m.link == LinkUi::Ready ? "connected" : stateWord(), theme::text());
-    text("Disconnect so the xBloom app on your phone can connect.", theme::dim());
-    outlinePill(s_list, "DISCONNECT MACHINE", theme::dim(), 260, 64, onMachineLink, nullptr);
-  }
-  holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr);
+  segmented(kOnOff, 2, g.n.webSetup ? 1 : 0, onWebSetup);
+}
+
+void display() {
+  char v[96];
   section("BRIGHTNESS");
   stepper(kStepBright);
   section("STANDBY BRIGHTNESS");
@@ -639,16 +665,34 @@ void rebuild() {
   section("SCREEN OFF AFTER");
   stepper(kStepTimeout);
   text("Touch wakes the screen; the first touch only wakes it.", theme::dim());
-  if (hal::supportsBatteryDisconnect()) {
-    section("NO-BATTERY MODE (USB ONLY)");
-    segmented(onoff, 2, u.noBattery ? 1 : 0, onBattery);
+  section("LANGUAGE");
+  {
+    // Option labels are shown as-is in both languages (each in its own language).
+    static const char* const langs[3] = {"AUTO", "ENGLISH", "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4"};
+    segmented(langs, 3, int(i18n::pref()), onLang);
+    snprintf(v, sizeof v, i18n::tr("Auto (region): %s"),
+             i18n::lang() == i18n::Lang::Ko ? "\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4" : "English");
+    if (i18n::pref() == i18n::Pref::Auto) text(v, theme::dim());
   }
-  section("SHOW ORIGINAL-MODEL RECIPES (VIEW ONLY)");
-  segmented(onoff, 2, u.showOriginal ? 1 : 0, onOriginal);
-  section("DANGER");
-  holdButton(s_list, "FORGET EVERYTHING", 3000, forgetAllFire, nullptr);
+}
+
+void updates() {
+  text("xbloom-xscreen " XB_FW_VERSION, theme::dim());
+#if defined(XB_BOARD_TRGB21) && !defined(XB_TRGB_PANEL_REV2)
+  action("Check for update", toUpdate);
+#endif
+  section("WIRELESS UPDATE");
+  action("OPEN UPDATE WINDOW", toOta);
+  text("Mac · xb-ota-push.py", theme::dim());
+}
+
+void more() {
+  const settings::Ui u = settings::ui();
+  char v[96];
+  section("MACHINE");
+  auto* forget = holdButton(s_list, "FORGET / RE-PAIR", 1500, forgetMachineFire, nullptr, theme::dangerFaint());
+  lv_obj_set_width(forget, theme::scale(244));
   section("ABOUT");
-  text("xbloom-xscreen " XB_FW_VERSION, theme::text());
   snprintf(v, sizeof v, "Touch controller: %s", hal::touchModelName());
   text(v, theme::dim());
   if (!hal::supportsBatteryDisconnect()) {
@@ -663,23 +707,68 @@ void rebuild() {
        "xbloom-ble protocol (MIT), Doto + Montserrat + Pretendard fonts (SIL OFL 1.1), Arduino-ESP32 (LGPL-2.1). "
        "See THIRD_PARTY.md.",
        theme::dim());
-  box(s_list, 10, 90);
-  lv_obj_update_layout(s_list);
-  scrollArcRefresh(s_arc);
+  if (hal::supportsBatteryDisconnect()) {
+    section("NO-BATTERY MODE (USB ONLY)");
+    segmented(kOnOff, 2, u.noBattery ? 1 : 0, onBattery);
+  }
+  section("SHOW ORIGINAL-MODEL RECIPES (VIEW ONLY)");
+  segmented(kOnOff, 2, u.showOriginal ? 1 : 0, onOriginal);
+  section("DANGER");
+  holdButton(s_list, "FORGET EVERYTHING", 3000, forgetAllFire, nullptr, theme::dangerFaint());
 }
 
-void build(lv_obj_t* scr) {
+void rebuild() {
+  s_dirty = false;
+  remember();
+  lv_obj_clean(s_list);
+  for (auto& step : s_step) step = {};
+  switch (s_page) {
+    case Scr::Settings:
+      for (const auto& page : kPages) {
+        if (page.screen == Scr::Settings) continue;
+        auto* row = action(page.title, openPage, reinterpret_cast<void*>(intptr_t(page.screen)));
+        lv_obj_set_height(row, theme::scale(48));
+        lv_obj_set_style_text_color(lv_obj_get_child(row, 0), theme::text(), 0);
+      }
+      break;
+    case Scr::SettingsMachine: machine(); break;
+    case Scr::SettingsNetwork: network(); break;
+    case Scr::SettingsDisplay: display(); break;
+    case Scr::SettingsUpdate: updates(); break;
+    case Scr::SettingsMore: more(); break;
+    default: break;
+  }
+  lv_obj_update_layout(s_list);
+  if (s_arc) scrollArcRefresh(s_arc);
+}
+
+void build(lv_obj_t* scr, Scr page) {
+  s_page = page;
+  for (const auto& entry : kPages) {
+    if (entry.screen == page) {
+      auto* title = micro(scr, entry.title, theme::dim());
+      lv_obj_align(title, LV_ALIGN_TOP_MID, 0, theme::scale(69));
+      break;
+    }
+  }
+  const bool menu = page == Scr::Settings;
   s_list = lv_obj_create(scr);
-  lv_obj_add_event_cb(s_list, [](lv_event_t*) { s_list = nullptr; }, LV_EVENT_DELETE, nullptr);
+  lv_obj_add_event_cb(s_list, [](lv_event_t* e) {
+    if (s_list == lv_event_get_target(e)) s_list = nullptr;
+  }, LV_EVENT_DELETE, nullptr);
   lv_obj_remove_style_all(s_list);
-  lv_obj_set_size(s_list, theme::scale(340), theme::scale(420));
-  lv_obj_center(s_list);
+  lv_obj_set_size(s_list, theme::scale(324), theme::scale(menu ? 290 : 280));
+  lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, theme::scale(menu ? 112 : 104));
   lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  lv_obj_set_style_pad_row(s_list, 8, 0);
-  lv_obj_set_style_pad_top(s_list, 50, 0);
+  lv_obj_set_style_pad_row(s_list, theme::scale(menu ? 10 : 12), 0);
+  lv_obj_set_style_pad_top(s_list, theme::scale(page == Scr::SettingsMachine ? 32 : 4), 0);
+  lv_obj_set_style_pad_bottom(s_list, theme::scale(8), 0);
   lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
-  s_arc = scrollArc(scr, s_list);
+  lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_clear_flag(s_list, LV_OBJ_FLAG_SCROLL_ELASTIC);
+  if (menu) lv_obj_clear_flag(s_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  s_arc = menu ? nullptr : scrollArc(scr, s_list);
   rebuild();
 }
 
@@ -691,9 +780,10 @@ void rebuildKeepScroll() {
 }
 
 void event(const AppEvent& e) {
-  if (e.type == AppEvtType::LoginOk || e.type == AppEvtType::RecipesChanged || e.type == AppEvtType::SyncDone ||
-      e.type == AppEvtType::SyncFailed || e.type == AppEvtType::WifiUp || e.type == AppEvtType::WifiDown) {
-    if (!lv_obj_is_scrolling(s_list)) rebuildKeepScroll();
+  if (s_list && s_page == Scr::SettingsNetwork &&
+      (e.type == AppEvtType::LoginOk || e.type == AppEvtType::RecipesChanged || e.type == AppEvtType::SyncDone ||
+       e.type == AppEvtType::SyncFailed || e.type == AppEvtType::WifiUp || e.type == AppEvtType::WifiDown)) {
+    s_dirty = true;
   }
 }
 
@@ -701,7 +791,7 @@ void update() {
   // A pressed control (e.g. a hold button) is never deleted under the finger.
   lv_indev_t* in = hal::lvglTouchIndev();
   const bool touching = in && in->proc.state == LV_INDEV_STATE_PRESSED;
-  if (!touching && !lv_obj_is_scrolling(s_list) && changed()) rebuildKeepScroll();
+  if (s_list && !touching && !lv_obj_is_scrolling(s_list) && (s_dirty || changed())) rebuildKeepScroll();
 }
 }  // namespace setts
 
@@ -712,7 +802,7 @@ void homeUpdate() { homes::update(); }
 void statusBuild(lv_obj_t* s) { status::build(s); }
 void statusUpdate() { status::update(); }
 void statusEvent(const AppEvent& e) { status::event(e); }
-void settingsBuild(lv_obj_t* s) { setts::build(s); }
+void settingsBuild(lv_obj_t* s, Scr page) { setts::build(s, page); }
 void settingsEvent(const AppEvent& e) { setts::event(e); }
 void settingsUpdate() { setts::update(); }
 

@@ -13,7 +13,12 @@ void goBack() { back(); }
 // Home has no back: there the same '<' opens Categories, the page its left swipe opens.
 void attachBackChevron(lv_obj_t* scr, Scr s) {
   if (s == Scr::Home) backChevron(scr, toCategories);
-  else if (ops(s).backAllowed) backChevron(scr, goBack);
+  else if (ops(s).backAllowed) {
+    lv_obj_add_event_cb(scr, [](lv_event_t*) {
+      if (lv_indev_get_gesture_dir(lv_indev_get_act()) == LV_DIR_RIGHT && ops(current()).backAllowed) back();
+    }, LV_EVENT_GESTURE, nullptr);
+    backChevron(scr, goBack);
+  }
 }
 
 }  // namespace ui

@@ -4,7 +4,7 @@
 Copy to the Mac as ~/.xb-tools/xb-ota-push.py and run it with the tools venv:
 
     ~/.xb-tools/venv/bin/pip install zeroconf        # once (esptool/pyserial already there)
-    # on the device: Settings > WIRELESS UPDATE > OPEN UPDATE WINDOW, read the code on the screen
+    # on the device: Settings > UPDATES > OPEN UPDATE WINDOW, read the code on the screen
     XB_OTA_CODE=7KQ2-M9XZ ~/.xb-tools/venv/bin/python ~/.xb-tools/xb-ota-push.py firmware.bin
     ~/.xb-tools/venv/bin/python ~/.xb-tools/xb-ota-push.py --discover
     ~/.xb-tools/venv/bin/python ~/.xb-tools/xb-ota-push.py --dry-run firmware.bin
@@ -219,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.discover:
         devs = discover(a.timeout)
         if not devs:
-            print("no xbloom-xscreen found (open Settings > WIRELESS UPDATE on the device; same Wi-Fi as this computer)")
+            print("no xbloom-xscreen found (open Settings > UPDATES on the device; same Wi-Fi as this computer)")
             return 1
         for d in devs:
             print(f"{d['name']}  {d['ip']}:{d['port']}  {d['service']}  {d['txt']}")
@@ -261,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     if wait_back(img.elf):
         print(f"back: running elf {img.elf}")
         return 0
-    print("not seen yet (needs zeroconf, or Wi-Fi on the device was busy). Check Settings > ABOUT on the device.")
+    print("not seen yet (needs zeroconf, or Wi-Fi on the device was busy). Check Settings > UPDATES on the device.")
     return 0
 
 

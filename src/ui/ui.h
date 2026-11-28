@@ -12,7 +12,11 @@ namespace ui {
 
 enum class Scr : uint8_t { Boot, Setup, Keyboard, Home, Recipes, Detail, Approve, Brew, Done, Status, Settings, Categories,
                            Replace,  // Replace (XS-6): confirm replacing the armed, unstarted recipe
-                           Ota, Update };
+                           Ota, Update, SettingsMachine, SettingsNetwork, SettingsDisplay, SettingsUpdate, SettingsMore };
+
+constexpr bool isSettingsScreen(Scr s) {
+  return s == Scr::Settings || (s >= Scr::SettingsMachine && s <= Scr::SettingsMore);
+}
 
 struct State {
   MachineSnapshot m;
@@ -42,7 +46,7 @@ const ScreenOps& ops(Scr s);
 // Adds the shared left-edge '<' (widgets.h backChevron) as the LAST child of `scr`, after the
 // screen built its content (above lists, rims, scroll arcs): Home -> Categories (same as its left
 // swipe); every backAllowed screen -> back() (same as the right-swipe back gesture); none on the
-// other screens (Boot, Brew). Called by load() for every screen.
+// other screens (Boot, Brew). Also binds the right-swipe gesture where back is allowed.
 void attachBackChevron(lv_obj_t* scr, Scr s);
 
 // XS-6 follow-up 2: a back / home navigation FROM these screens cancels our armed, unstarted

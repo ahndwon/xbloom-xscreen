@@ -126,6 +126,12 @@ inline constexpr Pair kKo[] = {
   {"NAME", "이름"},
   // ---- settings
   {"SETTINGS", "설정"},
+  {"NETWORK & ACCOUNT", "네트워크·계정"},
+  {"XBLOOM ACCOUNT", "xBloom 계정"},
+  {"UPDATES", "업데이트"},
+  {"MORE", "기타"},
+  {"WEB SETUP", "웹 설정"},
+  {"Share links and recipe JSON", "공유 링크와 레시피 JSON"},
   {"WI-FI", "Wi-Fi"},
   {"connected", "연결됨"},
   {"saved (off when idle)", "저장됨 (대기 시 꺼짐)"},
@@ -186,7 +192,7 @@ inline constexpr Pair kKo[] = {
   // ---- XS-10 wireless update (OTA) window
   {"WIRELESS UPDATE", "무선 업데이트"},
   {"OPEN UPDATE WINDOW", "업데이트 창 열기"},
-  {"Update from the Mac over Wi-Fi (tools/xb-ota-push.py).", "맥에서 Wi-Fi로 업데이트해요 (tools/xb-ota-push.py)."},
+  {"Mac · xb-ota-push.py", "맥 · xb-ota-push.py"},
   {"Connecting to Wi-Fi", "Wi-Fi 연결 중"},
   {"Ready for the Mac", "맥에서 보낼 수 있어요"},
   {"Receiving %u%%", "받는 중 %u%%"},

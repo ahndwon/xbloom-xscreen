@@ -39,18 +39,21 @@ int XbSerialShim::printf(const char* f, ...) {
   va_end(ap);
   return 0;
 }
+static lv_indev_t* s_indev;
+static bool s_batteryDisconnect;
 namespace hal {
-lv_indev_t* lvglTouchIndev() { return nullptr; }
+lv_indev_t* lvglTouchIndev() { return s_indev; }
 uint32_t lastInputMs() { return 0; }
 void markInputActivity() {}
 void Display::setBrightness(uint8_t) {}
 Display& display() { static Display d; return d; }
 PowerStatus powerStatus(bool) { return PowerStatus(); }
-bool supportsBatteryDisconnect() { return false; }
-bool setBatteryDisconnected(bool) { return false; }
+bool supportsBatteryDisconnect() { return s_batteryDisconnect; }
+bool setBatteryDisconnected(bool) { return s_batteryDisconnect; }
 const char* touchModelName() { return "native"; }
 }  // namespace hal
 
+static i18n::Pref g_pref = i18n::Pref::Auto;
 static i18n::Lang g_lang = i18n::Lang::Ko;
 namespace i18n {
 Lang lang() { return g_lang; }
@@ -63,14 +66,15 @@ const char* display(const char* txt, const lv_font_t* font, char* buf, size_t ca
   sanitize(tr(txt ? txt : ""), buf, cap, hasGlyph, const_cast<lv_font_t*>(font));
   return buf;
 }
-Pref pref() { return Pref(0); }
-void setPref(Pref) {}
+Pref pref() { return g_pref; }
+void setPref(Pref p) { g_pref = p; }
 bool reevaluate(const char*) { return false; }
 }  // namespace i18n
 
 namespace settings {
-Ui ui() { return Ui(); }
-void setUi(const Ui&) {}
+static Ui s_ui;
+Ui ui() { return s_ui; }
+void setUi(const Ui& u) { s_ui = u; }
 bool swipeSeen() { return false; }
 void setSwipeSeen() {}
 }  // namespace settings
@@ -202,7 +206,8 @@ static void tapAt(int x, int y) {
 }
 
 static const char* const kNames[] = {"boot", "setup", "keyboard", "home", "recipes", "detail", "approve",
-                                     "brew", "done", "status", "settings", "cats", "replace", "ota", "update"};
+                                     "brew", "done", "status", "settings", "cats", "replace", "ota", "update",
+                                     "settings_machine", "settings_network", "settings_display", "settings_update", "settings_more"};
 constexpr int kScreens = int(sizeof kNames / sizeof kNames[0]);
 
 // As ui_task load(): a fresh screen, the screen's own build, then the shared chevron on top.
@@ -489,7 +494,7 @@ static void test_user_disconnect_screens() {
     ui::g.m.state = 0x01;
     ui::g.m.canLoad = true;
     g_mcmds.clear();
-    build(ui::Scr::Settings);
+    build(ui::Scr::SettingsMachine);
     const char* disc = ko ? "\xEB\xA8\xB8\xEC\x8B\xA0 \xEC\x97\xB0\xEA\xB2\xB0 \xED\x95\xB4\xEC\xA0\x9C" : "DISCONNECT MACHINE";
     lv_obj_t* dl = labelObj(ui::g_screen, disc);
     TEST_ASSERT_NOT_NULL_MESSAGE(dl, "DISCONNECT MACHINE in Settings");
@@ -501,7 +506,7 @@ static void test_user_disconnect_screens() {
     ui::g.m = MachineSnapshot();
     ui::g.m.link = LinkUi::Paused;
     ui::g.m.userPaused = true;
-    build(ui::Scr::Settings);
+    build(ui::Scr::SettingsMachine);
     const char* off = ko ? "\xEC\x97\xB0\xEA\xB2\xB0 \xED\x95\xB4\xEC\xA0\x9C\xEB\x90\xA8" : "DISCONNECTED";  // 연결 해제됨
     const char* rec = ko ? "\xEB\x8B\xA4\xEC\x8B\x9C \xEC\x97\xB0\xEA\xB2\xB0" : "RECONNECT";              // 다시 연결
     TEST_ASSERT_NOT_NULL(labelObj(ui::g_screen, off));
@@ -548,6 +553,170 @@ static void test_user_disconnect_screens() {
   g_lang = i18n::Lang::Ko;
 }
 
+static void swipeBack() {
+  for (int x : {61, 88, 115, 142, 169}) {
+    lv_indev_data_t d{};
+    d.point = {lv_coord_t(x), 98};
+    d.state = LV_INDEV_STATE_PRESSED;
+    s_touch.push_back(d);
+  }
+  s_touch.push_back(lv_indev_data_t{});
+  advance(300);
+}
+
+static void test_settings_pages_navigation_and_render() {
+  using ui::Scr;
+  const struct {
+    Scr screen;
+    const char* en;
+    const char* ko;
+    const char* file;
+  } pages[] = {
+      {Scr::SettingsMachine, "MACHINE", "머신", "settings_machine"},
+      {Scr::SettingsNetwork, "NETWORK & ACCOUNT", "네트워크·계정", "settings_network"},
+      {Scr::SettingsDisplay, "DISPLAY", "화면", "settings_display"},
+      {Scr::SettingsUpdate, "UPDATES", "업데이트", "settings_update"},
+      {Scr::SettingsMore, "MORE", "기타", "settings_more"},
+  };
+  ui::g.m = {};
+  ui::g.m.link = LinkUi::Ready;
+  ui::g.n = {};
+  for (auto lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    g_lang = lang;
+    const bool ko = lang == i18n::Lang::Ko;
+    const char* suffix = ko ? "_ko" : "_en";
+    build(Scr::Settings);
+    TEST_ASSERT_TRUE(labelIs(ui::g_screen, ko ? "설정" : "SETTINGS"));
+    dump((std::string("settings") + suffix).c_str());
+    for (const auto& page : pages) {
+      const char* title = ko ? page.ko : page.en;
+      lv_obj_t* rowLabel = labelObj(ui::g_screen, title);
+      TEST_ASSERT_NOT_NULL_MESSAGE(rowLabel, title);
+      lv_area_t bounds;
+      lv_obj_get_coords(lv_obj_get_parent(rowLabel), &bounds);
+      for (int x : {int(bounds.x1), int(bounds.x2)})
+        for (int y : {int(bounds.y1), int(bounds.y2)})
+          TEST_ASSERT_TRUE_MESSAGE(std::hypot(x - 240.0, y - 240.0) <= 234.0, title);
+      const size_t nav = ui::g_nav.size();
+      tapAt(240, (bounds.y1 + bounds.y2) / 2);
+      TEST_ASSERT_EQUAL(nav + 1, ui::g_nav.size());
+      TEST_ASSERT_EQUAL(int(page.screen), int(ui::g_nav.back()));
+      build(page.screen);
+      TEST_ASSERT_TRUE(labelIs(ui::g_screen, title));
+      dump((std::string(page.file) + suffix).c_str());
+      int backs = ui::g_backs;
+      tapAt(16, 240);
+      TEST_ASSERT_EQUAL(backs + 1, ui::g_backs);
+      swipeBack();
+      TEST_ASSERT_EQUAL_MESSAGE(backs + 2, ui::g_backs, title);
+      build(Scr::Settings);
+    }
+  }
+}
+
+static void pressLabel(const char* label, unsigned duration) {
+  auto* item = labelObj(ui::g_screen, i18n::tr(label));
+  TEST_ASSERT_NOT_NULL_MESSAGE(item, label);
+  showInList(item);
+  lv_area_t a;
+  lv_obj_get_coords(item, &a);
+  lv_indev_data_t d{};
+  d.point = {lv_coord_t((a.x1 + a.x2) / 2), lv_coord_t((a.y1 + a.y2) / 2)};
+  d.state = LV_INDEV_STATE_PRESSED;
+  for (unsigned t = 0; t < duration; t += 30) {
+    s_touch.push_back(d);
+    advance(30);
+  }
+  s_touch.clear();
+  advance(80);
+}
+
+static void test_settings_existing_controls() {
+  using ui::Scr;
+  const auto has = [](const char* en) {
+    TEST_ASSERT_TRUE_MESSAGE(labelIs(ui::g_screen, i18n::tr(en)), en);
+  };
+  const auto click = [](const char* en) {
+    TEST_ASSERT_TRUE_MESSAGE(clickRowShowing(ui::g_screen, i18n::tr(en)), en);
+  };
+  const auto net = [&](const char* en, NetCmdType cmd) {
+    g_net.clear();
+    click(en);
+    TEST_ASSERT_EQUAL(1, g_net.size());
+    TEST_ASSERT_EQUAL(int(cmd), int(g_net.back().first));
+  };
+  for (auto lang : {i18n::Lang::Ko, i18n::Lang::En}) {
+    g_lang = lang;
+    ui::g.m = {};
+    ui::g.n = {};
+    ui::g.n.haveWifiCreds = true;
+    ui::g.n.loggedIn = true;
+    std::strcpy(ui::g.n.emailMasked, "Demo account");
+    build(Scr::SettingsNetwork);
+    for (const auto* name : {"WI-FI", "XBLOOM ACCOUNT", "FORGET WI-FI", "LOG OUT", "WEB SETUP", "Demo account"}) has(name);
+    click("SET UP WITH PHONE");
+    TEST_ASSERT_EQUAL(int(Scr::Setup), int(ui::g_nav.back()));
+    click("USE KEYBOARD");
+    TEST_ASSERT_EQUAL(int(Scr::Keyboard), int(ui::g_nav.back()));
+    net("SYNC NOW", NetCmdType::SyncRecipes);
+    net("ON", NetCmdType::WebSetup);
+    net("OFF", NetCmdType::WebSetupOff);
+    for (const auto& hold : {std::pair{"FORGET WI-FI", NetCmdType::ForgetWifi}, std::pair{"LOG OUT", NetCmdType::Logout}}) {
+      g_net.clear();
+      pressLabel(hold.first, 1650);
+      TEST_ASSERT_EQUAL(1, g_net.size());
+      TEST_ASSERT_EQUAL(int(hold.second), int(g_net.back().first));
+    }
+
+    build(Scr::SettingsDisplay);
+    for (const auto* name : {"BRIGHTNESS", "STANDBY BRIGHTNESS", "SCREEN OFF AFTER", "LANGUAGE", "AUTO", "ENGLISH", "한국어"}) has(name);
+    auto values = settings::Ui{};
+    values.brightLevel = 3;
+    settings::setUi(values);
+    click("+");
+    TEST_ASSERT_EQUAL_UINT8(4, settings::ui().brightLevel);
+    click("-");
+    TEST_ASSERT_EQUAL_UINT8(3, settings::ui().brightLevel);
+    click("ENGLISH");
+    TEST_ASSERT_EQUAL(int(i18n::Pref::En), int(g_pref));
+    advance(50);
+    click("한국어");
+    TEST_ASSERT_EQUAL(int(i18n::Pref::Ko), int(g_pref));
+    advance(50);
+    click("AUTO");
+    TEST_ASSERT_EQUAL(int(i18n::Pref::Auto), int(g_pref));
+    advance(50);
+
+    build(Scr::SettingsUpdate);
+    has("Check for update");
+    click("OPEN UPDATE WINDOW");
+    TEST_ASSERT_EQUAL(int(Scr::Ota), int(ui::g_nav.back()));
+
+    build(Scr::SettingsMore);
+    for (const auto* name : {"FORGET / RE-PAIR", "SHOW ORIGINAL-MODEL RECIPES (VIEW ONLY)",
+                             "FORGET EVERYTHING", "ABOUT", "Touch controller: native"}) has(name);
+    g_mcmds.clear();
+    pressLabel("FORGET / RE-PAIR", 300);
+    TEST_ASSERT_EQUAL(0, countCmd(MachineCmdType::Forget));
+    pressLabel("FORGET / RE-PAIR", 1650);
+    TEST_ASSERT_EQUAL(1, countCmd(MachineCmdType::Forget));
+    g_net.clear();
+    pressLabel("FORGET EVERYTHING", 1650);
+    TEST_ASSERT_TRUE(g_net.empty());
+    pressLabel("FORGET EVERYTHING", 3150);
+    TEST_ASSERT_EQUAL(1, g_net.size());
+    TEST_ASSERT_EQUAL(int(NetCmdType::ForgetAll), int(g_net.back().first));
+    click("ON");
+    TEST_ASSERT_TRUE(settings::ui().showOriginal);
+    s_batteryDisconnect = true;
+    build(Scr::SettingsMore);
+    has("NO-BATTERY MODE (USB ONLY)");
+    click("OFF");
+    TEST_ASSERT_FALSE(settings::ui().noBattery);
+    s_batteryDisconnect = false;
+  }
+}
+
 static void test_release_update_settings_and_confirmation() {
   ui::g.m = {};
   ui::g.n = {};
@@ -557,7 +726,7 @@ static void test_release_update_settings_and_confirmation() {
     g_lang = lang;
     g_net.clear();
     ui::g_nav.clear();
-    build(ui::Scr::Settings);
+    build(ui::Scr::SettingsUpdate);
     TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, ko ? "업데이트 확인" : "Check for update"));
     TEST_ASSERT_EQUAL(1, g_net.size());
     TEST_ASSERT_EQUAL(int(NetCmdType::UpdateCheck), int(g_net.back().first));
@@ -587,7 +756,7 @@ static void test_release_update_settings_and_confirmation() {
     TEST_ASSERT_FALSE(upd::ticket.pending(id));
     TEST_ASSERT_EQUAL(1, g_net.size());
 
-    build(ui::Scr::Settings);
+    build(ui::Scr::SettingsUpdate);
     TEST_ASSERT_TRUE(clickRowShowing(ui::g_screen, ko ? "업데이트 확인" : "Check for update"));
     build(ui::Scr::Update);
     ready();
@@ -620,7 +789,7 @@ int main(int, char**) {
   lv_indev_drv_init(&id);
   id.type = LV_INDEV_TYPE_POINTER;
   id.read_cb = touchRead;
-  lv_indev_drv_register(&id);
+  s_indev = lv_indev_drv_register(&id);
   theme::apply();
   UNITY_BEGIN();
   RUN_TEST(test_every_screen);
@@ -629,6 +798,8 @@ int main(int, char**) {
   RUN_TEST(test_brew_rim_dump);
   RUN_TEST(test_back_cancels_armed_screens);
   RUN_TEST(test_user_disconnect_screens);
+  RUN_TEST(test_settings_pages_navigation_and_render);
+  RUN_TEST(test_settings_existing_controls);
   RUN_TEST(test_release_update_settings_and_confirmation);
   return UNITY_END();
 }

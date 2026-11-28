@@ -31,17 +31,12 @@ uint32_t s_bootDown = 0;
 bool s_bootLong = false;
 bool s_bootWoke = false;
 
-void gesture(lv_event_t* e) {
-  if (lv_indev_get_gesture_dir(lv_indev_get_act()) == LV_DIR_RIGHT && ops(current()).backAllowed) back();
-}
-
 void load(Scr s) {
   if (s_depth > 0) {
     const ScreenOps& old = ops(s_stack[s_depth - 1]);
     if (old.leave) old.leave();
   }
   lv_obj_t* scr = screenBase();
-  lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, nullptr);
   ops(s).build(scr);
   attachBackChevron(scr, s);  // last child: above everything the screen built
   // LVGL 8.3 crashes (NULL deref in lv_scr_load_anim) when a new load starts while a
@@ -118,7 +113,7 @@ void bootButton(uint32_t now) {
     s_bootWoke = s_off || s_dimmed;
   } else if (down && !s_bootLong && now - s_bootDown > 3000) {
     s_bootLong = true;
-    if (current() != Scr::Settings && (current() == Scr::Home || ops(current()).backAllowed) &&
+    if (!isSettingsScreen(current()) && (current() == Scr::Home || ops(current()).backAllowed) &&
         (current() != Scr::Update || upd::ticket.cancel(upd::ticket.latest()))) go(Scr::Settings);
   } else if (!down && s_bootDown) {
     if (!s_bootLong && !s_bootWoke) {
@@ -137,7 +132,7 @@ void bootButton(uint32_t now) {
 void relang(const char* trigger) {
   if (!i18n::reevaluate(trigger)) return;
   const Scr c = current();
-  if (c == Scr::Home || c == Scr::Recipes || c == Scr::Settings || c == Scr::Status || c == Scr::Detail ||
+  if (c == Scr::Home || c == Scr::Recipes || isSettingsScreen(c) || c == Scr::Status || c == Scr::Detail ||
       c == Scr::Categories || c == Scr::Replace)
     replace(c);
 }

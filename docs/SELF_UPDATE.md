@@ -1,6 +1,6 @@
 # GitHub release updates
 
-On the LilyGO T-RGB 2.1-inch release target (`t_rgb_21`), open **Settings → Wireless Update → Check for update** (**설정 → 무선 업데이트 → 업데이트 확인**). The board checks GitHub on demand and shows the running version, release version and image size. Tap **Update** to install. The quiet **Cancel** action, back chevron and right swipe cancel the check or download. After an error, **Try again** starts a fresh check and asks for confirmation again.
+On the LilyGO T-RGB 2.1-inch release target (`t_rgb_21`), open **Settings → Updates → Check for update** (**설정 → 업데이트 → 업데이트 확인**). The board checks GitHub on demand and shows the running version, release version and image size. Tap **Update** to install. The quiet **Cancel** action, back chevron and right swipe cancel the check or download. After an error, **Try again** starts a fresh check and asks for confirmation again.
 
 | Checking | Confirming a release |
 | --- | --- |

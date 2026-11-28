@@ -699,12 +699,12 @@ void holdEvent(lv_event_t* e) {
 }
 }  // namespace
 
-lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire, void* ctx) {
+lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire, void* ctx, lv_color_t color) {
   lv_obj_t* b = lv_obj_create(p);
   lv_obj_remove_style_all(b);
   lv_obj_set_size(b, 220, 72);
   lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
-  lv_obj_set_style_border_color(b, theme::danger(), 0);
+  lv_obj_set_style_border_color(b, color, 0);
   lv_obj_set_style_border_width(b, 2, 0);
   lv_obj_set_style_clip_corner(b, true, 0);
   // No PRESS_LOCK: LVGL then re-targets the pointer and sends PRESS_LOST when it leaves.
@@ -718,10 +718,10 @@ lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire,
   d->bar = lv_obj_create(b);
   lv_obj_remove_style_all(d->bar);
   lv_obj_set_size(d->bar, 0, LV_PCT(100));
-  lv_obj_set_style_bg_color(d->bar, theme::danger(), 0);
+  lv_obj_set_style_bg_color(d->bar, color, 0);
   lv_obj_set_style_bg_opa(d->bar, LV_OPA_40, 0);
   lv_obj_clear_flag(d->bar, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_t* l = micro(b, txt, theme::danger());
+  lv_obj_t* l = micro(b, txt, color);
   lv_obj_center(l);
   lv_obj_add_event_cb(b, holdEvent, LV_EVENT_ALL, d);
   return b;

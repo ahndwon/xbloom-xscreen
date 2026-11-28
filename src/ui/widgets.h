@@ -79,7 +79,8 @@ void stateRingSet(lv_obj_t* o, lv_color_t c);
 // Destructive control: outlined danger pill; fires on completion of a hold, aborts if the finger
 // slides off or lifts early (PLAN.md "Touch").
 using HoldFn = void (*)(void* ctx);
-lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire, void* ctx);
+lv_obj_t* holdButton(lv_obj_t* p, const char* txt, uint32_t holdMs, HoldFn fire, void* ctx,
+                     lv_color_t color = theme::danger());
 
 // Back-style edge control: a small left-pointing '<' (12x22 V, 3 px round-capped line in
 // theme::dim()) at the left edge, vertically centred, inside an invisible 56x88 tap target. Created
