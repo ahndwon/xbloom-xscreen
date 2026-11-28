@@ -12,6 +12,7 @@
 #include "esp_wifi.h"
 #include "net/wifi_mgr.h"
 #include "xb_http_body.h"
+#include "xb_http_headers.h"
 
 using namespace upd;
 
@@ -101,6 +102,85 @@ static void test_fragmented_http_bodies() {
   expect({"hello!", HttpBody(Framing::Length, 6)}, BodyResult::Oversized, 6);
 }
 
+static void test_github_header_chain() {
+  const std::string tagged = "https://github.com/ahndwon/xbloom-xscreen/releases/download/v0.1.2/manifest.json";
+  std::string cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/";
+  cdn.resize(124, 'a');
+  cdn += '?' + std::string(790, 'x');
+  TEST_ASSERT_EQUAL(80, tagged.size());
+  TEST_ASSERT_EQUAL(915, cdn.size());
+  const std::string csp = "Content-Security-Policy: ";
+  const std::string cookie = "Set-Cookie: ";
+  const std::string body(341, 'b');
+  const std::string replies[] = {
+    "HTTP/1.1 302 Found\r\nContent-Type: text/html\r\nLocation: " + tagged + "\r\n" +
+      csp + std::string(4203 - csp.size(), 'x') + "\r\n" +
+      cookie + std::string(415 - cookie.size(), 'x') + "\r\nContent-Length: 0\r\n\r\n",
+    "HTTP/1.1 302 Found\r\nLocation: " + cdn + "\r\nContent-Length: 0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nContent-Length: 341\r\n\r\n" + body,
+  };
+
+  const View targets[] = {kLatest, tagged, cdn};
+  Redirects redirects;
+  char line[kMaxUrl + 32], location[kMaxUrl + 1], next[kMaxUrl + 1];
+  std::string current = kLatest;
+  unsigned hops = 0;
+  for (const auto& reply : replies) {
+    TEST_ASSERT_TRUE(targets[hops] == current);
+    ++hops;
+    FragmentedBody stream{reply, HttpBody()};
+    HttpHeaders headers;
+    TEST_ASSERT_NULL(headers.read(stream, line, location));
+    if (headers.redirect()) {
+      TEST_ASSERT_EQUAL(302, headers.code);
+      TEST_ASSERT_LESS_THAN(3, hops);
+      TEST_ASSERT_EQUAL(targets[hops].size(), headers.locationLength);
+      View rejectedHost;
+      TEST_ASSERT_NULL(redirects.resolve(current, location, next, rejectedHost));
+      current = next;
+      continue;
+    }
+    TEST_ASSERT_EQUAL(200, headers.code);
+    TEST_ASSERT_TRUE(headers.lengthSeen);
+    TEST_ASSERT_EQUAL(341, headers.length);
+    stream.body = HttpBody(Framing::Length, headers.length);
+    FragmentedBody::Reader reader{stream};
+    uint8_t received[341];
+    size_t bytes;
+    TEST_ASSERT_EQUAL(int(BodyResult::Complete), int(readBounded(reader, received, sizeof received, bytes)));
+    TEST_ASSERT_EQUAL(body.size(), bytes);
+    TEST_ASSERT_EQUAL_MEMORY(body.data(), received, bytes);
+    break;
+  }
+  TEST_ASSERT_EQUAL(3, hops);
+
+  View rejectedHost;
+  TEST_ASSERT_EQUAL_STRING("Disallowed redirect host",
+      redirects.resolve(current, "https://example.org/file?dummy", next, rejectedHost));
+  TEST_ASSERT_TRUE(rejectedHost == "example.org");
+  rejectedHost = {};
+  TEST_ASSERT_EQUAL_STRING("Disallowed redirect host",
+      redirects.resolve(current, "https://dummy@example.org/file", next, rejectedHost));
+  TEST_ASSERT_TRUE(rejectedHost.empty());
+}
+
+static void test_github_header_errors() {
+  char line[kMaxUrl + 32], location[kMaxUrl + 1];
+  const auto expect = [&](View reply, const char* error, size_t locationLength = 0) {
+    FragmentedBody stream{reply, HttpBody()};
+    HttpHeaders headers;
+    TEST_ASSERT_EQUAL_STRING(error, headers.read(stream, line, location));
+    TEST_ASSERT_EQUAL(locationLength, headers.locationLength);
+  };
+  expect("HTTP/1.1 302 Found\r\nLocation: https://github.com/partial", "Redirect Location truncated");
+  expect("HTTP/1.1 302 Found\r\nLocation: " + std::string(3000, 'x') + "\r\n\r\n", "Redirect too long", 3000);
+  expect("HTTP/1.1 302 Found\r\n\r\n", "Redirect Location missing");
+  expect("HTTP/1.1 200 OK\r\nContent-Length: " + std::string(3000, '0') + "\r\n\r\n", "HTTP header truncated");
+  expect("HTTP/1.1 200 OK\r\nTransfer-Encoding: " + std::string(3000, 'x') + "\r\n\r\n", "HTTP header truncated");
+  expect("HTTP/1.1 200 " + std::string(3000, 'x') + "\r\n\r\n", "HTTP status line truncated");
+  expect("HTTP/1.1 404 Not Found\r\n\r\n", "GitHub HTTP error");
+}
+
 std::string manifestJson(std::string size = "4096", std::string sha = std::string(64, 'a'),
                          std::string board = "t_rgb_21", std::string image = "app-only") {
   return "{\"size\":" + size + ",\"sha256\":\"" + sha + "\",\"board\":\"" + board +
@@ -153,7 +233,9 @@ static void test_redirects_relative_absolute_and_limit() {
     TEST_ASSERT_EQUAL_STRING("https://release-assets.githubusercontent.com/a/next?q=y", next);
     TEST_ASSERT_TRUE(redirects.follow("https://release-assets.githubusercontent.com/a/next?q=y", "/asset?id=x", next));
     TEST_ASSERT_EQUAL_STRING("https://release-assets.githubusercontent.com/asset?id=x", next);
-    TEST_ASSERT_FALSE(redirects.follow("https://release-assets.githubusercontent.com/asset?id=x", "?id=y", next));
+    View rejectedHost;
+    TEST_ASSERT_EQUAL_STRING("Too many redirects",
+        redirects.resolve("https://release-assets.githubusercontent.com/asset?id=x", "?id=y", next, rejectedHost));
   }
 }
 
@@ -370,6 +452,8 @@ int main() {
   RUN_TEST(test_semver);
   RUN_TEST(test_real_manifest_and_firmware_url);
   RUN_TEST(test_fragmented_http_bodies);
+  RUN_TEST(test_github_header_chain);
+  RUN_TEST(test_github_header_errors);
   RUN_TEST(test_manifest_contract);
   RUN_TEST(test_redirects_relative_absolute_and_limit);
   RUN_TEST(test_redirects_rejects_bad_locations_and_loops);

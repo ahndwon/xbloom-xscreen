@@ -106,14 +106,18 @@ inline bool releaseTag(View tag) {
 
 struct Url { View host, target; };
 
+inline bool releaseHostAllowed(View host) {
+  return host == kReleaseHost || host == "objects.githubusercontent.com" ||
+         host == "release-assets.githubusercontent.com";
+}
+
 inline bool url(View raw, Url& out) {
   if (raw.size() > kMaxUrl || !starts(raw, "https://")) return false;
   raw.remove_prefix(8);
   const auto slash = raw.find('/');
   if (slash == View::npos) return false;
   out = {raw.substr(0, slash), raw.substr(slash)};
-  if (out.host != kReleaseHost &&
-      out.host != "objects.githubusercontent.com" && out.host != "release-assets.githubusercontent.com") return false;
+  if (!releaseHostAllowed(out.host)) return false;
   for (char c : out.target) if (c <= ' ' || c >= 127 || c == '\\' || c == '#') return false;
   const auto path = out.target.substr(0, out.target.find('?'));
   if (starts(path, "//") || path.find("/../") != View::npos || path.find("/./") != View::npos ||
@@ -137,31 +141,47 @@ inline bool copy(View src, char* dst, size_t capacity) {
 class Redirects {
  public:
   bool follow(View current, View location, char (&next)[kMaxUrl + 1]) {
-    if (count_ == kMaxRedirects || location.empty() || starts(location, "//")) return false;
+    View rejectedHost;
+    return resolve(current, location, next, rejectedHost) == nullptr;
+  }
+
+  const char* resolve(View current, View location, char (&next)[kMaxUrl + 1], View& rejectedHost) {
+    if (count_ == kMaxRedirects) return "Too many redirects";
+    if (location.empty()) return "Redirect Location missing";
+    if (starts(location, "//")) return "Invalid release redirect";
     Url from, to;
-    if (!url(current, from)) return false;
+    if (!url(current, from)) return "Invalid release redirect";
     size_t prefix = 0;
     if (!starts(location, "https://")) {
       const auto colon = location.find(':');
-      if (colon < location.find_first_of("/?")) return false;
+      if (colon < location.find_first_of("/?")) return "Invalid release redirect";
       const auto path = current.substr(0, current.find('?'));
       prefix = location.front() == '/' ? 8 + from.host.size()
                : location.front() == '?' ? path.size() : path.rfind('/') + 1;
     }
-    if (prefix + location.size() > kMaxUrl) return false;
+    if (prefix + location.size() > kMaxUrl) return "Invalid release redirect";
     memcpy(next, current.data(), prefix);
     memcpy(next + prefix, location.data(), location.size());
     next[prefix + location.size()] = 0;
-    if (!url(next, to)) return false;
+    if (!url(next, to)) {
+      if (!to.host.empty() && !releaseHostAllowed(to.host)) {
+        // Only a bare hostname is safe to log. Reject userinfo and URL delimiters.
+        if (to.host.size() <= 253 && std::all_of(to.host.begin(), to.host.end(), [](char c) {
+              return letter(c) || digit(c) || c == '.' || c == '-';
+            })) rejectedHost = to.host;
+        return "Disallowed redirect host";
+      }
+      return "Invalid release redirect";
+    }
     // The latest alias may resolve to a tagged manifest. Tagged downloads can only go to a CDN.
     if (to.host == kReleaseHost &&
         (from.host != kReleaseHost || from.target != kLatestPath || to.target == kLatestPath ||
-         to.target.substr(to.target.rfind('/') + 1) != "manifest.json")) return false;
+         to.target.substr(to.target.rfind('/') + 1) != "manifest.json")) return "Invalid release redirect";
     if (!count_) seen_[0] = hash(current);
     const auto h = hash(next);
-    for (unsigned i = 0; i <= count_; ++i) if (seen_[i] == h) return false;
+    for (unsigned i = 0; i <= count_; ++i) if (seen_[i] == h) return "Invalid release redirect";
     seen_[++count_] = h;
-    return true;
+    return nullptr;
   }
 
  private:

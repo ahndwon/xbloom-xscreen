@@ -20,6 +20,7 @@
 #include "update_roots.h"
 #include "wifi_mgr.h"
 #include "xb_http_body.h"
+#include "xb_http_headers.h"
 
 namespace upd {
 namespace {
@@ -96,21 +97,9 @@ void logHeap(const char* stageName) {
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
 }
 
-bool decimal(View text, uint32_t& out) {
-  if (text.empty() || text.size() > 10) return false;
-  uint64_t value = 0;
-  for (char c : text) {
-    if (!digit(c)) return false;
-    value = value * 10 + c - '0';
-  }
-  if (value > UINT32_MAX) return false;
-  out = uint32_t(value);
-  return true;
-}
-
-class Response {
+class Response : public HttpHeaders {
  public:
-  const char* get(const Url& url, char (&location)[kMaxUrl + 1]) {
+  const char* get(const Url& url, char (&location)[kMaxUrl + 1], char (&line)[kMaxUrl + 32]) {
     if (!copy(url.host, host_, sizeof host_)) return "Invalid release URL";
     const auto err = tls_.openVerified(host_, kGithubRoots, stopped);
     if (err != xc::CloudErr::None)
@@ -122,80 +111,26 @@ class Response {
              "\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", host_);
     tls_.limitExchange(kStepMs);
     if (!send("GET ") || !send(url.target) || !send(headers)) return "Update network error";
-    char line[kMaxUrl + 32];
-    if (!readLine(line, sizeof line)) return "Update network error";
-    const View status(line);
-    if ((!starts(status, "HTTP/1.1 ") && !starts(status, "HTTP/1.0 ")) || status.size() < 12 ||
-        !digit(status[9]) || !digit(status[10]) || !digit(status[11]) ||
-        (status.size() > 12 && status[12] != ' ')) return "Invalid release response";
-    code = (status[9] - '0') * 100 + (status[10] - '0') * 10 + status[11] - '0';
-    if (code != 200 && !redirect()) return "GitHub HTTP error";
-    bool chunked = false;
-    while (readLine(line, sizeof line)) {
-      if (!line[0]) {
-        if (redirect()) return location[0] ? nullptr : "Invalid release redirect";
-        if (chunked && lengthSeen) return "Invalid release response";
-        body_ = HttpBody(chunked ? Framing::Chunked : lengthSeen ? Framing::Length : Framing::Close, length);
-        tls_.limitExchange(0);
-        return nullptr;
-      }
-      View value(line);
-      if (value.find(':') == View::npos) return "Invalid release response";
-      const auto key = take(value, ':');
-      while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
-      while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
-      if (equalKey(key, "Location") && redirect()) {
-        if (location[0] || !copy(value, location, sizeof location)) return "Invalid release redirect";
-      }
-      if (code != 200) continue;
-      if (equalKey(key, "Transfer-Encoding")) {
-        if (chunked || !equalKey(value, "chunked")) return "Invalid release response";
-        chunked = true;
-      }
-      if (equalKey(key, "Content-Encoding") && !equalKey(value, "identity")) return "Invalid release response";
-      if (equalKey(key, "Content-Length")) {
-        uint32_t bytes = 0;
-        if (lengthSeen || !decimal(value, bytes)) return "Invalid release response";
-        lengthSeen = true;
-        length = bytes;
-      }
-    }
-    return "Update network error";
+    const char* error = HttpHeaders::read(tls_, line, location);
+    if (code) Serial.printf("[upd] HTTP %d\n", code);
+    if (locationLength > kMaxUrl)
+      Serial.printf("[upd] Redirect too long location_len=%u cap=%u\n",
+                    unsigned(locationLength), unsigned(kMaxUrl));
+    if (error || redirect()) return error;
+    body_ = HttpBody(chunked ? Framing::Chunked : lengthSeen ? Framing::Length : Framing::Close, length);
+    tls_.limitExchange(0);
+    return nullptr;
   }
 
-  bool redirect() const { return code == 301 || code == 302 || code == 307 || code == 308; }
   int read(uint8_t* out, size_t capacity) { return body_.read(tls_, out, capacity); }
-  size_t length = 0;
-  bool lengthSeen = false;
-  int code = 0;
 
  private:
   bool send(View text) {
     return tls_.write(reinterpret_cast<const uint8_t*>(text.data()), text.size()) == text.size();
   }
 
-  static bool equalKey(View key, const char* name) {
-    return key.size() == strlen(name) && strncasecmp(key.data(), name, key.size()) == 0;
-  }
-
-  bool readLine(char* line, size_t capacity) {
-    size_t n = 0;
-    while (n < capacity && headerBytes_++ < 8192) {
-      const int c = tls_.read();
-      if (c == '\n' && n && line[n - 1] == '\r') {
-        line[n - 1] = 0;
-        return true;
-      }
-      if (c < 0 || (c < ' ' && c != '\r' && c != '\t') || c == 127 ||
-          (n && line[n - 1] == '\r')) return false;
-      line[n++] = char(c);
-    }
-    return false;
-  }
-
   char host_[64]{};
   cloud::CloudTls tls_;
-  size_t headerBytes_ = 0;
   HttpBody body_;
 };
 
@@ -203,6 +138,7 @@ template<class Consume>
 const char* get(const char* initial, Consume consume) {
   struct Locations {
     char url[kMaxUrl + 1], location[kMaxUrl + 1], next[kMaxUrl + 1];
+    char line[kMaxUrl + 32];
   };
   auto memory = buffer(sizeof(Locations));
   if (!memory) return "Not enough memory for update";
@@ -216,21 +152,22 @@ const char* get(const char* initial, Consume consume) {
     locations.location[0] = 0;
     Response response;
     logHeap("before TLS");
-    const char* error = response.get(target, locations.location);
-    if (error) {
-      if (response.code) Serial.printf("[upd] HTTP %d\n", response.code);
+    if (const char* error = response.get(target, locations.location, locations.line)) return error;
+    if (!response.redirect()) return consume(response, tag);
+    View rejectedHost;
+    if (const char* error = redirects.resolve(locations.url, locations.location, locations.next, rejectedHost)) {
+      if (!rejectedHost.empty())
+        Serial.printf("[upd] Disallowed redirect host %.*s\n", int(rejectedHost.size()), rejectedHost.data());
       return error;
     }
-    if (!response.redirect()) return consume(response, tag);
-    if (!redirects.follow(locations.url, locations.location, locations.next))
-      return "Invalid release redirect";
     Url next;
     if (!url(locations.next, next)) return "Invalid release redirect";
     if (next.host == kReleaseHost) {
       auto tail = next.target.substr(kReleasePath.size());
       copy(take(tail, '/'), tag, sizeof tag);
     }
-    Serial.printf("[upd] redirect %.*s\n", int(next.host.size()), next.host.data());
+    Serial.printf("[upd] redirect %.*s status=%d location_len=%u\n",
+                  int(next.host.size()), next.host.data(), response.code, unsigned(response.locationLength));
     copy(locations.next, locations.url, sizeof locations.url);
   }
   return "Update network error";

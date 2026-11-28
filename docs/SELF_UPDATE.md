@@ -19,7 +19,7 @@ The Net task serializes the check and download with xBloom cloud work and refuse
 - The board fetches [the latest manifest](https://github.com/ahndwon/xbloom-xscreen/releases/latest/download/manifest.json) over HTTPS. It checks the manifest's tag against the tagged URL when GitHub redirects through one, then builds an explicit tagged firmware URL so a new release cannot switch the image during confirmation. Release tags must be stable three-component versions prefixed with `v`.
 - The manifest is limited to 2 KiB and must declare the project, matching tag and version, an ESP32-S3 `t_rgb_21` app-only image, byte count and 64-hex SHA-256. Accepted sizes range from 256 bytes to the inactive slot's actual size.
 - Numeric major, minor and patch components and SemVer prereleases determine running-build ordering. An equal release shows **Up to date**, an older release shows **Already on a newer version**, and unrecognized builds show **Unversioned build** and require an explicit **Update** tap.
-- Requests follow up to four 301, 302, 307 or 308 redirects. Allowed targets use HTTPS and the repository's GitHub release URLs or the `objects.githubusercontent.com` and `release-assets.githubusercontent.com` CDNs. The GitHub alias can resolve to an explicit manifest URL. On the CDNs, root-relative, same-directory and query-relative locations are supported. Logs show redirect hostnames only.
+- Requests follow up to four 301, 302, 307 or 308 redirects. Allowed targets use HTTPS and the repository's GitHub release URLs or the `objects.githubusercontent.com` and `release-assets.githubusercontent.com` CDNs. The GitHub alias can resolve to an explicit manifest URL. On the CDNs, root-relative, same-directory and query-relative locations are supported. Each hop logs the HTTP status. Redirects also log the destination hostname, status and Location length. Signed queries and full URLs stay out of the logs.
 
 ## Host reproduction (2026-11-28)
 
@@ -50,6 +50,12 @@ printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' &&
 
 The manifest returned 341 bytes after two 302s, through the v0.1.1 GitHub manifest URL and then `release-assets.githubusercontent.com`. The tagged image followed one 302 to the same CDN. The 4,594,448-byte image passed SHA-256 verification with `d7b13ea7406b97fc6aa9ecb9790f46c8d65414c2c64ce3b6f8848f72248ae524`.
 
+## GitHub 302 header handling
+
+The v0.1.2-era updater read the first 302 and found its 80-byte Location, then failed on GitHub's 4,203-byte Content-Security-Policy line. The old reader stopped when its 2,080-byte buffer filled and surfaced a network error before following the redirect. The next hop's roughly 915-byte signed Location fits within the existing 2,048-byte URL cap.
+
+The reader keeps a bounded line prefix and drains oversized unused headers through CRLF under the HTTP exchange deadline. It skips those headers silently and keeps parsing. A truncated status line or required header fails explicitly. An oversized Location reports its length and cap. The header scratch space and redirect buffers prefer PSRAM and fall back to heap.
+
 ## TLS trust and maintenance
 
 The release client uses the cloud client's nonblocking TLS transport with a separate, strict GitHub trust configuration in [update_roots.h](../src/net/update_roots.h). The clock comes from SNTP or the board RTC. The client verifies the hostname, signature chain and certificate dates, including the selected trust anchor. The SDK's built-in date checks are disabled, so the release client checks dates in its verification callback.
@@ -75,10 +81,10 @@ The checked roots were Mozilla's Sectigo Public Server Authentication Root E46, 
 
 ## Transfer, validation and recovery
 
-One TLS session is open at a time, including across redirects. The updater reads identity responses with a bounded header and Content-Length, chunked, or clean-close framing. DNS and TCP connection each have a 5-second budget. Wi-Fi association, clock sync, the TLS handshake, HTTP headers and idle reads each have a 15-second budget. The complete check and install including confirmation must finish within 10 minutes. The UI reports progress without waiting for the Net task, and cancellation interrupts network waits and is checked again before boot selection.
+One TLS session is open at a time, including across redirects. The updater reads identity responses with bounded header scratch space and Content-Length, chunked, or clean-close framing. DNS and TCP connection each have a 5-second budget. Wi-Fi association, clock sync, the TLS handshake, HTTP headers and idle reads each have a 15-second budget. The complete check and install including confirmation must finish within 10 minutes. The UI reports progress without waiting for the Net task, and cancellation interrupts network waits and is checked again before boot selection.
 
 The download uses a 4 KiB internal-memory buffer, sequential inactive-slot erases and incremental SHA-256. Metadata and redirect buffers prefer PSRAM. The boot partition is selected only after the byte count and digest match and the ESP image passes `esp_ota_end`. A cancelled or failed update leaves boot selection intact. The existing bootloader rollback and 20-second validation still apply. The device shows **Updated · restarting** before reboot.
 
-The `[upd]` log includes heap before and after TLS, redirect hostnames, release and slot sizes, progress at 10% intervals, the SHA-256 result and `[upd] reboot`. Failures distinguish HTTP status, oversized or truncated bodies, invalid JSON, missing manifest fields, wrong board and invalid SHA-256. Serial includes the HTTP status, oversized byte count and cap, or the missing field name where applicable. Measure the internal heap and largest free block on hardware while checking and downloading. The device also needs an on-board test of cable-free reboot, BLE reconnection after cancel, and rollback.
+The `[upd]` log includes heap before and after TLS, HTTP statuses and redirect hostnames with Location lengths, release and slot sizes, progress at 10% intervals, the SHA-256 result and `[upd] reboot`. Failures distinguish HTTP status, oversized or truncated bodies, invalid JSON, missing manifest fields, wrong board and invalid SHA-256. Serial includes the HTTP status, oversized byte count and cap, or the missing field name where applicable. Measure the internal heap and largest free block on hardware while checking and downloading. The device also needs an on-board test of cable-free reboot, BLE reconnection after cancel, and rollback.
 
 The SHA-256 digest protects the transfer against corruption. The manifest and firmware both come from the same GitHub release, so a publisher with release access can replace both. Signed manifests and signing key rotation are future work.
