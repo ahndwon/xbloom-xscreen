@@ -631,6 +631,61 @@ frames are stored in the debug ring with payload bytes 0–12 overwritten.
 All protocol knowledge is from firmware **V12.0D.500** only; show the firmware string on the
 Status screen and a one-time warning if it differs.
 
+### 4.10 The machine's scale step on send (XS-9 research, 2026-11-28) — nothing implemented
+
+User report: after our SEND the machine skips its scale / weighing step and goes straight to the
+start-grind prompt; a recipe sent by the official app offers the scale step first.
+
+**Our load frames are the app's load frames.** The coffee load in every source is
+`8100 → 8022 → 8102 → 8104 → 8001/8004`, then state `0x1F` (HomoLand xbloom-studio-brew @f5cfeb9
+`docs/XBLOOM-REVERSE-AUDIT.md:30`, `packages/core/xbloom_ble/protocol.py:36-47`; xbloom-ble @cfa29da
+`README.md:530-545`). Byte for byte (`test/fixtures/vectors.h`):
+- `8100` `580101a41f14…01b900000001000000bdd1` — identical (XBRW `ble-protocol.md:603-605`).
+- `8102` `01 | f32 bypass ml | f32 bypass °C×10 | u32 dose` — identical layout to HomoLand's
+  APK-decoded `build_a6` (`protocol.py:729-747`); no-bypass = both floats zero (ours: `V_A6_DOSE16`).
+  No scale / weigh field exists in it.
+- `8104` `01 0000dc42 0000b442` (110 / 90) — the captured coffee values (HomoLand
+  `protocol.py:186-190, 750-762`, "APP_SET_CUP … opaque compatibility profile"). No scale field.
+- `8001` / `8004` pours + grind + ratio byte — same encoder (xbloom-ble `protocol.py:227-243`,
+  verified "byte-for-byte against the vendor app's captures"). Only known divergence: HomoLand's
+  newer builder writes the pour's second byte as a four-state vibration timing (`protocol.py:198-201`);
+  it is a pour field, not a scale flag.
+None of the four frames has a scale / weigh / cup-detect bit in any source.
+
+**What the app does that we do not: `8002` commit.** When the user taps Brew, the app sends
+`8002` (`580101421f0c000000017fcf`), and the machine goes to `0x1E` awaiting-confirm "with its ~99 s
+add-beans countdown — the same frame the vendor app sends when you tap Brew" (HomoLand
+`protocol.py:908-919`; xbloom-ble `README.md:547`, `protocol.py:296-305`; XBRW `ble-protocol.md:87,
+235-240, 276`). That pre-brew screen is the best-supported candidate for the "scale step". But XBRW
+saw `8002` on V12.0D.500 go **straight to grinding** without `0x1E` (`ble-protocol.md:330`): it is a
+brew start. `8002` stays forbidden (§0, `forbidden_codes.h` COMMIT) — this is not a path for us.
+
+**The only documented "scale on" flag is per Easy-mode slot.** `11510` slot writes carry a flags
+byte whose bit `0x10` is "scale ON" (`0x12` vs `0x02`): XBRW `ble-protocol.md:650-663, 681`;
+xbloom-ble `protocol.py:368-393`, `README.md:606-609`; HomoLand audit `:68` ("scale 1/2 in Easy
+metadata"). It applies to a preset started from the dial, overwrites the user's A/B/C presets, needs
+a three-slot batch (`0x43` saving) and is not qualified for scale-on behaviour (XBRW `:652-663`).
+`11510` is forbidden here (`forbidden_codes.h` SLOT_WRITE) and stays so.
+
+**Scale commands exist only as the stand-alone FreeSolo scale** — `8003` enter, `8500` tare, `8014`
+exit (XBRW `ble-protocol.md:106-108`; HomoLand audit `:53`). No source sends them in a recipe flow
+or says what they do to an armed recipe. Not added.
+
+**Decision:** no firmware change. There is no documented, non-start opcode or recipe-frame field
+that enables the machine's scale step for a loaded recipe; the documented routes are `8002`
+(a brew start, forbidden) and slot writes (forbidden, rewrites presets). Adding a guess would
+violate §0.
+
+**Smallest supervised experiment** (user at the machine, nothing sent by us beyond today's SEND):
+1. Official app: load a recipe and stop before pressing Brew in the app (if the app allows), or
+   watch the machine at the moment the app shows "sent": does the scale step appear before the app's
+   Brew tap? If it only appears after Brew, the step is the `8002` / `0x1E` screen — out of scope.
+2. On the machine after our SEND (state `0x1F`): look for a scale / weigh option or a machine
+   setting (e.g. under the settings menu) that the app may have toggled; note its name.
+3. Optional evidence: an Android "Bluetooth HCI snoop log" of the official app sending one recipe
+   (no account data needed). We diff it against `vectors.h`; any extra frame between `8001` and the
+   user's Brew tap is the answer.
+
 ---
 
 ## 5. Cloud API port (`lib/xbloom_cloud` pure mapping + `src/net/CloudClient` I/O)
@@ -1194,6 +1249,7 @@ M1 can run in parallel with M0; M5/M6 are independent of M2–M4 (shared only vi
 | R15 | Does the machine report state after `A4` alone, and is `8022` harmless on a running brew? Our session-start rule assumes yes / avoids the question | M2 observation; until then `8022` is never sent into a non-idle or unknown state |
 | R16 | LGPL core / licence inventory is an engineering reading | `THIRD_PARTY.md` from the link map; confirm before distribution beyond personal use |
 | R17 | Cancel wire form unresolved between refs | Outcome is taken only from observed state; both forms qualified in M3 |
+| R18 | The machine's scale step is skipped after our SEND (XS-9) | §4.10: our load frames equal the app's; the app's step follows its `8002` commit (forbidden). Only the supervised experiment in §4.10 can show otherwise; nothing sent until a source documents a non-start frame |
 
 Open questions for the user (none block M0–M4):
 
